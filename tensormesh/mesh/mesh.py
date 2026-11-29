@@ -8,6 +8,7 @@ from collections import defaultdict
 from .adjacency import node_adjacency, element_adjacency
 from .coloring import graph_coloring
 from .partition import graph_partition
+from .entities import MeshEntities
 from .. import element as E
 from .. import sparse
 from ..nn import BufferDict
@@ -781,6 +782,52 @@ class Mesh(nn.Module):
             return self.cells[self.default_element_type].shape[0]
         else:
             return sum([self.cells[k].shape[0] for k in self.default_element_type])
+
+    @property
+    def entities(self):
+        r"""Vertices, edges, faces and facets of the mesh, with their incidence (experimental).
+
+        A ``tensormesh.mesh.MeshEntities``, built on first access from the
+        corner vertices of :meth:`elements` (no coordinates are read) and
+        cached. It is held as a submodule whose buffers are non-persistent,
+        so it follows :meth:`~torch.nn.Module.to` and leaves
+        :meth:`~torch.nn.Module.state_dict` unchanged.
+
+        Only meshes whose top-dimensional cells are triangles or tetrahedra
+        of a single type, of any order, are supported; other meshes raise
+        :class:`NotImplementedError` here.
+
+        The entities refer back to the mesh through a weak reference only. A
+        mesh whose entities are built still pickles, saves with
+        ``torch.save``, passes to spawned worker processes and deep-copies.
+        The entities of the copy, of the unpickled mesh or of :meth:`clone`
+        refer to that mesh and its side sets, however they are reached. The
+        connectivity is treated as frozen from the first access on: nothing
+        in the library edits the cells of a mesh in place, and code that does
+        must build a new mesh, since the entities are not rebuilt. The
+        interface is experimental and may still change.
+        """
+        entities = self._modules.get("_entities")
+        if entities is None:
+            entities = MeshEntities(self)
+            self._entities = entities   # registered as a submodule
+        else:
+            entities._bind(self)
+        return entities
+
+    def __setstate__(self, state):
+        super().__setstate__(state)
+        # Re-attach the cached entities to this mesh. Pickling drops their weak
+        # reference, and a deep copy that reaches them before the mesh points it at
+        # the original; pickle.loads, torch.load and copy.deepcopy call this method
+        # once the state is in place, whatever the order of a container's items.
+        # Entities still attached to a live mesh that holds them, as after a
+        # shallow copy, which shares the submodules, are left alone.
+        entities = self.__dict__.get("_modules", {}).get("_entities")
+        if entities is not None:
+            owner = entities._mesh_ref() if entities._mesh_ref is not None else None
+            if owner is None or owner._modules.get("_entities") is not entities:
+                entities._bind(self)
 
     @property
     def boundary_mask(self)->torch.Tensor:
