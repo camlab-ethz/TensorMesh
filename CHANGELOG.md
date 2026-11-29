@@ -12,7 +12,7 @@ upgrading.
 
 ### Fixed
 
-- `Condenser` keeps the imaginary part of complex Dirichlet values and right-hand sides when the matrix, or in `condense_rhs` the right-hand side, is real: the condensed right-hand side is complex whenever an operand is complex, with the precision of the matrix, and `recover` returns a complex solution when the Dirichlet values are complex. Before, `__call__` and `condense_rhs` cast these values to a real dtype and overwrote the stored `dirichlet_value` with the truncated values, so the condensed right-hand side and the boundary values written by `recover` were wrong, and `recover` of a real solution raised an error. Results for real data are unchanged. A real `K_inner` cannot be solved against the complex `f_inner` directly (torch-sla requires equal dtypes): cast it first, `K_inner.to(dtype=f_inner.dtype).solve(f_inner)`. ([#NN])
+- `Condenser` keeps the imaginary part of complex Dirichlet values and right-hand sides when the matrix, or in `condense_rhs` the right-hand side, is real: the condensed right-hand side is complex whenever an operand is complex, with the precision of the matrix, and `recover` returns a complex solution when the Dirichlet values are complex. Before, `__call__` and `condense_rhs` cast these values to a real dtype and overwrote the stored `dirichlet_value` with the truncated values, so the condensed right-hand side and the boundary values written by `recover` were wrong, and `recover` of a real solution raised an error. Results for real data are unchanged. A real `K_inner` cannot be solved against the complex `f_inner` directly (torch-sla requires equal dtypes): cast it first, `K_inner.to(dtype=f_inner.dtype).solve(f_inner)`. ([#83])
 
 ## [0.3.0] - 2026-11-21
 
@@ -153,3 +153,4 @@ First public release, as `tensormesh-fem` on PyPI (import name `tensormesh`).
 [#73]: https://github.com/camlab-ethz/TensorMesh/discussions/73
 [#78]: https://github.com/camlab-ethz/TensorMesh/pull/78
 [#79]: https://github.com/camlab-ethz/TensorMesh/pull/79
+[#83]: https://github.com/camlab-ethz/TensorMesh/pull/83
