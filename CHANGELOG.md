@@ -12,7 +12,7 @@ upgrading.
 
 ### Added
 
-- `tensormesh.mesh.MeshEntities` (experimental), cached as `Mesh.entities`: the vertices, edges, faces and facets of a triangle or tetrahedron mesh of any order, with the entities of every cell, the cells on both sides of every facet and the orientation codes of each cell relative to its entities, computed from the connectivity alone. ([#NN])
+- `tensormesh.mesh.MeshEntities` (experimental), cached as `Mesh.entities`: the vertices, edges, faces and facets of a triangle or tetrahedron mesh of any order, with the entities of every cell, the cells on both sides of every facet and the orientation codes of each cell relative to its entities, computed from the connectivity alone. ([#84])
 
 ### Fixed
 
@@ -160,5 +160,6 @@ First public release, as `tensormesh-fem` on PyPI (import name `tensormesh`).
 [#78]: https://github.com/camlab-ethz/TensorMesh/pull/78
 [#79]: https://github.com/camlab-ethz/TensorMesh/pull/79
 [#83]: https://github.com/camlab-ethz/TensorMesh/pull/83
+[#84]: https://github.com/camlab-ethz/TensorMesh/pull/84
 [#85]: https://github.com/camlab-ethz/TensorMesh/pull/85
 [#92]: https://github.com/camlab-ethz/TensorMesh/pull/92
