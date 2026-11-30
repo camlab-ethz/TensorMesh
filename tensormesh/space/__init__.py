@@ -11,7 +11,12 @@ normals) and the family protocol (:class:`ElementFamily`,
 :class:`SpaceAssembler` assembles bilinear forms into a
 :class:`~tensormesh.sparse.SparseMatrix` and linear forms into a vector over
 any combination of spaces on one mesh, with the fields declared by
-:class:`SpaceField` and numbered by :class:`SpaceLayout`.
+:class:`SpaceField` and numbered by :class:`SpaceLayout`, and
+:class:`SpaceFacetAssembler` does the same over boundary facets (absorbing,
+impedance and port conditions, pressure data, Robin and Nitsche terms), with
+the traces of the fields from the cell behind each facet and the outward
+normal, on its own pattern or on that of a volume matrix (``like=K``) so that
+the two add.
 
 .. code-block:: python
 
@@ -40,6 +45,8 @@ from .evaluate import SpaceEvaluator
 from .trace import TraceEvaluator
 from .space import FunctionSpace
 from .assembler import SpaceAssembler, SpaceField, SpaceLayout
+from .facet_assembler import SpaceFacetAssembler
 
 __all__ = ["FunctionSpace", "SpaceEvaluator", "TraceEvaluator", "ElementFamily",
-           "register_family", "get_family", "SpaceField", "SpaceAssembler", "SpaceLayout"]
+           "register_family", "get_family", "SpaceField", "SpaceAssembler", "SpaceLayout",
+           "SpaceFacetAssembler"]

@@ -58,6 +58,12 @@ Conventions
   write contractions elementwise (``(J * F).sum()``) or set
   ``complex_basis``.
 
+The machinery that does not depend on what is integrated over (the
+declaration, the data channels, the plan of arguments, the ``vmap`` passes,
+the probe, the index tensors and the state rules) lives in a private base
+class shared with :class:`~tensormesh.space.SpaceFacetAssembler`, the
+boundary-facet counterpart.
+
 **Experimental:** not part of the API reference yet; the interface may still
 change.
 """
@@ -607,8 +613,8 @@ class _Arg:
 
     def __init__(self, name, kind, keyword, side=None, index=None, what=None, key=None):
         self.name = name
-        self.kind = kind            # field | x | scalar | element | quadrature | point | gradpoint | fielddata
-        self.keyword = keyword      # keyword-only parameter
+        self.kind = kind            # field | x | normal | scalar | element | quadrature | point | gradpoint
+        self.keyword = keyword      # keyword-only parameter                                  | fielddata
         self.side = side            # trial | test (field arguments)
         self.index = index          # field index (field arguments)
         self.what = what            # value | deriv (field and field_data arguments)
@@ -632,7 +638,7 @@ class _Data:
 
     def __init__(self):
         self.scalar: Dict[str, torch.Tensor] = {}
-        self.element: Dict[str, torch.Tensor] = {}
+        self.element: Dict[str, torch.Tensor] = {}            # one entry per item: element_data, facet_data
         self.quadrature: Dict[str, torch.Tensor] = {}
         self.point: Dict[str, torch.Tensor] = {}
         self.field: Dict[str, _FieldInput] = {}
@@ -662,6 +668,15 @@ def _drop_lazy_evaluators(module, state_dict, prefix, local_metadata):
             del state_dict[key]
 
 
+def _own_loaded_points(module, state_dict, prefix, local_metadata, strict, missing_keys, unexpected_keys,
+                       error_msgs):
+    # Without assign=True a load copies into the points buffer in place. That buffer may be mesh.points,
+    # a tensor given to update_points, or the tensor shared with another assembler after from_assembler,
+    # none of which the load may write: the copy lands in a tensor of the assembler's own instead.
+    if not local_metadata.get("assign_to_params_buffers", False):
+        module._own_points()
+
+
 def _keep_lazy_evaluators(module, state_dict, prefix, local_metadata, strict, missing_keys, unexpected_keys,
                           error_msgs):
     # the lazy evaluators load their own buffers (no missing keys); _share_loaded_points then gives
@@ -680,139 +695,108 @@ def _share_loaded_points(module, incompatible_keys):
     module._share_points()
 
 
+def _placeholder(method):
+    """Mark the default integrand of an assembler class: a class that does not override it has none."""
+    method._space_form_placeholder = True
+    return method
+
+
 # ---------------------------------------------------------------------------
-# the assembler
+# what the assemblers over function spaces share
 # ---------------------------------------------------------------------------
-class SpaceAssembler(nn.Module):
-    r"""Assemble bilinear and linear forms over function spaces (experimental).
+class _SpaceFormAssembler(nn.Module):
+    r"""Machinery shared by the assemblers over function spaces (private).
 
-    Declare the fields in the class attribute ``fields`` (a non-empty list of
-    :class:`SpaceField`), write the scalar integrand of the bilinear form in
-    :meth:`forward` and that of the linear form in :meth:`forward_vector`
-    (or pass ``func=``), and build with :meth:`from_spaces`. ``forward``
-    describes one quadrature point and one pair of basis functions; it is
-    evaluated under nested :func:`torch.vmap` over cells, points, test and
-    trial basis functions and components, so it must be pure tensor code (no
-    NumPy, no Python branching on tensor values, no ``.item()``).
+    :class:`SpaceAssembler` integrates over the cells of a mesh,
+    :class:`~tensormesh.space.SpaceFacetAssembler` over a set of its boundary
+    facets. Both declare their fields with :class:`SpaceField`, number them
+    with :class:`SpaceLayout`, dispatch the arguments of one scalar integrand
+    by name, extract every block by one-hot evaluation under nested
+    :func:`torch.vmap`, probe bilinearity, cache their index tensors per set
+    of executed pairs and follow the same state rules; all of that is here.
 
-    Arguments of ``forward``, dispatched by name, for a field with names
-    ``u`` / ``v`` on a space ``V`` (``d = V.derivative``):
+    The *items* integrated over (cells, facets) are addressed by position:
+    ``None`` (all of them), a slice (a chunk) or a long tensor (the probed
+    items). A subclass sets the class attributes below, builds its state in
+    its constructor with :meth:`_declare` and :meth:`_init_forms` (one
+    evaluator per distinct space, in ``_evaluators``) and sets ``_n_items``,
+    and provides the hooks
 
-    * ``u``, ``v``: ``V.value_shape``, or ``[c]`` with ``components = c``;
-    * ``d + "u"``, ``d + "v"`` (``gradu``, ``curlE``, ``divq``):
-      ``V.derivative_shape``, or ``[c, D]`` (component, then direction);
-    * ``x``: the physical point ``[D]``;
-    * a ``scalar_data`` key: the value itself (a number or a tensor of any
-      shape);
-    * an ``element_data`` key: ``t[e]`` of ``t [E, ...]``;
-    * a ``quadrature_data`` key: ``t[e, q]`` of ``t [E, Q, ...]``, given at
-      the points :attr:`x`;
-    * a ``point_data`` key ``k``: the values ``[n_points, *S]`` at the mesh
-      nodes interpolated with the geometry basis, ``[*S]``; ``"grad" + k``
-      its gradient ``[*S, D]`` (``gradx`` is not available);
-    * a ``field_data`` key ``w``: ``(W, w)`` gives ``W.value_shape`` and
-      ``W.derivative + "w"``; ``(name, values)`` of a declared field gives the
-      shapes of that field.
+    * :meth:`_make_evaluator`: the evaluator of a space on the items;
+    * :meth:`_geometry_inputs`: the integration weights, the geometric
+      arguments (``x``, the normal) and the ``point_data`` arguments of a set
+      of items;
+    * :meth:`_tables`: the mapped basis tables of the spaces on a set of
+      items;
+    * :meth:`_local_dofs`: the global DOFs of a space on a set of items;
+    * :meth:`_pair_connectivity`: the connectivities whose basis pairs make
+      the pattern of a block.
 
-    Any other name raises :class:`ValueError`.
-
-    Attributes
-    ----------
-    fields : list of SpaceField
-        Class attribute, the declaration.
-    complex_basis : bool
-        Class attribute. ``False`` (default): basis values and derivatives,
-        the zeros of inactive fields and the identity rows of fields with
-        components reach the integrand real, in the assembler's precision.
-        ``True``: in its complex dtype, so that ``F @ (eps @ E)`` works with a
-        complex ``eps``.
-    quadrature_order : int
-        Exactness degree of the cell rule.
-    n_quadrature : int
-        Points per cell ``Q``.
-    x : torch.Tensor
-        ``[E, Q, D]`` physical quadrature points.
-    JxW : torch.Tensor
-        ``[E, Q]`` quadrature weights times ``|det J|``.
-    dtype, device
-        Those of the points; ``dtype`` is the assembler's precision.
-    layout : SpaceLayout
-        The global DOF numbering.
-    mesh : tensormesh.Mesh
-        The mesh of the spaces (not a submodule: moving or casting the
-        assembler leaves it untouched).
-
-    Notes
-    -----
-    *Matrix.* ``N = asm.layout.n_dofs``. The pair (test field, trial field)
-    is executed when the integrand takes an argument of both; its block is
-    computed with one-hot basis functions of these two fields and zeros for
-    every other field, and stored even where its values are zero. Executed
-    pairs are ordered by test, then trial field in the order of ``fields``,
-    and the row and column tensors of every set of executed pairs are built
-    once (lazily, outside inference mode) and reused, so repeated calls with
-    the same executed pairs return matrices with the same
-    ``layout_signature``, also across chunk sizes, dtypes of the data and
-    ``func=``, and a :class:`~tensormesh.Condenser` built on the first one
-    accepts the others. A move to another device moves them (and changes the
-    signature); casts keep them.
-
-    *Dtypes.* Data tensors are converted to the assembler's precision,
-    keeping whether they are real or complex (boolean element, quadrature and
-    scalar data stay boolean); Python numbers become tensors of that
-    precision. The result has the dtype the integrand returns.
-
-    *Memory.* Every chunk materialises the mapped basis tables ``[E', Q, nb,
-    ...]`` of the fields it uses and the integrand values ``[E', Q, nb_test,
-    nb_trial, ...]`` of each executed pair; the default ``batch_size=-1``
-    (all cells at once) suits small meshes only. With ``batch_size`` set,
-    nothing of the size of the whole mesh times ``[Q, D, D]`` is formed.
-
-    *State.* The assembler has one geometry: :meth:`update_points` gives it to
-    every evaluator, and after ``load_state_dict`` every evaluator is at the
-    loaded points. ``state_dict()`` holds the evaluators of the declared
-    fields only, and the index tensors are not part of it.
-
-    *Known limits.* The assembler keeps one evaluator per distinct
-    ``field_data`` space object for its lifetime, so reuse the space object
-    in a loop rather than building a new one per call. With points that
-    require grad nothing geometric is cached, and each space rebuilds the
-    Jacobians of the cells it evaluates.
-
-    Examples
-    --------
-    .. code-block:: python
-
-        class Darcy(SpaceAssembler):              # mixed Poisson, RT x DG0
-            fields = [SpaceField(trial="u", test="v"), SpaceField(trial="p", test="q")]
-
-            def forward(self, u, v, divu, divv, p, q):
-                return u @ v - p * divv - q * divu
-
-            def forward_vector(self, q, f):
-                return -f * q
-
-        asm = Darcy.from_spaces({"u": FunctionSpace(mesh, "RT", 1), "p": FunctionSpace(mesh, "DG", 0)})
-        K = asm()
-        b = asm.assemble_vector(quadrature_data={"f": f(asm.x)})
-        u, p = asm.layout.split(K.solve(b)).values()
+    A pass is one executed (test field, trial field) pair, or one test field
+    of a linear form; every field is seen from the item itself (the cell, or
+    the cell behind a boundary facet). The pattern of a pair may be built
+    from several connectivities with an optional ``sides`` key, which an
+    interior-facet assembler needs for the couplings across a facet.
     """
 
     fields: List[SpaceField] = []
     complex_basis: bool = False
 
-    __autodoc__ = ["__call__", "assemble_vector", "forward", "forward_vector", "__post_init__", "from_spaces",
-                   "update_points", "layout"]
+    #: the items in messages, as in "first quadrature point of cell 3"
+    _ITEM = "cell"
+    #: the data channel with one entry per item, and the symbols of the item and point axes
+    _ITEM_CHANNEL = "element_data"
+    _ITEM_AXES = ("E", "Q")
+    #: geometric arguments of the integrand, name -> kind of the argument
+    _GEOMETRY_ARGUMENTS: Dict[str, str] = {"x": "x"}
+    #: names an integrand cannot take, with the reason
+    _UNAVAILABLE: Dict[str, str] = {"gradx": "'gradx' is not available; 'x' is the physical point"}
+    #: data keys reserved besides the field names and their derivative names
+    _RESERVED: Dict[str, str] = {"x": "the coordinate argument 'x'",
+                                 "gradx": "'gradx', the gradient of the coordinates"}
+    #: arguments that select the side in the value and derivative methods of the evaluators
+    _SIDE: Tuple[str, ...] = ()
 
-    def __init__(self, spaces, quadrature_order: Optional[int] = None, *args, **kwargs):
-        super().__init__()
+    # ------------------------------------------------------------------ #
+    # construction, called by the constructors of the subclasses
+    # ------------------------------------------------------------------ #
+    def _declare(self, spaces, quadrature_order) -> Tuple[Tuple[SpaceField, ...], SpaceLayout, int]:
+        r"""The checked declaration of the class, its layout on ``spaces`` and the quadrature order.
+
+        ``quadrature_order`` defaults to ``max(1, 2 * max degree)`` over the
+        spaces.
+
+        Raises
+        ------
+        ValueError
+            For an invalid declaration (also from :meth:`_check_declaration`),
+            unknown or missing keys in ``spaces``, spaces on different meshes,
+            ``components > 1`` on a space that is not scalar with the identity
+            mapping, or an invalid ``quadrature_order``.
+        """
         fields = _check_fields(type(self).fields, f"{type(self).__name__}.fields")
+        self._check_declaration(fields)
         layout = SpaceLayout(fields, spaces)
         if quadrature_order is None:
             quadrature_order = max(1, 2 * max(layout.space(f.trial).degree for f in fields))
         if not _is_int(quadrature_order) or quadrature_order < 1:
             raise ValueError(f"quadrature_order must be an integer >= 1, got {quadrature_order!r}")
-        quadrature_order = int(quadrature_order)
+        return fields, layout, int(quadrature_order)
+
+    def _check_declaration(self, fields: Tuple[SpaceField, ...]) -> None:
+        """Checks of the declaration that a subclass adds (none here)."""
+
+    def _init_forms(self, fields: Tuple[SpaceField, ...], layout: SpaceLayout, quadrature_order: int,
+                    make_evaluator: Optional[Callable] = None) -> None:
+        r"""The evaluators, the layout, the lazy caches and the state hooks.
+
+        One evaluator per distinct space object, ``make_evaluator(V)``
+        (default :meth:`_make_evaluator`), in an :class:`~torch.nn.ModuleList`;
+        fields on the same space share it.
+        """
+        self.quadrature_order = quadrature_order
+        if make_evaluator is None:
+            make_evaluator = self._make_evaluator
         refs, evaluators, slots = [], [], []
         for f in fields:
             V = layout.space(f.trial)
@@ -820,76 +804,29 @@ class SpaceAssembler(nn.Module):
             if slot is None:
                 slot = len(refs)
                 refs.append(V)
-                evaluators.append(V.evaluator(quadrature_order))
+                evaluators.append(make_evaluator(V))
             slots.append(slot)
         self._evaluators = nn.ModuleList(evaluators)
         self._n_declared = len(evaluators)
         self._space_refs: List[FunctionSpace] = refs
         self._fields = fields
         self._field_slots = tuple(slots)
-        self.quadrature_order = quadrature_order
-        self._n_cells = int(refs[0].cell_dofs.shape[0])
         self._layout = layout
         layout._bind(self)
         # lazily built index tensors (non-persistent buffers): per (test, trial) pair the edge id of
-        # every (cell, i, j) slot and the global rows / columns, per pattern the concatenation
-        self._pairs: Dict[Tuple[int, int], Tuple[int, str, str, str]] = {}
-        self._patterns: Dict[Tuple[Tuple[int, int], ...], Tuple[str, str]] = {}
+        # every (item, i, j) slot and the global rows / columns, per pattern the concatenation
+        self._pairs: Dict[tuple, Tuple[int, str, str, str]] = {}
+        self._patterns: Dict[tuple, Tuple[str, str]] = {}
         # integrands that passed the probe (see _probe_key); not pickled, code objects do not pickle
         self._probed: set = set()
         self._register_state_dict_hook(_drop_lazy_evaluators)
+        self._register_load_state_dict_pre_hook(_own_loaded_points, with_module=True)
         self._register_load_state_dict_pre_hook(_keep_lazy_evaluators, with_module=True)
         self.register_load_state_dict_post_hook(_share_loaded_points)
-        self.__post_init__(*args, **kwargs)
 
-    @classmethod
-    def from_spaces(cls, spaces, quadrature_order: Optional[int] = None, *args, **kwargs):
-        r"""Build the assembler on function spaces.
-
-        Parameters
-        ----------
-        spaces : Mapping[str, FunctionSpace]
-            The space of every field, keyed by the field's **trial** name;
-            all on the same mesh object.
-        quadrature_order : int, optional
-            Exactness degree of the cell rule (``Element.get_quadrature``).
-            Default ``max(1, 2 * max degree)`` over the spaces, enough for
-            constant-coefficient mass and stiffness products on straight
-            cells; coefficients, nonlinear data and curved cells may need
-            more.
-        *args, **kwargs
-            Passed to :meth:`__post_init__`.
-
-        Raises
-        ------
-        ValueError
-            For an invalid declaration, unknown or missing keys in
-            ``spaces``, spaces on different meshes, ``components > 1`` on a
-            space that is not scalar with the identity mapping, or an
-            invalid ``quadrature_order``.
-        """
-        return cls(spaces, quadrature_order, *args, **kwargs)
-
-    def __post_init__(self):
-        r"""Override to store parameters; receives the extra arguments of :meth:`from_spaces`."""
-
-    def forward(self, *args, **kwargs):
-        r"""Scalar integrand of the bilinear form at one quadrature point, for one basis pair.
-
-        Override in subclasses. The arguments are requested by name (see the
-        class docstring); the result must be a 0-d tensor, linear in the
-        trial and in the test arguments.
-        """
-        raise NotImplementedError(f"{type(self).__name__}.forward is not implemented")
-
-    def forward_vector(self, *args, **kwargs):
-        r"""Scalar integrand of the linear form assembled by :meth:`assemble_vector`.
-
-        Override in subclasses (or pass ``func=``). Takes test arguments and
-        data only; the result must be a 0-d tensor, linear in the test
-        arguments.
-        """
-        raise NotImplementedError(f"{type(self).__name__}.forward_vector is not implemented")
+    def _make_evaluator(self, space: FunctionSpace):
+        """The evaluator of ``space`` on the items, on the device of the mesh points."""
+        raise NotImplementedError(f"{type(self).__name__}._make_evaluator")
 
     # ------------------------------------------------------------------ #
     # state
@@ -911,7 +848,7 @@ class SpaceAssembler(nn.Module):
 
     @property
     def n_quadrature(self) -> int:
-        """Number of quadrature points per cell."""
+        """Number of quadrature points per cell (per facet for an assembler over facets)."""
         return self._evaluators[0].n_quadrature
 
     @property
@@ -925,16 +862,6 @@ class SpaceAssembler(nn.Module):
         return self._evaluators[0].points.device
 
     @property
-    def x(self) -> torch.Tensor:
-        """``[E, Q, D]`` physical quadrature points (``quadrature_data`` is given there)."""
-        return self._evaluators[0].x
-
-    @property
-    def JxW(self) -> torch.Tensor:
-        """``[E, Q]`` quadrature weights times ``|det J|``."""
-        return self._evaluators[0].JxW
-
-    @property
     def _complex_dtype(self) -> torch.dtype:
         return _complex_of(self.dtype)
 
@@ -943,7 +870,7 @@ class SpaceAssembler(nn.Module):
         return self._complex_dtype if self.complex_basis else self.dtype
 
     def update_points(self, points: torch.Tensor) -> None:
-        r"""New geometry for later calls, same topology; :attr:`x` and :attr:`JxW` follow.
+        r"""New geometry for later calls, same topology; the geometric attributes (``x``, the weights) follow.
 
         Every evaluator the assembler holds (those of the declared fields and
         of ``field_data`` spaces) gets the same points, moved to the
@@ -965,15 +892,30 @@ class SpaceAssembler(nn.Module):
         for evaluator in list(self._evaluators)[1:]:
             evaluator.update_points(shared)
 
+    def _own_points(self) -> None:
+        """Every evaluator at one points tensor of the assembler's own, cached geometry dropped (before a load).
+
+        A detached clone of the current points, made outside inference mode,
+        so that a ``load_state_dict`` that copies in place writes neither
+        ``mesh.points`` nor a tensor given to :meth:`update_points` nor the
+        points shared with another assembler, and also works for points that
+        require grad or are inference tensors.
+        """
+        points = self._evaluators[0].points
+        with torch.inference_mode(False):
+            own = points.detach().clone()
+        self.update_points(own)
+
     def _share_points(self) -> None:
         """Every evaluator at the points of the first one, cached geometry dropped (after a load).
 
-        ``load_state_dict`` copies into each evaluator's own buffer, or assigns
-        the loaded tensor (``assign=True``); casts, moves, ``deepcopy`` and
-        pickling may have given every evaluator a buffer of its own, and the
-        evaluators created for ``field_data`` spaces are not in the state. The
-        cache of an assigned buffer is dropped explicitly: its version counter
-        could repeat that of the tensor it replaces.
+        ``load_state_dict`` copies into the assembler's own points tensor (see
+        :meth:`_own_points`), or assigns the loaded tensor (``assign=True``);
+        casts, moves, ``deepcopy`` and pickling may have given every evaluator
+        a buffer of its own, and the evaluators created for ``field_data``
+        spaces are not in the state. The cache of an assigned buffer is
+        dropped explicitly: its version counter could repeat that of the
+        tensor it replaces.
         """
         evaluators = list(self._evaluators)
         for evaluator in evaluators:
@@ -1007,7 +949,7 @@ class SpaceAssembler(nn.Module):
         for i, W in enumerate(self._space_refs):
             if W is space:
                 return i
-        evaluator = space.evaluator(self.quadrature_order)
+        evaluator = self._make_evaluator(space)
         evaluator.to(self.device)
         evaluator.update_points(self._evaluators[0].points)
         self._evaluators.append(evaluator)
@@ -1020,114 +962,10 @@ class SpaceAssembler(nn.Module):
         return f"fields=[{fields}], n_dofs={self.n_dofs}, quadrature_order={self.quadrature_order}"
 
     # ------------------------------------------------------------------ #
-    # public calls
-    # ------------------------------------------------------------------ #
-    def __call__(self, points: Optional[torch.Tensor] = None, func: Optional[Callable] = None, *,
-                 scalar_data: Optional[Mapping] = None, element_data: Optional[Mapping] = None,
-                 quadrature_data: Optional[Mapping] = None, point_data: Optional[Mapping] = None,
-                 field_data: Optional[Mapping] = None, batch_size: int = -1) -> SparseMatrix:
-        r"""Assemble the bilinear form into the global sparse matrix ``[N, N]``.
-
-        Parameters
-        ----------
-        points : torch.Tensor, optional
-            New mesh points ``[n_points, D]``, same topology:
-            ``asm(points=p)`` is ``asm.update_points(p)`` followed by the
-            assembly, so the new geometry stays. The result is differentiable
-            with respect to them.
-        func : Callable, optional
-            Another integrand with the same fields, in place of
-            :meth:`forward`.
-        scalar_data : Mapping[str, number or tensor], optional
-            Values passed unchanged to every point.
-        element_data : Mapping[str, tensor], optional
-            ``[E, ...]`` per cell.
-        quadrature_data : Mapping[str, tensor], optional
-            ``[E, Q, ...]`` at the points :attr:`x`.
-        point_data : Mapping[str, tensor], optional
-            ``[n_points, ...]`` at the mesh nodes, interpolated with the
-            geometry basis; ``"grad" + key`` is the gradient.
-        field_data : Mapping[str, tuple], optional
-            ``{key: (W, w)}``, a :class:`FunctionSpace` ``W`` on the same mesh
-            and a DOF vector ``w`` ``[W.n_dofs]``, or ``{key: (name, values)}``
-            with the trial name of a declared field (values ``[V.n_dofs]``, or
-            ``[V.n_dofs, c]`` with components). ``key`` and ``d + key`` (``d``
-            the space's derivative) become arguments.
-        batch_size : int, optional
-            Cells per chunk; ``-1`` (default) all cells at once.
-
-        Returns
-        -------
-        SparseMatrix
-            ``[N, N]`` with ``N = asm.layout.n_dofs``, in the dtype the
-            integrand returns; empty on a mesh without cells.
-
-        Raises
-        ------
-        ValueError
-            For an unknown argument name, a derivative the space does not
-            have, colliding data keys, data of the wrong shape, an integrand
-            without a trial or without a test argument, an integrand that
-            does not return a 0-d tensor or is not bilinear, an invalid
-            ``batch_size``.
-        KeyError
-            For an unknown field name in ``field_data``.
-
-        Notes
-        -----
-        Bilinearity is probed without autograd and with a random generator of
-        its own, at the first quadrature point of the first, a middle and the
-        last cell. For every executed pair, random real values ``t1, t2`` of
-        the trial arguments and ``s1, s2`` of the test arguments (in the dtype
-        the integrand receives, ``t2`` of the opposite sign of ``t1`` entry by
-        entry) must give ``f(a t1 + b t2, s1) = a f(t1, s1) + b f(t2, s1)``
-        and the same in the test arguments, with ``a = 0.7``, ``b = -1.3``;
-        and with all fields non-zero at once the integrand must equal the sum
-        of its executed blocks. The tolerance is ``1e-6`` of the terms
-        (``1e-3`` in single, ``1e-1`` in half precision), a residual of exactly
-        zero always passing. The probe catches ``u * u * v``, ``abs(u) * v``,
-        ``u * v + v`` or a product of two trial fields ``u * p * v``; it does
-        not prove bilinearity everywhere. The verdict is kept: an integrand
-        (its code object, or the callable itself if it has none) that passed
-        is not probed again for the same kind of form, ``asm.dtype`` and
-        ``complex_basis``; one that failed fails again on every call.
-        """
-        return self._assemble(False, points, func, scalar_data, element_data, quadrature_data, point_data,
-                              field_data, batch_size)
-
-    def assemble_vector(self, points: Optional[torch.Tensor] = None, func: Optional[Callable] = None, *,
-                        scalar_data: Optional[Mapping] = None, element_data: Optional[Mapping] = None,
-                        quadrature_data: Optional[Mapping] = None, point_data: Optional[Mapping] = None,
-                        field_data: Optional[Mapping] = None, batch_size: int = -1) -> torch.Tensor:
-        r"""Assemble the linear form into the global vector ``[N]``.
-
-        The integrand (:meth:`forward_vector` or ``func=``) takes test
-        arguments and data only; it is evaluated with one-hot test functions
-        of every field whose test arguments it takes, and zeros for the
-        others, and probed for linearity like the bilinear form. Fields it
-        does not use get a zero segment. Arguments as in :meth:`__call__`.
-
-        Returns
-        -------
-        torch.Tensor
-            ``[N]``, in the dtype the integrand returns; zero on a mesh
-            without cells.
-
-        Raises
-        ------
-        ValueError
-            As :meth:`__call__`, and for a trial argument or no test argument.
-        KeyError
-            For an unknown field name in ``field_data``.
-        """
-        return self._assemble(True, points, func, scalar_data, element_data, quadrature_data, point_data,
-                              field_data, batch_size)
-
-    # ------------------------------------------------------------------ #
     # one call
     # ------------------------------------------------------------------ #
     def _assemble(self, linear, points, func, scalar_data, element_data, quadrature_data, point_data,
-                  field_data, batch_size):
+                  field_data, batch_size, like=None):
         if batch_size is None or isinstance(batch_size, bool) or not _is_int(batch_size) \
                 or (batch_size != -1 and batch_size < 1):
             raise ValueError(f"batch_size must be -1 or a positive integer, got {batch_size!r}")
@@ -1137,14 +975,14 @@ class SpaceAssembler(nn.Module):
             self.update_points(points)
         data = self._normalize(scalar_data, element_data, quadrature_data, point_data, field_data)
         plan = self._plan(fn, data, linear)
-        if self._n_cells == 0:
-            return self._empty(plan, data)
+        if self._n_items == 0:
+            return self._empty(plan, data, like)
         key = self._probe_key(fn, linear)
         if key is None or key not in self._probed:
             self._probe(plan, data)                  # raises for a form that is not (bi)linear
             if key is not None:
                 self._probed.add(key)
-        E = self._n_cells
+        E = self._n_items
         if batch is None:
             chunks = [None]
             hoisted = self._hoist(plan, data)
@@ -1158,7 +996,7 @@ class SpaceAssembler(nn.Module):
                 for k in {a.index for a in plan.args if a.kind == "field"} if self._fields[k].components > 1}
         if linear:
             return self._assemble_vector(plan, data, chunks, hoisted, zeros, eyes)
-        return self._assemble_matrix(plan, data, chunks, hoisted, zeros, eyes)
+        return self._assemble_matrix(plan, data, chunks, hoisted, zeros, eyes, like)
 
     def _probe_key(self, fn, linear: bool):
         """Key of the probe's verdict: the integrand's code object (or the callable), the form, dtype, basis.
@@ -1177,7 +1015,7 @@ class SpaceAssembler(nn.Module):
     def _integrand(self, func, linear) -> Callable:
         if func is None:
             name = "forward_vector" if linear else "forward"
-            if getattr(type(self), name) is getattr(SpaceAssembler, name):
+            if getattr(getattr(type(self), name), "_space_form_placeholder", False):
                 raise NotImplementedError(f"{type(self).__name__}.{name} is not implemented; override it or "
                                           f"pass func=")
             return getattr(self, name)
@@ -1228,8 +1066,10 @@ class SpaceAssembler(nn.Module):
         return self._tensor(value, f"scalar_data[{key!r}]")
 
     def _normalize(self, scalar_data, element_data, quadrature_data, point_data, field_data) -> _Data:
+        """The data of one call, checked and converted; ``element_data`` is the channel of the items."""
+        item_channel = self._ITEM_CHANNEL
         channels = {}
-        for name, value in (("scalar_data", scalar_data), ("element_data", element_data),
+        for name, value in (("scalar_data", scalar_data), (item_channel, element_data),
                             ("quadrature_data", quadrature_data), ("point_data", point_data),
                             ("field_data", field_data)):
             if value is None:
@@ -1238,20 +1078,21 @@ class SpaceAssembler(nn.Module):
                 raise ValueError(f"{name} must be a mapping from names to values, got {type(value).__name__}")
             channels[name] = dict(value)
         self._check_keys(channels)
-        E, Q, n_points = self._n_cells, self.n_quadrature, self.mesh.n_points
+        E, Q, n_points = self._n_items, self.n_quadrature, self.mesh.n_points
+        e, q = self._ITEM_AXES
         data = _Data()
         for key, value in channels["scalar_data"].items():
             data.scalar[key] = self._scalar(value, key)
-        for key, value in channels["element_data"].items():
-            t = self._tensor(value, f"element_data[{key!r}]")
+        for key, value in channels[item_channel].items():
+            t = self._tensor(value, f"{item_channel}[{key!r}]")
             if t.dim() < 1 or t.shape[0] != E:
-                raise ValueError(f"element_data[{key!r}] must have the shape [E, ...] = [{E}, ...], "
+                raise ValueError(f"{item_channel}[{key!r}] must have the shape [{e}, ...] = [{E}, ...], "
                                  f"got {list(t.shape)}")
             data.element[key] = t
         for key, value in channels["quadrature_data"].items():
             t = self._tensor(value, f"quadrature_data[{key!r}]")
             if t.dim() < 2 or tuple(t.shape[:2]) != (E, Q):
-                raise ValueError(f"quadrature_data[{key!r}] must have the shape [E, Q, ...] = [{E}, {Q}, ...], "
+                raise ValueError(f"quadrature_data[{key!r}] must have the shape [{e}, {q}, ...] = [{E}, {Q}, ...], "
                                  f"got {list(t.shape)}")
             data.quadrature[key] = t
         for key, value in channels["point_data"].items():
@@ -1271,8 +1112,7 @@ class SpaceAssembler(nn.Module):
                 reserved[name] = f"the field argument {name!r}"
                 for prefix in DERIVATIVE_PREFIXES:
                     reserved[prefix + name] = f"the derivative name {prefix + name!r} of field argument {name!r}"
-        reserved["x"] = "the coordinate argument 'x'"
-        reserved["gradx"] = "'gradx', the gradient of the coordinates"
+        reserved.update(self._RESERVED)
         seen = {}
         for channel, mapping in channels.items():
             for key in mapping:
@@ -1353,10 +1193,10 @@ class SpaceAssembler(nn.Module):
                 prefix, base, d, owner = wrong[name]
                 raise ValueError(f"{name!r} is not available: {owner} has no {prefix!r}; its derivative is "
                                  f"{d!r} ({d + base!r})")
-            elif name == "x":
-                args.append(_Arg(name, "x", kw))
-            elif name == "gradx":
-                raise ValueError("'gradx' is not available; 'x' is the physical point")
+            elif name in self._GEOMETRY_ARGUMENTS:
+                args.append(_Arg(name, self._GEOMETRY_ARGUMENTS[name], kw))
+            elif name in self._UNAVAILABLE:
+                raise ValueError(self._UNAVAILABLE[name])
             elif name in data.scalar:
                 args.append(_Arg(name, "scalar", kw, key=name))
             elif name in data.element:
@@ -1372,11 +1212,13 @@ class SpaceAssembler(nn.Module):
             elif name in field_derivatives:
                 args.append(_Arg(name, "fielddata", kw, what="deriv", key=field_derivatives[name]))
             else:
-                valid = sorted(roles) + ["x"] + sorted(data.scalar) + sorted(data.element) + sorted(data.quadrature) \
-                    + sorted(data.point) + ["grad" + key for key in sorted(data.point)] + sorted(data.field) \
-                    + sorted(field_derivatives)
+                geometric = list(self._GEOMETRY_ARGUMENTS)
+                valid = sorted(roles) + geometric + sorted(data.scalar) + sorted(data.element) \
+                    + sorted(data.quadrature) + sorted(data.point) + ["grad" + key for key in sorted(data.point)] \
+                    + sorted(data.field) + sorted(field_derivatives)
                 raise ValueError(f"{name!r} is not a valid argument of the integrand; valid names are {valid} "
-                                 f"(field arguments, 'x', and the keys of the data passed)")
+                                 f"(field arguments, {', '.join(repr(g) for g in geometric)}, and the keys of the "
+                                 f"data passed)")
         trial = sorted({a.index for a in args if a.kind == "field" and a.side == "trial"})
         test = sorted({a.index for a in args if a.kind == "field" and a.side == "test"})
         if linear:
@@ -1406,38 +1248,26 @@ class SpaceAssembler(nn.Module):
         return _Plan(fn, args, passes, linear, field_tables, field_data)
 
     # ------------------------------------------------------------------ #
-    # inputs of a set of cells
+    # inputs of a set of items
     # ------------------------------------------------------------------ #
-    def _geometry(self, cells, need_x: bool, need_K: bool):
-        """``(JxW, x, geometry)`` of ``cells`` (``None``: all, through the evaluator's cache)."""
-        first = self._evaluators[0]
-        if cells is None:
-            return first.JxW, (first.x if need_x else None), (first._geometry() if need_K else None)
-        geo = first._geometry(cells)                        # cells only: the cache is read, never written
-        work = first._working()
-        jxw = work["w"] * geo.det.abs()
-        x = None
-        if need_x:
-            x = torch.einsum("qb,ebd->eqd", work["N"], first.points[first.elements[cells]])
-        return jxw, x, geo
+    def _geometry_inputs(self, cells, plan: _Plan, data: _Data):
+        r"""``(weights, frame, point_args)`` of the items ``cells``.
+
+        ``weights`` ``[E', Q]`` are the integration weights, ``frame`` maps
+        the kinds of the geometric arguments the integrand takes (``"x"``,
+        ``"normal"``) to ``[E', Q, ...]`` tensors, and ``point_args`` maps the
+        name of every ``point_data`` argument (value or gradient) to
+        ``(tensor, axes)``.
+        """
+        raise NotImplementedError(f"{type(self).__name__}._geometry_inputs")
 
     def _tables(self, cells, needs: Dict[int, List[bool]]) -> Dict[int, Dict[str, Tuple[torch.Tensor, bool]]]:
         """Mapped basis tables per evaluator slot: ``{"value": (t, has_cells), "deriv": (t, True)}``."""
-        out = {}
-        for slot, (need_value, need_deriv) in needs.items():
-            evaluator, V = self._evaluators[slot], self._space_refs[slot]
-            entry = {}
-            shared = V.frame == "mesh" and V.mapping == "identity"     # the same value table in every cell
-            if need_value and shared:
-                entry["value"] = (evaluator._working()["value"][0], False)
-            if need_deriv or (need_value and not shared):
-                tables = evaluator.basis(cells, derivative=need_deriv)
-                if need_value and not shared:
-                    entry["value"] = (tables["value"], True)
-                if need_deriv:
-                    entry["deriv"] = (tables[V.derivative], True)
-            out[slot] = entry
-        return out
+        raise NotImplementedError(f"{type(self).__name__}._tables")
+
+    def _local_dofs(self, slot: int, cells) -> torch.Tensor:
+        """``[E', nb]``: the global DOFs of the space of evaluator ``slot`` on the items ``cells``."""
+        raise NotImplementedError(f"{type(self).__name__}._local_dofs")
 
     @staticmethod
     def _contract(table: torch.Tensor, has_cells: bool, coef: torch.Tensor) -> torch.Tensor:
@@ -1451,16 +1281,11 @@ class SpaceAssembler(nn.Module):
     def _inputs(self, cells, plan: _Plan, data: _Data, hoisted, with_fields: bool = True):
         """Integration weights, data arguments and basis tables of ``cells``.
 
-        ``cells`` is ``None`` (all cells), a slice (a chunk) or an index
-        tensor (the probed cells). ``field_data`` comes from ``hoisted`` when
-        given (all cells), else from the basis tables of these cells.
+        ``cells`` is ``None`` (all items), a slice (a chunk) or an index
+        tensor (the probed items). ``field_data`` comes from ``hoisted`` when
+        given (all items), else from the basis tables of these items.
         """
-        need_x = any(a.kind == "x" for a in plan.args)
-        need_K = any(a.kind == "gradpoint" for a in plan.args)
-        jxw, x, geo = self._geometry(cells, need_x, need_K)
-        first = self._evaluators[0]
-        work = first._working()
-        n_q = self.n_quadrature
+        weights, frame, point_args = self._geometry_inputs(cells, plan, data)
         needs: Dict[int, List[bool]] = {}
         if with_fields:
             for k, what in plan.field_tables:
@@ -1472,13 +1297,10 @@ class SpaceAssembler(nn.Module):
                 for what in whats:
                     entry[0 if what == "value" else 1] = True
         tables = self._tables(cells, needs)
-        elements = first.elements if cells is None else first.elements[cells]
         args: Dict[str, Tuple[torch.Tensor, Tuple[int, ...]]] = {}
-        points_coef: Dict[str, torch.Tensor] = {}
-        gradient_table = None
         for a in plan.args:
-            if a.kind == "x":
-                args[a.name] = (x, (_E, _Q))
+            if a.kind in frame:
+                args[a.name] = (frame[a.kind], (_E, _Q))
             elif a.kind == "element":
                 t = data.element[a.key]
                 args[a.name] = (t if cells is None else t[cells], (_E,))
@@ -1486,34 +1308,21 @@ class SpaceAssembler(nn.Module):
                 t = data.quadrature[a.key]
                 args[a.name] = (t if cells is None else t[cells], (_E, _Q))
             elif a.kind in ("point", "gradpoint"):
-                coef = points_coef.get(a.key)
-                if coef is None:
-                    coef = points_coef[a.key] = data.point[a.key][elements]      # [E', n_geom, *S]
-                if a.kind == "point":
-                    N = work["N"].to(coef.dtype)
-                    args[a.name] = (torch.einsum("qb,eb...->eq...", N, coef), (_E, _Q))
-                else:
-                    if gradient_table is None:                                   # [E', Q', n_geom, D]
-                        gradient_table = torch.einsum("eqij,qjb->eqbi", geo.K, work["dN"])
-                    grad = torch.einsum("eqbd,eb...->eq...d", gradient_table.to(coef.dtype), coef)
-                    if grad.shape[1] != n_q:                                     # affine: one point per cell
-                        grad = grad.expand((grad.shape[0], n_q) + tuple(grad.shape[2:]))
-                    args[a.name] = (grad, (_E, _Q))
+                args[a.name] = point_args[a.name]
             elif a.kind == "fielddata":
                 if hoisted is not None:
                     t = hoisted[(a.key, a.what)]
                     args[a.name] = (t if cells is None else t[cells], (_E, _Q))
                 else:
                     spec = data.field[a.key]
-                    evaluator = self._evaluators[spec.slot]
-                    dofs = evaluator.cell_dofs if cells is None else evaluator.cell_dofs[cells]
+                    dofs = self._local_dofs(spec.slot, cells)
                     table, has_cells = tables[spec.slot][a.what]
                     args[a.name] = (self._contract(table, has_cells, spec.values[dofs]), (_E, _Q))
         field_tables = {}
         if with_fields:
             for k, what in plan.field_tables:
                 field_tables[(k, what)] = tables[self._field_slots[k]][what]
-        return jxw, args, field_tables
+        return weights, args, field_tables
 
     def _hoist(self, plan: _Plan, data: _Data) -> Dict[Tuple[str, str], torch.Tensor]:
         """``field_data`` values and derivatives ``[E, Q, ...]`` through the evaluators, contract-first."""
@@ -1523,10 +1332,10 @@ class SpaceAssembler(nn.Module):
             evaluator, c = self._evaluators[spec.slot], spec.components
             w = spec.values if c == 1 else spec.values.transpose(0, 1)          # [c, n]: leading batch axis
             if "value" in whats:
-                value = evaluator.value(w)
+                value = evaluator.value(w, *self._SIDE)
                 out[(key, "value")] = value if c == 1 else value.movedim(0, -1)  # [E, Q, c]
             if "deriv" in whats:
-                deriv = getattr(evaluator, spec.space.derivative)(w)
+                deriv = getattr(evaluator, spec.space.derivative)(w, *self._SIDE)
                 out[(key, "deriv")] = deriv if c == 1 else deriv.movedim(0, 2)   # [E, Q, c, D]
         return out
 
@@ -1615,7 +1424,7 @@ class SpaceAssembler(nn.Module):
     # ------------------------------------------------------------------ #
     # matrix and vector
     # ------------------------------------------------------------------ #
-    def _assemble_matrix(self, plan, data, chunks, hoisted, zeros, eyes) -> SparseMatrix:
+    def _assemble_matrix(self, plan, data, chunks, hoisted, zeros, eyes, like=None) -> SparseMatrix:
         infos = {pair: self._pair(*pair) for pair in plan.passes}
         buffers: Dict[Tuple[int, int], torch.Tensor] = {}
         for cells in chunks:
@@ -1628,7 +1437,7 @@ class SpaceAssembler(nn.Module):
                 del out
                 n_edges, eids, _, _ = infos[(beta, alpha)]
                 ids = self._buffers[eids]
-                if cells is not None:                     # the slots of this chunk's cells
+                if cells is not None:                     # the slots of this chunk's items
                     size = block.shape[0] // n_cell
                     ids = ids[cells.start * size:cells.stop * size]
                 buffer = buffers.get((beta, alpha))
@@ -1640,16 +1449,24 @@ class SpaceAssembler(nn.Module):
                 buffer.index_add_(0, ids, block.to(buffer.dtype))
             del args, tables
         values = [buffers[pair].reshape(-1) for pair in plan.passes]
-        return self._matrix(plan, values)
+        return self._matrix(plan, values, like)
 
-    def _matrix(self, plan, values: List[torch.Tensor]) -> SparseMatrix:
+    def _matrix(self, plan, values: List[torch.Tensor], like=None) -> SparseMatrix:
+        """The matrix of the executed pairs on their pattern, or folded onto the pattern of ``like``."""
         dtype = values[0].dtype
         for v in values[1:]:
             dtype = torch.promote_types(dtype, v.dtype)
         values = [v if v.dtype == dtype else v.to(dtype) for v in values]
+        flat = values[0] if len(values) == 1 else torch.cat(values)
+        if like is not None:
+            return self._fold_like(plan.passes, flat, like)
         rows, cols = self._pattern(plan.passes)
         n = self._layout.n_dofs
-        return SparseMatrix(values[0] if len(values) == 1 else torch.cat(values), rows, cols, shape=(n, n))
+        return SparseMatrix(flat, rows, cols, shape=(n, n))
+
+    def _fold_like(self, passes, values: torch.Tensor, like) -> SparseMatrix:
+        """``values`` on the pattern of ``passes`` placed on the pattern of the matrix ``like``."""
+        raise NotImplementedError(f"{type(self).__name__} does not assemble onto the pattern of another matrix")
 
     def _assemble_vector(self, plan, data, chunks, hoisted, zeros, eyes) -> torch.Tensor:
         vector = None
@@ -1670,15 +1487,14 @@ class SpaceAssembler(nn.Module):
 
     def _vector_rows(self, beta: int, cells) -> torch.Tensor:
         f = self._fields[beta]
-        evaluator = self._evaluators[self._field_slots[beta]]
-        dofs = evaluator.cell_dofs if cells is None else evaluator.cell_dofs[cells]          # [E', nb]
+        dofs = self._local_dofs(self._field_slots[beta], cells)                          # [E', nb]
         c = f.components
         rows = self._layout._offsets[f.trial] + dofs[:, :, None] * c \
             + torch.arange(c, device=dofs.device, dtype=dofs.dtype)
         return rows.reshape(-1)
 
-    def _empty(self, plan: _Plan, data: _Data):
-        """The result on a mesh without cells: empty matrix or zero vector."""
+    def _empty(self, plan: _Plan, data: _Data, like=None):
+        """The result without items (a mesh without cells, an empty facet selection): no entries or zeros."""
         dtype = self._basis_dtype
         for a in plan.args:
             t = None
@@ -1701,42 +1517,56 @@ class SpaceAssembler(nn.Module):
             n_edges = self._pair(beta, alpha)[0]
             c = self._fields[beta].components * self._fields[alpha].components
             values.append(torch.zeros(n_edges * c, dtype=dtype, device=self.device))
-        return self._matrix(plan, values)
+        return self._matrix(plan, values, like)
 
     # ------------------------------------------------------------------ #
     # index tensors
     # ------------------------------------------------------------------ #
-    def _pair(self, beta: int, alpha: int) -> Tuple[int, str, str, str]:
+    def _pair_connectivity(self, beta: int, alpha: int, sides=None) -> Dict[str, Tuple[torch.Tensor, torch.Tensor]]:
+        r"""``{key: (rows [n, nb_beta], cols [n, nb_alpha])}``: the DOFs whose basis pairs make a block.
+
+        One entry per connectivity (``build_edges`` takes several); the edge
+        ids of the ``(item, i, j)`` slots are concatenated in the order of the
+        keys. ``sides`` selects the sides of the two fields for an assembler
+        whose items have two (interior facets).
+        """
+        raise NotImplementedError(f"{type(self).__name__}._pair_connectivity")
+
+    def _pair(self, beta: int, alpha: int, sides=None) -> Tuple[int, str, str, str]:
         """``(n_edges, eids, rows, cols)`` of the block (test field ``beta``, trial field ``alpha``).
 
         Built on first use, outside inference mode, as non-persistent buffers
         on the assembler's device: the edge id of every ``(cell, i, j)`` slot
         and the global rows and columns of the block, components expanded.
+        ``sides`` (default ``None``: the item itself) is part of the key.
         """
-        info = self._pairs.get((beta, alpha))
+        key = (beta, alpha) if sides is None else (beta, alpha, tuple(sides))
+        info = self._pairs.get(key)
         if info is not None:
             return info
         fb, fa = self._fields[beta], self._fields[alpha]
         Vb, Va = self._layout.space(fb.trial), self._layout.space(fa.trial)
         c_b, c_a = fb.components, fa.components
         with torch.inference_mode(False):
-            if self._n_cells:
-                edges, eids = build_edges({Vb.element_type: (Vb.cell_dofs, Va.cell_dofs)},
-                                          shape=(Vb.n_dofs, Va.n_dofs))
-                eids = eids[Vb.element_type]
+            if self._n_items:
+                connectivity = self._pair_connectivity(beta, alpha, sides)
+                edges, eids = build_edges(connectivity, shape=(Vb.n_dofs, Va.n_dofs))
+                eids = torch.cat([eids[name] for name in connectivity]) if len(connectivity) > 1 \
+                    else eids[next(iter(connectivity))]
             else:
                 edges, eids = torch.zeros(2, 0, dtype=torch.long), torch.zeros(0, dtype=torch.long)
             n_edges = int(edges.shape[1])
             offsets = self._layout._offsets
             rows = offsets[fb.trial] + edges[0][:, None, None] * c_b + torch.arange(c_b)[None, :, None]
             cols = offsets[fa.trial] + edges[1][:, None, None] * c_a + torch.arange(c_a)[None, None, :]
-            names = (f"_pair_{beta}_{alpha}_eids", f"_pair_{beta}_{alpha}_rows", f"_pair_{beta}_{alpha}_cols")
+            tag = f"{beta}_{alpha}" if sides is None else f"{beta}_{alpha}_{'_'.join(str(s) for s in sides)}"
+            names = (f"_pair_{tag}_eids", f"_pair_{tag}_rows", f"_pair_{tag}_cols")
             device = self.device
             for name, t in zip(names, (eids, rows.expand(n_edges, c_b, c_a).reshape(-1),
                                        cols.expand(n_edges, c_b, c_a).reshape(-1))):
                 self.register_buffer(name, t.to(device=device, dtype=torch.long).contiguous(), persistent=False)
         info = (n_edges,) + names
-        self._pairs[(beta, alpha)] = info
+        self._pairs[key] = info
         return info
 
     def _pattern(self, pairs) -> Tuple[torch.Tensor, torch.Tensor]:
@@ -1744,7 +1574,7 @@ class SpaceAssembler(nn.Module):
         key = tuple(pairs)
         names = self._patterns.get(key)
         if names is None:
-            infos = [self._pair(beta, alpha) for beta, alpha in key]
+            infos = [self._pair(*pair) for pair in key]
             if len(infos) == 1:
                 names = infos[0][2:]
             else:
@@ -1765,7 +1595,7 @@ class SpaceAssembler(nn.Module):
         r"""Check that the integrand is bilinear (linear for a vector form) at three points.
 
         At the first quadrature point of the first, a middle and the last
-        cell, with the data of that point:
+        item, with the data of that point:
 
         * every executed pair is additive in its trial and in its test
           arguments: ``f(a t1 + b t2, s1) = a f(t1, s1) + b f(t2, s1)`` and
@@ -1780,7 +1610,7 @@ class SpaceAssembler(nn.Module):
         opposite sign of ``t1`` entry by entry, and reach the device in one
         transfer; the results come back in one transfer (:func:`_to_host`).
         """
-        E = self._n_cells
+        E = self._n_items
         cells = sorted({0, E // 2, E - 1})
         dtype, device = self._basis_dtype, self.device
         field_args = [a for a in plan.args if a.kind == "field"]
@@ -1891,7 +1721,7 @@ class SpaceAssembler(nn.Module):
         else:
             block = f"the block (test {self._fields[beta].test!r}, trial {self._fields[alpha].trial!r})"
         form = "linear form" if plan.linear else "bilinear form"
-        return f"{form}, {block}, first quadrature point of cell {cell}"
+        return f"{form}, {block}, first quadrature point of {self._ITEM} {cell}"
 
     @staticmethod
     def _scalar_result(value, where: str):
@@ -1899,3 +1729,384 @@ class SpaceAssembler(nn.Module):
             got = f"shape {list(value.shape)}" if isinstance(value, torch.Tensor) else type(value).__name__
             raise ValueError(f"the integrand must return a 0-d tensor, got {got} ({where})")
         return value
+
+
+# ---------------------------------------------------------------------------
+# the assembler over cells
+# ---------------------------------------------------------------------------
+class SpaceAssembler(_SpaceFormAssembler):
+    r"""Assemble bilinear and linear forms over function spaces (experimental).
+
+    Declare the fields in the class attribute ``fields`` (a non-empty list of
+    :class:`SpaceField`), write the scalar integrand of the bilinear form in
+    :meth:`forward` and that of the linear form in :meth:`forward_vector`
+    (or pass ``func=``), and build with :meth:`from_spaces`. ``forward``
+    describes one quadrature point and one pair of basis functions; it is
+    evaluated under nested :func:`torch.vmap` over cells, points, test and
+    trial basis functions and components, so it must be pure tensor code (no
+    NumPy, no Python branching on tensor values, no ``.item()``).
+
+    Arguments of ``forward``, dispatched by name, for a field with names
+    ``u`` / ``v`` on a space ``V`` (``d = V.derivative``):
+
+    * ``u``, ``v``: ``V.value_shape``, or ``[c]`` with ``components = c``;
+    * ``d + "u"``, ``d + "v"`` (``gradu``, ``curlE``, ``divq``):
+      ``V.derivative_shape``, or ``[c, D]`` (component, then direction);
+    * ``x``: the physical point ``[D]``;
+    * a ``scalar_data`` key: the value itself (a number or a tensor of any
+      shape);
+    * an ``element_data`` key: ``t[e]`` of ``t [E, ...]``;
+    * a ``quadrature_data`` key: ``t[e, q]`` of ``t [E, Q, ...]``, given at
+      the points :attr:`x`;
+    * a ``point_data`` key ``k``: the values ``[n_points, *S]`` at the mesh
+      nodes interpolated with the geometry basis, ``[*S]``; ``"grad" + k``
+      its gradient ``[*S, D]`` (``gradx`` is not available);
+    * a ``field_data`` key ``w``: ``(W, w)`` gives ``W.value_shape`` and
+      ``W.derivative + "w"``; ``(name, values)`` of a declared field gives the
+      shapes of that field.
+
+    Any other name raises :class:`ValueError`.
+
+    Attributes
+    ----------
+    fields : list of SpaceField
+        Class attribute, the declaration.
+    complex_basis : bool
+        Class attribute. ``False`` (default): basis values and derivatives,
+        the zeros of inactive fields and the identity rows of fields with
+        components reach the integrand real, in the assembler's precision.
+        ``True``: in its complex dtype, so that ``F @ (eps @ E)`` works with a
+        complex ``eps``.
+    quadrature_order : int
+        Exactness degree of the cell rule.
+    n_quadrature : int
+        Points per cell ``Q``.
+    x : torch.Tensor
+        ``[E, Q, D]`` physical quadrature points.
+    JxW : torch.Tensor
+        ``[E, Q]`` quadrature weights times ``|det J|``.
+    dtype, device
+        Those of the points; ``dtype`` is the assembler's precision.
+    layout : SpaceLayout
+        The global DOF numbering.
+    mesh : tensormesh.Mesh
+        The mesh of the spaces (not a submodule: moving or casting the
+        assembler leaves it untouched).
+
+    Notes
+    -----
+    *Matrix.* ``N = asm.layout.n_dofs``. The pair (test field, trial field)
+    is executed when the integrand takes an argument of both; its block is
+    computed with one-hot basis functions of these two fields and zeros for
+    every other field, and stored even where its values are zero. Executed
+    pairs are ordered by test, then trial field in the order of ``fields``,
+    and the row and column tensors of every set of executed pairs are built
+    once (lazily, outside inference mode) and reused, so repeated calls with
+    the same executed pairs return matrices with the same
+    ``layout_signature``, also across chunk sizes, dtypes of the data and
+    ``func=``, and a :class:`~tensormesh.Condenser` built on the first one
+    accepts the others. A move to another device moves them (and changes the
+    signature); casts keep them.
+
+    *Dtypes.* Data tensors are converted to the assembler's precision,
+    keeping whether they are real or complex (boolean element, quadrature and
+    scalar data stay boolean); Python numbers become tensors of that
+    precision. The result has the dtype the integrand returns.
+
+    *Memory.* Every chunk materialises the mapped basis tables ``[E', Q, nb,
+    ...]`` of the fields it uses and the integrand values ``[E', Q, nb_test,
+    nb_trial, ...]`` of each executed pair; the default ``batch_size=-1``
+    (all cells at once) suits small meshes only. With ``batch_size`` set,
+    nothing of the size of the whole mesh times ``[Q, D, D]`` is formed.
+
+    *State.* The assembler has one geometry: :meth:`update_points` gives it to
+    every evaluator, and after ``load_state_dict`` every evaluator is at the
+    loaded points. A load writes the loaded points into a tensor of the
+    assembler's own (or adopts the loaded tensor with ``assign=True``), never
+    into ``mesh.points``, a tensor given to :meth:`update_points` or points
+    shared with another assembler. ``state_dict()`` holds the evaluators of
+    the declared fields only, and the index tensors are not part of it.
+
+    *Known limits.* The assembler keeps one evaluator per distinct
+    ``field_data`` space object for its lifetime, so reuse the space object
+    in a loop rather than building a new one per call. With points that
+    require grad nothing geometric is cached, and each space rebuilds the
+    Jacobians of the cells it evaluates.
+
+    Examples
+    --------
+    .. code-block:: python
+
+        class Darcy(SpaceAssembler):              # mixed Poisson, RT x DG0
+            fields = [SpaceField(trial="u", test="v"), SpaceField(trial="p", test="q")]
+
+            def forward(self, u, v, divu, divv, p, q):
+                return u @ v - p * divv - q * divu
+
+            def forward_vector(self, q, f):
+                return -f * q
+
+        asm = Darcy.from_spaces({"u": FunctionSpace(mesh, "RT", 1), "p": FunctionSpace(mesh, "DG", 0)})
+        K = asm()
+        b = asm.assemble_vector(quadrature_data={"f": f(asm.x)})
+        u, p = asm.layout.split(K.solve(b)).values()
+    """
+
+    fields: List[SpaceField] = []
+    complex_basis: bool = False
+
+    __autodoc__ = ["__call__", "assemble_vector", "forward", "forward_vector", "__post_init__", "from_spaces",
+                   "update_points", "layout"]
+
+    def __init__(self, spaces, quadrature_order: Optional[int] = None, *args, **kwargs):
+        super().__init__()
+        fields, layout, quadrature_order = self._declare(spaces, quadrature_order)
+        self._init_forms(fields, layout, quadrature_order)
+        self._n_cells = self._n_items = int(self._space_refs[0].cell_dofs.shape[0])
+        self.__post_init__(*args, **kwargs)
+
+    @classmethod
+    def from_spaces(cls, spaces, quadrature_order: Optional[int] = None, *args, **kwargs):
+        r"""Build the assembler on function spaces.
+
+        Parameters
+        ----------
+        spaces : Mapping[str, FunctionSpace]
+            The space of every field, keyed by the field's **trial** name;
+            all on the same mesh object.
+        quadrature_order : int, optional
+            Exactness degree of the cell rule (``Element.get_quadrature``).
+            Default ``max(1, 2 * max degree)`` over the spaces, enough for
+            constant-coefficient mass and stiffness products on straight
+            cells; coefficients, nonlinear data and curved cells may need
+            more.
+        *args, **kwargs
+            Passed to :meth:`__post_init__`.
+
+        Raises
+        ------
+        ValueError
+            For an invalid declaration, unknown or missing keys in
+            ``spaces``, spaces on different meshes, ``components > 1`` on a
+            space that is not scalar with the identity mapping, or an
+            invalid ``quadrature_order``.
+        """
+        return cls(spaces, quadrature_order, *args, **kwargs)
+
+    def __post_init__(self):
+        r"""Override to store parameters; receives the extra arguments of :meth:`from_spaces`."""
+
+    @_placeholder
+    def forward(self, *args, **kwargs):
+        r"""Scalar integrand of the bilinear form at one quadrature point, for one basis pair.
+
+        Override in subclasses. The arguments are requested by name (see the
+        class docstring); the result must be a 0-d tensor, linear in the
+        trial and in the test arguments.
+        """
+        raise NotImplementedError(f"{type(self).__name__}.forward is not implemented")
+
+    @_placeholder
+    def forward_vector(self, *args, **kwargs):
+        r"""Scalar integrand of the linear form assembled by :meth:`assemble_vector`.
+
+        Override in subclasses (or pass ``func=``). Takes test arguments and
+        data only; the result must be a 0-d tensor, linear in the test
+        arguments.
+        """
+        raise NotImplementedError(f"{type(self).__name__}.forward_vector is not implemented")
+
+    # ------------------------------------------------------------------ #
+    # state
+    # ------------------------------------------------------------------ #
+    @property
+    def x(self) -> torch.Tensor:
+        """``[E, Q, D]`` physical quadrature points (``quadrature_data`` is given there)."""
+        return self._evaluators[0].x
+
+    @property
+    def JxW(self) -> torch.Tensor:
+        """``[E, Q]`` quadrature weights times ``|det J|``."""
+        return self._evaluators[0].JxW
+
+    def _make_evaluator(self, space: FunctionSpace):
+        return space.evaluator(self.quadrature_order)
+
+    # ------------------------------------------------------------------ #
+    # public calls
+    # ------------------------------------------------------------------ #
+    def __call__(self, points: Optional[torch.Tensor] = None, func: Optional[Callable] = None, *,
+                 scalar_data: Optional[Mapping] = None, element_data: Optional[Mapping] = None,
+                 quadrature_data: Optional[Mapping] = None, point_data: Optional[Mapping] = None,
+                 field_data: Optional[Mapping] = None, batch_size: int = -1) -> SparseMatrix:
+        r"""Assemble the bilinear form into the global sparse matrix ``[N, N]``.
+
+        Parameters
+        ----------
+        points : torch.Tensor, optional
+            New mesh points ``[n_points, D]``, same topology:
+            ``asm(points=p)`` is ``asm.update_points(p)`` followed by the
+            assembly, so the new geometry stays. The result is differentiable
+            with respect to them.
+        func : Callable, optional
+            Another integrand with the same fields, in place of
+            :meth:`forward`.
+        scalar_data : Mapping[str, number or tensor], optional
+            Values passed unchanged to every point.
+        element_data : Mapping[str, tensor], optional
+            ``[E, ...]`` per cell.
+        quadrature_data : Mapping[str, tensor], optional
+            ``[E, Q, ...]`` at the points :attr:`x`.
+        point_data : Mapping[str, tensor], optional
+            ``[n_points, ...]`` at the mesh nodes, interpolated with the
+            geometry basis; ``"grad" + key`` is the gradient.
+        field_data : Mapping[str, tuple], optional
+            ``{key: (W, w)}``, a :class:`FunctionSpace` ``W`` on the same mesh
+            and a DOF vector ``w`` ``[W.n_dofs]``, or ``{key: (name, values)}``
+            with the trial name of a declared field (values ``[V.n_dofs]``, or
+            ``[V.n_dofs, c]`` with components). ``key`` and ``d + key`` (``d``
+            the space's derivative) become arguments.
+        batch_size : int, optional
+            Cells per chunk; ``-1`` (default) all cells at once.
+
+        Returns
+        -------
+        SparseMatrix
+            ``[N, N]`` with ``N = asm.layout.n_dofs``, in the dtype the
+            integrand returns; empty on a mesh without cells.
+
+        Raises
+        ------
+        ValueError
+            For an unknown argument name, a derivative the space does not
+            have, colliding data keys, data of the wrong shape, an integrand
+            without a trial or without a test argument, an integrand that
+            does not return a 0-d tensor or is not bilinear, an invalid
+            ``batch_size``.
+        KeyError
+            For an unknown field name in ``field_data``.
+
+        Notes
+        -----
+        Bilinearity is probed without autograd and with a random generator of
+        its own, at the first quadrature point of the first, a middle and the
+        last cell. For every executed pair, random real values ``t1, t2`` of
+        the trial arguments and ``s1, s2`` of the test arguments (in the dtype
+        the integrand receives, ``t2`` of the opposite sign of ``t1`` entry by
+        entry) must give ``f(a t1 + b t2, s1) = a f(t1, s1) + b f(t2, s1)``
+        and the same in the test arguments, with ``a = 0.7``, ``b = -1.3``;
+        and with all fields non-zero at once the integrand must equal the sum
+        of its executed blocks. The tolerance is ``1e-6`` of the terms
+        (``1e-3`` in single, ``1e-1`` in half precision), a residual of exactly
+        zero always passing. The probe catches ``u * u * v``, ``abs(u) * v``,
+        ``u * v + v`` or a product of two trial fields ``u * p * v``; it does
+        not prove bilinearity everywhere. The verdict is kept: an integrand
+        (its code object, or the callable itself if it has none) that passed
+        is not probed again for the same kind of form, ``asm.dtype`` and
+        ``complex_basis``; one that failed fails again on every call.
+        """
+        return self._assemble(False, points, func, scalar_data, element_data, quadrature_data, point_data,
+                              field_data, batch_size)
+
+    def assemble_vector(self, points: Optional[torch.Tensor] = None, func: Optional[Callable] = None, *,
+                        scalar_data: Optional[Mapping] = None, element_data: Optional[Mapping] = None,
+                        quadrature_data: Optional[Mapping] = None, point_data: Optional[Mapping] = None,
+                        field_data: Optional[Mapping] = None, batch_size: int = -1) -> torch.Tensor:
+        r"""Assemble the linear form into the global vector ``[N]``.
+
+        The integrand (:meth:`forward_vector` or ``func=``) takes test
+        arguments and data only; it is evaluated with one-hot test functions
+        of every field whose test arguments it takes, and zeros for the
+        others, and probed for linearity like the bilinear form. Fields it
+        does not use get a zero segment. Arguments as in :meth:`__call__`.
+
+        Returns
+        -------
+        torch.Tensor
+            ``[N]``, in the dtype the integrand returns; zero on a mesh
+            without cells.
+
+        Raises
+        ------
+        ValueError
+            As :meth:`__call__`, and for a trial argument or no test argument.
+        KeyError
+            For an unknown field name in ``field_data``.
+        """
+        return self._assemble(True, points, func, scalar_data, element_data, quadrature_data, point_data,
+                              field_data, batch_size)
+
+    # ------------------------------------------------------------------ #
+    # inputs of a set of cells
+    # ------------------------------------------------------------------ #
+    def _geometry(self, cells, need_x: bool, need_K: bool):
+        """``(JxW, x, geometry)`` of ``cells`` (``None``: all, through the evaluator's cache)."""
+        first = self._evaluators[0]
+        if cells is None:
+            return first.JxW, (first.x if need_x else None), (first._geometry() if need_K else None)
+        geo = first._geometry(cells)                        # cells only: the cache is read, never written
+        work = first._working()
+        jxw = work["w"] * geo.det.abs()
+        x = None
+        if need_x:
+            x = torch.einsum("qb,ebd->eqd", work["N"], first.points[first.elements[cells]])
+        return jxw, x, geo
+
+    def _geometry_inputs(self, cells, plan: _Plan, data: _Data):
+        need_x = any(a.kind == "x" for a in plan.args)
+        need_K = any(a.kind == "gradpoint" for a in plan.args)
+        jxw, x, geo = self._geometry(cells, need_x, need_K)
+        frame = {"x": x} if need_x else {}
+        args: Dict[str, Tuple[torch.Tensor, Tuple[int, ...]]] = {}
+        if not any(a.kind in ("point", "gradpoint") for a in plan.args):
+            return jxw, frame, args
+        first = self._evaluators[0]
+        work = first._working()
+        n_q = self.n_quadrature
+        elements = first.elements if cells is None else first.elements[cells]
+        points_coef: Dict[str, torch.Tensor] = {}
+        gradient_table = None
+        for a in plan.args:
+            if a.kind not in ("point", "gradpoint"):
+                continue
+            coef = points_coef.get(a.key)
+            if coef is None:
+                coef = points_coef[a.key] = data.point[a.key][elements]      # [E', n_geom, *S]
+            if a.kind == "point":
+                N = work["N"].to(coef.dtype)
+                args[a.name] = (torch.einsum("qb,eb...->eq...", N, coef), (_E, _Q))
+            else:
+                if gradient_table is None:                                   # [E', Q', n_geom, D]
+                    gradient_table = torch.einsum("eqij,qjb->eqbi", geo.K, work["dN"])
+                grad = torch.einsum("eqbd,eb...->eq...d", gradient_table.to(coef.dtype), coef)
+                if grad.shape[1] != n_q:                                     # affine: one point per cell
+                    grad = grad.expand((grad.shape[0], n_q) + tuple(grad.shape[2:]))
+                args[a.name] = (grad, (_E, _Q))
+        return jxw, frame, args
+
+    def _tables(self, cells, needs: Dict[int, List[bool]]) -> Dict[int, Dict[str, Tuple[torch.Tensor, bool]]]:
+        """Mapped basis tables per evaluator slot: ``{"value": (t, has_cells), "deriv": (t, True)}``."""
+        out = {}
+        for slot, (need_value, need_deriv) in needs.items():
+            evaluator, V = self._evaluators[slot], self._space_refs[slot]
+            entry = {}
+            shared = V.frame == "mesh" and V.mapping == "identity"     # the same value table in every cell
+            if need_value and shared:
+                entry["value"] = (evaluator._working()["value"][0], False)
+            if need_deriv or (need_value and not shared):
+                tables = evaluator.basis(cells, derivative=need_deriv)
+                if need_value and not shared:
+                    entry["value"] = (tables["value"], True)
+                if need_deriv:
+                    entry["deriv"] = (tables[V.derivative], True)
+            out[slot] = entry
+        return out
+
+    def _local_dofs(self, slot: int, cells) -> torch.Tensor:
+        evaluator = self._evaluators[slot]
+        return evaluator.cell_dofs if cells is None else evaluator.cell_dofs[cells]
+
+    def _pair_connectivity(self, beta: int, alpha: int, sides=None) -> Dict[str, Tuple[torch.Tensor, torch.Tensor]]:
+        Vb = self._layout.space(self._fields[beta].trial)
+        Va = self._layout.space(self._fields[alpha].trial)
+        return {Vb.element_type: (Vb.cell_dofs, Va.cell_dofs)}
