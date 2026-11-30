@@ -1,0 +1,507 @@
+r"""Evaluation of DOF vectors at the quadrature points of the cells (experimental).
+
+:class:`SpaceEvaluator` is the batched, differentiable operator "DOF vector →
+values and derivatives at quadrature points" of a
+:class:`~tensormesh.space.FunctionSpace`, for any family, without assembling
+a matrix or materialising mapped basis tables. :class:`EvaluatorBase` holds
+what every evaluator of the subpackage shares: the points buffer,
+:meth:`~EvaluatorBase.update_points`, the caching rules for geometry, the
+cast and move semantics, the working copies of the canonical tables, the
+checks of DOF vectors and derivative names, and the contraction of local DOFs
+with reference tables grouped by table row.
+
+**Experimental:** not part of the API reference yet; the interface may still
+change.
+"""
+import numbers
+from typing import Dict, List, Tuple
+
+import torch
+import torch.nn as nn
+
+from .tables import Geometry, geometry, jacobian, perms, push_derivative, push_value, select_cells
+
+__all__ = ["EvaluatorBase", "SpaceEvaluator"]
+
+
+def _version_counter(tensor: torch.Tensor):
+    """In-place modification counter of ``tensor`` (``None`` for inference tensors)."""
+    try:
+        return tensor._version
+    except RuntimeError:
+        return None
+
+
+class EvaluatorBase(nn.Module):
+    r"""Machinery shared by the evaluators of :mod:`tensormesh.space` (experimental).
+
+    A subclass registers its index buffers on the device of ``mesh.points``,
+    lists its cached geometry buffers in ``_GEOMETRY_BUFFERS``, implements
+    :meth:`_make_working`, plans its contractions with
+    :meth:`_register_groups` and calls :meth:`update_points` at the end of
+    its constructor.
+
+    * ``points`` is the only floating-point buffer besides cached geometry,
+      and it is always a contiguous real tensor. Reference tables are float64
+      tables cached on the space; :meth:`_working` derives copies of them in
+      the current dtype and on the current device, never buffers.
+    * Geometry is cached with :meth:`_store` and read back through
+      :meth:`_is_cached`. Nothing is cached while the points require grad
+      with grad mode on (every call then builds its own graph, the rule of
+      :class:`~tensormesh.Transformation`, #68), nor for points whose
+      in-place modifications cannot be tracked (inference tensors); under
+      :func:`torch.inference_mode` the cache is read but not written. The cache
+      is dropped by :meth:`update_points` with other points, after an
+      in-place modification of the points, and by every cast or move of the
+      module (``.float()``, ``.double()``, ``.to(...)``, ``.cuda()``, …),
+      which also drops the working tables: derived state is recomputed from
+      the cast points, never converted.
+    """
+
+    _GEOMETRY_BUFFERS: Tuple[str, ...] = ()
+
+    def __init__(self, space, quadrature_order: int):
+        super().__init__()
+        if isinstance(quadrature_order, bool) or not isinstance(quadrature_order, numbers.Integral):
+            raise ValueError(f"quadrature_order must be an integer >= 1, got {quadrature_order!r}")
+        self.space = space
+        self.quadrature_order = int(quadrature_order)
+        self._n_points = space.mesh.n_points
+        self._work: Dict[Tuple[torch.dtype, torch.device], Dict[str, torch.Tensor]] = {}
+        self._plans: Dict[str, Tuple[str, List[Tuple[int, int, int]], bool]] = {}
+        self._points_version = None
+
+    # ------------------------------------------------------------------ #
+    # points, casts and moves
+    # ------------------------------------------------------------------ #
+    def update_points(self, points: torch.Tensor) -> None:
+        r"""New geometry, same topology.
+
+        The cached geometry is dropped unless ``points`` is the tensor already
+        held and has not been modified in place since; an in-place change of
+        the held tensor is also noticed on the next read of the cache.
+        ``points`` may require grad; it keeps its dtype, which becomes the
+        working dtype, and is moved to the device of the evaluator (and made
+        contiguous, which copies a non-contiguous tensor).
+
+        Parameters
+        ----------
+        points : torch.Tensor
+            ``[n_points, D]`` real coordinates of all mesh nodes.
+
+        Raises
+        ------
+        TypeError
+            If ``points`` is not a real floating-point tensor.
+        ValueError
+            If its shape is not ``[n_points, D]``.
+        """
+        if not isinstance(points, torch.Tensor):
+            points = torch.as_tensor(points)
+        if not points.is_floating_point():
+            raise TypeError(f"points must be a real floating-point tensor, got {points.dtype}")
+        expected = (self._n_points, self.space.dim)
+        if tuple(points.shape) != expected:
+            raise ValueError(f"points must have the shape {list(expected)}, got {list(points.shape)}")
+        held = self._buffers.get("points")
+        if held is not None and points.device != held.device:
+            points = points.to(held.device)
+        points = points.contiguous()
+        version = _version_counter(points)
+        unchanged = (version is not None and points is held and version == self._points_version)
+        self.register_buffer("points", points)
+        self._points_version = version
+        if not unchanged:
+            self._drop_geometry()
+
+    @property
+    def dtype(self) -> torch.dtype:
+        """The working dtype, that of the points buffer."""
+        return self.points.dtype
+
+    @property
+    def device(self) -> torch.device:
+        """The device of the points buffer (and of every index buffer)."""
+        return self.points.device
+
+    def _drop_geometry(self) -> None:
+        for name in self._GEOMETRY_BUFFERS:
+            self._buffers.pop(name, None)
+
+    def _apply(self, fn, recurse: bool = True):
+        # Derived state is dropped before the cast or move, never converted: it
+        # is recomputed from the cast points on the next use.
+        self._drop_geometry()
+        self._work = {}
+
+        def real_only(t):
+            # geometry stays real when the module is cast to a complex dtype;
+            # complex content enters through the DOF vectors
+            out = fn(t)
+            if out.is_complex():
+                out = out.real.clone(memory_format=torch.contiguous_format)
+            return out
+
+        module = super()._apply(real_only, recurse=recurse)
+        points = self._buffers.get("points")
+        if points is not None and not points.is_contiguous():
+            self._buffers["points"] = points.contiguous()
+        self._points_version = _version_counter(self.points) if points is not None else None
+        return module
+
+    # ------------------------------------------------------------------ #
+    # geometry cache and working tables
+    # ------------------------------------------------------------------ #
+    def _caching(self) -> bool:
+        """Whether cached geometry may be served (and, outside inference mode, stored).
+
+        Not while the points require grad with grad mode on, and not for points
+        without a version counter (inference tensors), whose in-place changes
+        cannot be detected.
+        """
+        if torch.is_grad_enabled() and self.points.requires_grad:
+            return False
+        return _version_counter(self.points) is not None
+
+    def _is_cached(self, name: str) -> bool:
+        if name not in self._buffers or not self._caching():
+            return False
+        version = _version_counter(self.points)
+        if version != self._points_version:                     # modified in place since
+            self._drop_geometry()
+            self._points_version = version
+            return False
+        return True
+
+    def _store(self, name: str, value: torch.Tensor) -> None:
+        """Cache ``value``, computed from the current points (stale buffers are dropped first).
+
+        Nothing is stored under :func:`torch.inference_mode`: its results are
+        inference tensors, which autograd could not use afterwards.
+        """
+        if not self._caching() or torch.is_inference_mode_enabled():
+            return
+        version = _version_counter(self.points)
+        if version != self._points_version:
+            self._drop_geometry()
+            self._points_version = version
+        self.register_buffer(name, value, persistent=False)
+
+    def _working(self) -> Dict[str, torch.Tensor]:
+        """Working copies of the canonical tables in the current dtype and on the current device."""
+        key = (self.points.dtype, self.points.device)
+        work = self._work.get(key)
+        if work is None:
+            with torch.inference_mode(False):        # normal tensors, usable by autograd later
+                work = self._make_working(*key)
+            self._work = {key: work}
+        return work
+
+    def _make_working(self, dtype: torch.dtype, device: torch.device) -> Dict[str, torch.Tensor]:
+        raise NotImplementedError
+
+    @staticmethod
+    def _cast(table: torch.Tensor, dtype: torch.dtype, device: torch.device) -> torch.Tensor:
+        """A copy of a canonical table in ``dtype`` on ``device``, never an alias of it."""
+        return table.to(dtype=dtype, device=device, copy=True)
+
+    # ------------------------------------------------------------------ #
+    # DOF vectors, derivatives and the grouped contraction
+    # ------------------------------------------------------------------ #
+    def _check_u(self, u) -> torch.Tensor:
+        """``u`` as a tensor ``[..., n_dofs]`` on the device of the evaluator."""
+        u = torch.as_tensor(u)
+        n_dofs = self.space.n_dofs
+        if u.dim() == 0 or u.shape[-1] != n_dofs:
+            raise ValueError(f"u must have the shape [..., n_dofs] = [..., {n_dofs}], got {list(u.shape)}")
+        if u.device != self.points.device:
+            u = u.to(self.points.device)
+        return u
+
+    def _check_derivative(self, name: str) -> None:
+        if name != self.space.derivative:
+            raise ValueError(
+                f"the {getattr(self.space.family, 'name', self.space.family)!r} space has no {name!r}; "
+                f"its derivative is {self.space.derivative!r}"
+            )
+
+    def _register_groups(self, prefix: str, codes: torch.Tensor, dofs_buffer: str, n_codes: int) -> None:
+        r"""Plan the contraction of the local DOFs of ``N`` items with per-code tables.
+
+        Item ``n`` (a cell, or a cell on one side of a facet) contracts its
+        local DOFs, row ``n`` of the buffer ``dofs_buffer`` (``[N, nb]``), with
+        table row ``codes[n]``. The items are grouped by code once: the DOFs
+        reordered by code and the inverse permutation become buffers, the
+        group boundaries a Python list.
+
+        Parameters
+        ----------
+        prefix : str
+            Name of the plan, used by :meth:`_contract_groups`.
+        codes : torch.Tensor
+            ``[N]`` long, the table row of each item, in ``0 .. n_codes - 1``.
+        dofs_buffer : str
+            Name of a registered ``[N, nb]`` long buffer.
+        n_codes : int
+            Number of table rows.
+        """
+        dofs = self._buffers[dofs_buffer]
+        codes = codes.detach().cpu().long()
+        n_item = codes.shape[0]
+        order = torch.argsort(codes, stable=True)
+        groups, start = [], 0
+        for code, count in enumerate(torch.bincount(codes, minlength=n_codes).tolist()):
+            if count:
+                groups.append((code, start, start + count))
+                start += count
+        reorder = not torch.equal(order, torch.arange(n_item))
+        name = dofs_buffer
+        if reorder:
+            name = f"_{prefix}_sorted_dofs"
+            inverse = torch.empty_like(order)
+            inverse[order] = torch.arange(n_item)
+            self.register_buffer(name, dofs[order.to(dofs.device)], persistent=False)
+            self.register_buffer(f"_{prefix}_inverse", inverse.to(dofs.device), persistent=False)
+        self._plans[prefix] = (name, groups, reorder)
+
+    def _contract_groups(self, u: torch.Tensor, prefix: str, table: torch.Tensor) -> torch.Tensor:
+        r"""``[..., N, S]``: the local DOFs of every item contracted with its table row.
+
+        ``u`` is ``[..., n_dofs]`` (checked), ``table`` ``[n_codes, nb, S]``
+        (a working table). Real tables are promoted to the dtype of complex
+        ``u``. The result is differentiable in ``u`` also when ``N = 0``.
+        """
+        name, groups, reorder = self._plans[prefix]
+        dtype = torch.promote_types(u.dtype, table.dtype)
+        if u.dtype != dtype:
+            u = u.to(dtype)
+        if table.dtype != dtype:
+            table = table.to(dtype)
+        local = u[..., self._buffers[name]]                          # [..., N, nb], grouped by code
+        if len(groups) <= 1:
+            r = torch.matmul(local, table[groups[0][0] if groups else 0])
+        else:
+            axis = local.dim() - 2
+            parts = [torch.matmul(local[..., start:stop, :], table[code]) for code, start, stop in groups]
+            del local
+            r = torch.cat(parts, dim=axis)
+            del parts                                                # free the pieces before the reordering copy
+            if reorder:
+                r = r.index_select(axis, self._buffers[f"_{prefix}_inverse"])
+        return r
+
+
+class SpaceEvaluator(EvaluatorBase):
+    r"""Values and derivatives of a function space at the cell quadrature points (experimental).
+
+    Built by :meth:`FunctionSpace.evaluator`. An :class:`torch.nn.Module` that
+    holds its own copies of the index arrays it needs and a ``points`` buffer
+    (initialised from ``mesh.points``), and derives the geometry from the
+    points the way :class:`~tensormesh.Transformation` does. It defines no
+    ``forward``.
+
+    The reference tables are not buffers: they are float64 tables cached on
+    the :class:`FunctionSpace`, from which the evaluator derives working
+    copies in the dtype and on the device of its points, so no dtype cast of
+    the module can degrade them. Like :class:`~tensormesh.Transformation`,
+    ``.float()`` truncates the points buffer: after returning to float64,
+    pass the full-precision points again with :meth:`update_points`. Any cast
+    or move drops the cached geometry, which is recomputed from the cast
+    points. Casting the module to a complex dtype leaves the geometry real;
+    complex DOF vectors need no cast.
+
+    Parameters
+    ----------
+    space : FunctionSpace
+    quadrature_order : int, optional
+        Exactness degree of the cell rule ``Element.get_quadrature``, the rule
+        :class:`~tensormesh.Transformation` uses. Default 2.
+
+    Attributes
+    ----------
+    space : FunctionSpace
+    quadrature_order : int
+    x : torch.Tensor
+        ``[E, Q, D]`` physical quadrature points.
+    JxW : torch.Tensor
+        ``[E, Q]`` quadrature weights times ``|det J|``.
+
+    Notes
+    -----
+    ``value`` and the derivative contract the local DOFs with the reference
+    tables first (cells grouped by ``cell_perm`` for sorted-frame families)
+    and map the ``[..., E, Q, D]`` result, so ``[E, Q, nb, D]`` is never
+    formed; :meth:`basis` materialises mapped tables for chosen cells.
+    Everything is differentiable with respect to the DOF vector and to the
+    points. Geometry is cached under the rules of :class:`EvaluatorBase`; on
+    meshes of order 1 the Jacobian is computed once per cell. ``vmap`` over a
+    batch of point sets is not supported (singular cells are detected with a
+    data-dependent check); batch geometries as disjoint unions.
+
+    Examples
+    --------
+    .. code-block:: python
+
+        ev = V.evaluator(quadrature_order=2)
+        energy = (ev.value(u) ** 2).sum(-1).mul(ev.JxW).sum()     # u: [n_dofs] or [B, n_dofs]
+    """
+
+    _GEOMETRY_BUFFERS = ("_geo_Jt", "_geo_K", "_geo_det", "_geo_x", "_geo_JxW")
+
+    def __init__(self, space, quadrature_order: int = 2):
+        super().__init__(space, quadrature_order)
+        self._canonical = space._cell_tables(self.quadrature_order)     # ValueError for orders < 1
+        mesh = space.mesh
+        device = mesh.points.device
+        self._affine = space.mesh_order == 1
+        n_cell = space.cell_dofs.shape[0]
+        self.register_buffer("elements", mesh.elements().detach().to(device=device, dtype=torch.long).clone(),
+                             persistent=False)
+        self.register_buffer("cell_dofs", space.cell_dofs.to(device=device).clone(), persistent=False)
+        if space.frame == "sorted":
+            self.register_buffer("cell_perm", space._cell_perm.to(device=device).clone(), persistent=False)
+            codes, n_codes = space._cell_perm, len(perms(space.dim))
+        else:
+            codes, n_codes = torch.zeros(n_cell, dtype=torch.long), 1
+        self._register_groups("cells", codes, "cell_dofs", n_codes)
+        self.update_points(mesh.points)
+
+    @property
+    def n_quadrature(self) -> int:
+        """Number of quadrature points per cell."""
+        return self._canonical["w"].shape[0]
+
+    def _make_working(self, dtype, device) -> Dict[str, torch.Tensor]:
+        canonical = self._canonical
+        work = {"w": self._cast(canonical["w"], dtype, device),
+                "N": self._cast(canonical["N"], dtype, device),
+                "dN": self._cast(canonical["dN"][:1] if self._affine else canonical["dN"], dtype, device)}
+        for name in ("value", "deriv"):
+            table = self._cast(canonical[name], dtype, device)               # [G, Q, nb, *shape]
+            n_group, _, nb = table.shape[:3]
+            work[name] = table
+            work[name + "_mm"] = table.movedim(2, 1).reshape(n_group, nb, -1).contiguous()
+        return work
+
+    # ------------------------------------------------------------------ #
+    # geometry
+    # ------------------------------------------------------------------ #
+    def _geometry(self, cells=None) -> Geometry:
+        """Jacobians at the quadrature points (one point per cell on affine meshes).
+
+        For a subset of ``cells`` the cache is read if present but never
+        written: chunked evaluation does not compute the whole mesh.
+        """
+        if self._is_cached("_geo_det"):
+            geo = Geometry(self._geo_Jt, self._geo_K, self._geo_det)
+            return geo if cells is None else geo.select(cells)
+        elements = self.elements if cells is None else self.elements[cells]
+        geo = geometry(jacobian(self.points[elements], self._working()["dN"]))
+        if cells is None:
+            self._store("_geo_Jt", geo.Jt)
+            self._store("_geo_K", geo.K)
+            self._store("_geo_det", geo.det)
+        return geo
+
+    @property
+    def x(self) -> torch.Tensor:
+        """``[E, Q, D]`` physical quadrature points ``F_K(ξ_q)``."""
+        if self._is_cached("_geo_x"):
+            return self._geo_x
+        x = torch.einsum("qb,ebd->eqd", self._working()["N"], self.points[self.elements])
+        self._store("_geo_x", x)
+        return x
+
+    @property
+    def JxW(self) -> torch.Tensor:
+        """``[E, Q]`` quadrature weights times ``|det J|``, as :attr:`Transformation.JxW`."""
+        if self._is_cached("_geo_JxW"):
+            return self._geo_JxW
+        jxw = self._working()["w"] * self._geometry().det.abs()       # [E, Q] (det is [E, 1] if affine)
+        self._store("_geo_JxW", jxw)
+        return jxw
+
+    # ------------------------------------------------------------------ #
+    # evaluation
+    # ------------------------------------------------------------------ #
+    def _contract(self, u, key: str) -> torch.Tensor:
+        """``[..., E, Q, *shape]``: local DOFs contracted with the reference table ``key``."""
+        tables = self._working()
+        r = self._contract_groups(self._check_u(u), "cells", tables[key + "_mm"])
+        table = tables[key]
+        return r.reshape(r.shape[:-1] + (table.shape[1],) + tuple(table.shape[3:]))
+
+    def value(self, u) -> torch.Tensor:
+        r"""Values at the quadrature points.
+
+        Parameters
+        ----------
+        u : torch.Tensor
+            ``[..., n_dofs]``, real or complex; leading dimensions are free.
+            On another device it is moved to the evaluator's; its dtype is
+            promoted with the evaluator's.
+
+        Returns
+        -------
+        torch.Tensor
+            ``[..., E, Q, *value_shape]``.
+        """
+        r = self._contract(u, "value")
+        if self.space.mapping == "identity":
+            return r
+        return push_value(self.space.mapping, r, self._geometry())
+
+    def _derivative(self, u, name: str) -> torch.Tensor:
+        self._check_derivative(name)
+        r = self._contract(u, "deriv")
+        return push_derivative(name, r, self._geometry(), self.space.dim, self.space._grad_extra)
+
+    def grad(self, u) -> torch.Tensor:
+        """Gradients ``[..., E, Q, *value_shape, D]`` (identity-mapped spaces only, else ``ValueError``)."""
+        return self._derivative(u, "grad")
+
+    def curl(self, u) -> torch.Tensor:
+        """Curls ``[..., E, Q, 3]`` in 3-D, ``[..., E, Q]`` (``∂_x u_y - ∂_y u_x``) in 2-D (covariant spaces only)."""
+        return self._derivative(u, "curl")
+
+    def div(self, u) -> torch.Tensor:
+        """Divergences ``[..., E, Q]`` (contravariant spaces only, else ``ValueError``)."""
+        return self._derivative(u, "div")
+
+    def basis(self, index=None) -> Dict[str, torch.Tensor]:
+        r"""Mapped basis functions of selected cells at the quadrature points.
+
+        Parameters
+        ----------
+        index : None, slice or torch.Tensor, optional
+            The cells: all (default), a slice, or a long tensor of cell
+            indices. This is how an assembler chunks.
+
+        Returns
+        -------
+        dict
+            ``{"value": [E', Q, nb, *value_shape], derivative: [E', Q, nb,
+            *derivative_shape]}``; contracting with ``u[cell_dofs[index]]``
+            over the basis axis gives :meth:`value` and the derivative.
+
+        Raises
+        ------
+        IndexError
+            For cell indices out of range, negative ones included.
+        TypeError
+            For a boolean or floating index.
+        """
+        space = self.space
+        cells = select_cells(index, self.cell_dofs.shape[0], self.cell_dofs.device)
+        tables = self._working()
+        pick = self.cell_perm[cells] if space.frame == "sorted" else torch.zeros_like(cells)
+        geo = self._geometry() if index is None else self._geometry(cells)   # only all cells fill the cache
+        return {"value": push_value(space.mapping, tables["value"][pick], geo, extra=1),
+                space.derivative: push_derivative(space.derivative, tables["deriv"][pick], geo, space.dim,
+                                                  extra=1 + space._grad_extra)}
+
+    def extra_repr(self) -> str:
+        space = self.space
+        return (f"{getattr(space.family, 'name', space.family)!r}, degree={space.degree}, "
+                f"quadrature_order={self.quadrature_order}, n_cell={self.cell_dofs.shape[0]}, "
+                f"n_quadrature={self.n_quadrature}")
