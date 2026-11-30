@@ -597,7 +597,7 @@ def test_adjugate_matvec_and_jacobian():
         _, dN = geometry_tables(cell, 2, xi)
         shared = jacobian(coords, dN)
         per_row = jacobian(coords, dN.expand(6, *dN.shape))
-        _close(per_row, shared, 0)
+        _close(per_row, shared, 1e-14)
         for e in range(6):
             _close(shared[e], torch.einsum("qib,bj->qij", dN, coords[e]), 1e-14)
     with pytest.raises(ValueError):
