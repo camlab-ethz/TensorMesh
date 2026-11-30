@@ -1294,7 +1294,9 @@ def test_reference_facet_geometry(name):
         for key in ("x", "N", "FxW", "normal"):
             close(geo[key], ref[key], what="%s at order %d" % (key, order))
         assert torch.equal(geo["cells"], ent.facet_cells.cpu()[bf, 0])
-    geo = R.facet_geometry(mesh, bf, R.own_facet_rule(D, 9))
+    # a rule as fine as the one of facet_measures: the measure of a curved facet is not a polynomial
+    # integral, and how curved the generated fixtures are depends on the platform (gmsh)
+    geo = R.facet_geometry(mesh, bf, R.own_facet_rule(D, 23))
     xf, _, _ = R.facet_frames(mesh, bf, geo["r"])
     close(geo["x"], xf, what="F_K(xi) = the facet's own point")
     close(geo["FxW"].sum(1), R.facet_measures(mesh)[bf], rtol=1e-7, atol=1e-9, what="sum FxW = |f|")
