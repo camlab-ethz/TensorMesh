@@ -13,6 +13,7 @@ upgrading.
 ### Added
 
 - `tensormesh.mesh.MeshEntities` (experimental), cached as `Mesh.entities`: the vertices, edges, faces and facets of a triangle or tetrahedron mesh of any order, with the entities of every cell, the cells on both sides of every facet and the orientation codes of each cell relative to its entities, computed from the connectivity alone. ([#84])
+- `tensormesh.space` (experimental subpackage): `FunctionSpace` numbers the degrees of freedom of an element family on a triangle or tetrahedron mesh of any order from `Mesh.entities`, orients shared edges and faces through sorted reference frames and interpolates functions, and `SpaceEvaluator` turns batched, real or complex DOF vectors into values and gradients, curls or divergences at the quadrature points, differentiably and without assembling a matrix. Ships `"Lagrange"`, `"DG"` (degree 0 and up) and the lowest-order Nédélec (`"N1curl"`) and Raviart–Thomas (`"RT"`) elements; other families plug in through `ElementFamily` and `register_family`. ([#86])
 
 ### Fixed
 
@@ -162,4 +163,5 @@ First public release, as `tensormesh-fem` on PyPI (import name `tensormesh`).
 [#83]: https://github.com/camlab-ethz/TensorMesh/pull/83
 [#84]: https://github.com/camlab-ethz/TensorMesh/pull/84
 [#85]: https://github.com/camlab-ethz/TensorMesh/pull/85
+[#86]: https://github.com/camlab-ethz/TensorMesh/pull/86
 [#92]: https://github.com/camlab-ethz/TensorMesh/pull/92

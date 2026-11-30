@@ -1,0 +1,1356 @@
+"""Reference machinery of the ``tensormesh.space`` tests, written from the mathematics only.
+
+Specification: sections 3.1 to 3.4 and 6 of the foundation design (draft 5). Nothing in this
+module calls ``tensormesh.space``; the import guard below only records whether the module
+exists, so that the self-tests in ``test_reference.py`` run before the feature does.
+
+Contents
+--------
+* Quadrature of my own: Gauss-Legendre on [0, 1] (numpy) and collapsed (Duffy) Gauss rules on
+  the reference triangle and tetrahedron.
+* Barycentric coordinates of the reference simplex; Whitney forms and the Raviart-Thomas basis
+  of section 3.3 in (sorted) reference coordinates; the same functions written directly in
+  physical coordinates on straight cells (the polynomial extensions of test 7).
+* The geometry map F_K of a cell from its nodes (affine, or P2 = curved); the sorted map
+  sigma_K, eta = sigma_K^{-1}(xi), J~ = J_K D sigma; the maps of section 3.2 at arbitrary mesh
+  reference points.
+* Curved edges and faces from their nodes in their canonical frames: canonical tangent
+  t = dx/dr, canonical normal N_c (2-D: (t_y, -t_x); 3-D: dx/dr1 x dx/dr2).
+* Incidence matrices G (vertex -> edge, +-1 along canonical edges) and C (edge -> face).
+* The degree-4 sorted-frame nodal Lagrange family of test 14, against the family protocol.
+* Mesh fixtures: shuffled cells, local vertex orders covering every permutation (hence
+  det J_K < 0 in about half the cells), rotated and sheared, curved P2 meshes with displaced
+  mid-edge nodes (one displacement per edge, so shared by its cells), generator meshes with
+  their lower-dimensional gmsh blocks, scattered corner ids.
+
+Only mesh infrastructure of TensorMesh is used: ``Mesh``, ``mesh.entities`` (section 3.1, with
+its own tests in tests/mesh/test_entities.py), and the ``Element`` tables (``edge``, ``face``,
+``classify_nodes``, ``get_basis``, ``get_quadrature``).
+"""
+import itertools
+import math
+
+import meshio
+import numpy as np
+import pytest
+import torch
+
+from tensormesh import Mesh
+from tensormesh.element import Tetrahedron, Triangle, element_type2element, element_type2order
+
+try:
+    import tensormesh.space as tm_space
+except ModuleNotFoundError as _error:  # the feature is not implemented yet
+    if _error.name != "tensormesh.space":
+        raise                            # a broken import inside the module must fail, not skip
+    tm_space = None
+
+HAVE_SPACE = tm_space is not None
+needs_space = pytest.mark.skipif(
+    not HAVE_SPACE, reason="feature not implemented yet: there is no module tensormesh.space")
+
+
+def api(name):
+    """An export of ``tensormesh.space``; a missing export fails the test, it never skips."""
+    if not hasattr(tm_space, name):
+        pytest.fail("tensormesh.space does not export %r (section 3.3, imports)" % name)
+    return getattr(tm_space, name)
+
+
+DT = torch.float64
+
+
+# ======================================================================================
+# conventions of the design
+# ======================================================================================
+def perms(D):
+    """``PERMS``: permutations of range(D + 1), in the order of itertools."""
+    return list(itertools.permutations(range(D + 1)))
+
+
+def embeds(D):
+    """``EMBEDS``: D-permutations of range(D + 1), in the order of itertools."""
+    return list(itertools.permutations(range(D + 1), D))
+
+
+def cell_class(D):
+    return Triangle if D == 2 else Tetrahedron
+
+
+def local_edges(D):
+    """``Element.edge`` as tuples (rows ascending)."""
+    return [tuple(int(v) for v in e) for e in cell_class(D).edge.tolist()]
+
+
+def local_faces(D):
+    """``Tetrahedron.face`` as tuples (rows ascending); empty in 2-D."""
+    return [tuple(int(v) for v in f) for f in Tetrahedron.face] if D == 3 else []
+
+
+def local_facets(D):
+    """Local facet m, opposite local vertex m: ``Element.edge`` (2-D), ``Element.face`` (3-D)."""
+    return local_edges(D) if D == 2 else local_faces(D)
+
+
+def _first(mask):
+    """Index tuple and flat position of the first True entry of a boolean tensor."""
+    i = int(torch.nonzero(mask.reshape(-1))[0, 0])
+    return tuple(int(v) for v in np.unravel_index(i, tuple(mask.shape))), i
+
+
+def close(actual, expected, rtol=1e-10, atol=1e-10, what="", nonfinite=False):
+    """``actual == expected`` to round-off, relative to the size of ``expected``; reports the
+    worst entry. Shapes must be equal (no broadcasting). A NaN or an infinity fails: in
+    ``actual`` always, in ``expected`` unless ``nonfinite=True``, which instead requires the
+    non-finite entries of the two to coincide (NaN with NaN, an infinity with the same
+    infinity; componentwise for complex values) and compares the finite ones."""
+    actual = torch.as_tensor(actual)
+    expected = torch.as_tensor(expected)
+    assert tuple(actual.shape) == tuple(expected.shape), \
+        "%s: shape %s, expected %s" % (what, tuple(actual.shape), tuple(expected.shape))
+    cplx = actual.is_complex() or expected.is_complex()
+    a = actual.detach().cpu().to(torch.complex128 if cplx else DT)
+    b = expected.detach().cpu().to(a.dtype)
+    if a.numel() == 0:
+        return
+    ra = torch.view_as_real(a.contiguous()) if cplx else a   # componentwise views for the checks
+    rb = torch.view_as_real(b.contiguous()) if cplx else b
+    fa, fb = torch.isfinite(ra), torch.isfinite(rb)
+    if nonfinite:
+        same = (fa & fb) | (torch.isnan(ra) & torch.isnan(rb)) | (torch.isinf(rb) & (ra == rb))
+        if not bool(same.all()):
+            idx, i = _first(~same)
+            raise AssertionError("%s: the non-finite entries differ; first at %s: %s vs expected %s"
+                                 % (what, idx, ra.reshape(-1)[i].item(), rb.reshape(-1)[i].item()))
+        both = fa & fb
+        a, b = torch.where(both, ra, torch.zeros_like(ra)), torch.where(both, rb, torch.zeros_like(rb))
+    else:
+        for name, finite, values in (("the result", fa, ra), ("the expected value", fb, rb)):
+            if not bool(finite.all()):
+                idx, i = _first(~finite)
+                raise AssertionError("%s: %d non-finite entries in %s; first at %s: %s%s"
+                                     % (what, int((~finite).sum()), name, idx, values.reshape(-1)[i].item(),
+                                        "" if name == "the result" else
+                                        " (pass nonfinite=True to compare non-finite values)"))
+    scale = float(b.abs().max())
+    err = (a - b).abs()
+    tol = atol * max(scale, 1.0) + rtol * b.abs()
+    bad = ~(err <= tol)                                 # a NaN difference counts as bad
+    if bool(bad.any()):
+        i = int(torch.argmax(torch.where(bad, err - tol, torch.full_like(err, -1.0)).reshape(-1)))
+        idx = np.unravel_index(i, tuple(a.shape))
+        raise AssertionError("%s: %d of %d entries differ; worst at %s: %s vs expected %s "
+                             "(|diff| %.3e, scale %.3e)"
+                             % (what, int(bad.sum()), bad.numel(), tuple(int(v) for v in idx),
+                                a.reshape(-1)[i].item(), b.reshape(-1)[i].item(),
+                                err.reshape(-1)[i].item(), scale))
+
+
+# ======================================================================================
+# quadrature of my own
+# ======================================================================================
+def gauss_01(n):
+    """n-point Gauss-Legendre rule on [0, 1]: exact through degree 2n - 1; weights sum to 1."""
+    x, w = np.polynomial.legendre.leggauss(n)
+    return torch.tensor((x + 1) / 2, dtype=DT), torch.tensor(w / 2, dtype=DT)
+
+
+def triangle_rule(n):
+    """Collapsed Gauss rule on the reference triangle (x = u, y = (1 - u) v): exact through
+    total degree 2n - 2; weights sum to 1/2."""
+    u, wu = gauss_01(n)
+    U, V = torch.meshgrid(u, u, indexing="ij")
+    W = wu[:, None] * wu[None, :] * (1 - U)
+    return torch.stack([U, (1 - U) * V], -1).reshape(-1, 2), W.reshape(-1)
+
+
+def tetra_rule(n):
+    """Collapsed Gauss rule on the reference tetrahedron: exact through total degree 2n - 3;
+    weights sum to 1/6."""
+    u, wu = gauss_01(n)
+    U, V, W = torch.meshgrid(u, u, u, indexing="ij")
+    pts = torch.stack([U, (1 - U) * V, (1 - U) * (1 - V) * W], -1).reshape(-1, 3)
+    w = wu[:, None, None] * wu[None, :, None] * wu[None, None, :] * (1 - U) ** 2 * (1 - V)
+    return pts, w.reshape(-1)
+
+
+def simplex_rule(D, n):
+    return triangle_rule(n) if D == 2 else tetra_rule(n)
+
+
+# ======================================================================================
+# reference simplex
+# ======================================================================================
+def ref_vertices(D):
+    """[D + 1, D]: v0 = 0, va = e_a."""
+    return torch.cat([torch.zeros(1, D, dtype=DT), torch.eye(D, dtype=DT)])
+
+
+def bary(xi):
+    """Barycentric coordinates (1 - sum xi, xi_1, ..., xi_D) of points [..., D]."""
+    return torch.cat([1 - xi.sum(-1, keepdim=True), xi], -1)
+
+
+def bary_grad(D):
+    """[D + 1, D]: row a is grad_xi lambda_a."""
+    return torch.cat([-torch.ones(1, D, dtype=DT), torch.eye(D, dtype=DT)])
+
+
+def cross2(a, b):
+    """2-D cross product a_x b_y - a_y b_x."""
+    return a[..., 0] * b[..., 1] - a[..., 1] * b[..., 0]
+
+
+def random_ref_points(D, n, seed, margin=0.1):
+    """n points strictly inside the reference D-simplex (Dirichlet sample pulled towards the
+    barycentre); D = 1 gives points of [0, 1]."""
+    g = torch.Generator().manual_seed(seed)
+    lam = -torch.log(torch.rand(n, D + 1, generator=g, dtype=DT))
+    lam = lam / lam.sum(1, keepdim=True)
+    lam = (1 - margin) * lam + margin / (D + 1)
+    return lam[:, 1:].contiguous()
+
+
+def embed_points(D, code, r):
+    """Section 3.4: xi_q = sum_a lambda_a(r_q) v_{loc[a]}, loc = EMBEDS[code]; r [Q, D - 1]."""
+    loc = list(embeds(D)[code])
+    return bary(r.to(DT)) @ ref_vertices(D)[loc]
+
+
+def facet_reference_normal(D, verts):
+    """Canonical (unnormalised) normal of the reference sub-simplex with the given vertex
+    indices in their canonical (ascending) order: 2-D (t_y, -t_x), 3-D (vb - va) x (vc - va)."""
+    V = ref_vertices(D)
+    if D == 2:
+        t = V[verts[1]] - V[verts[0]]
+        return torch.stack([t[1], -t[0]])
+    return torch.linalg.cross(V[verts[1]] - V[verts[0]], V[verts[2]] - V[verts[0]])
+
+
+# ======================================================================================
+# reference bases of the shipped lowest-order families (section 3.3)
+# ======================================================================================
+def whitney_ref(D, eta):
+    """Whitney forms mu_a grad mu_b - mu_b grad mu_a of the reference edges (a, b), a < b, in
+    the order of Element.edge, at reference points eta [P, D].
+
+    Returns value [P, nE, D] and curl [P, nE] (2-D scalar curl) or [P, nE, 3]."""
+    eta = eta.to(DT)
+    mu, G = bary(eta), bary_grad(D)
+    P = eta.shape[0]
+    values, curls = [], []
+    for a, b in local_edges(D):
+        values.append(mu[:, a, None] * G[b] - mu[:, b, None] * G[a])
+        if D == 2:
+            curls.append((2 * cross2(G[a], G[b])).expand(P))
+        else:
+            curls.append((2 * torch.linalg.cross(G[a], G[b])).expand(P, 3))
+    return torch.stack(values, 1), torch.stack(curls, 1)
+
+
+def rt_ref(D, eta):
+    """RT basis (-1)^k (eta - v_k) (2-D), (-1)^k 2 (eta - v_k) (3-D), k the opposite vertex,
+    at reference points eta [P, D]: value [P, D + 1, D], div [P, D + 1]."""
+    eta = eta.to(DT)
+    c = 1.0 if D == 2 else 2.0
+    V = ref_vertices(D)
+    P = eta.shape[0]
+    values = [(-1) ** k * c * (eta - V[k]) for k in range(D + 1)]
+    divs = [torch.full((P,), (-1) ** k * c * D, dtype=DT) for k in range(D + 1)]
+    return torch.stack(values, 1), torch.stack(divs, 1)
+
+
+# ======================================================================================
+# monomials, nodal bases, polynomials
+# ======================================================================================
+def exponents(D, k):
+    """Exponent tuples of the monomials of total degree <= k in D variables."""
+    return [e for t in range(k + 1) for e in itertools.product(range(t + 1), repeat=D)
+            if sum(e) == t]
+
+
+def monomials(x, exps):
+    """Values [N, M] and gradients [N, M, D] of the monomials ``exps`` at x [N, D]."""
+    N, D = x.shape
+    vals, grads = [], []
+    for e in exps:
+        v = torch.ones(N, dtype=x.dtype)
+        for d, k in enumerate(e):
+            if k:
+                v = v * x[:, d] ** k
+        vals.append(v)
+        g = []
+        for d in range(D):
+            if e[d] == 0:
+                g.append(torch.zeros(N, dtype=x.dtype))
+                continue
+            w = e[d] * x[:, d] ** (e[d] - 1) if e[d] > 1 else torch.full((N,), float(e[d]), dtype=x.dtype)
+            for dd, k in enumerate(e):
+                if dd != d and k:
+                    w = w * x[:, dd] ** k
+            g.append(w)
+        grads.append(torch.stack(g, -1))
+    return torch.stack(vals, 1), torch.stack(grads, 1)
+
+
+class NodalBasis:
+    """Nodal Lagrange basis of degree ``degree`` on the given nodes: phi_i(node_j) = delta_ij,
+    by inversion of the monomial Vandermonde matrix in float64."""
+
+    def __init__(self, nodes, degree):
+        self.nodes = torch.as_tensor(nodes, dtype=DT)
+        self.D = self.nodes.shape[1]
+        self.exps = exponents(self.D, degree)
+        assert len(self.exps) == self.nodes.shape[0], "the nodes are not unisolvent for P_k"
+        V, _ = monomials(self.nodes, self.exps)
+        self.coef = torch.linalg.inv(V)                       # [M, nb]
+
+    def __call__(self, x):
+        val, grad = monomials(torch.as_tensor(x, dtype=DT), self.exps)
+        return val @ self.coef, torch.einsum("pmd,mn->pnd", grad, self.coef)
+
+
+def lagrange_basis(D, degree):
+    """The mesh-frame nodal basis of "Lagrange" / "DG" of ``degree``: nodal at the rows of
+    Element.get_basis(degree) (section 3.3); degree 0 is the constant 1."""
+    if degree == 0:
+        return lambda xi: (torch.ones(xi.shape[0], 1, dtype=DT),
+                           torch.zeros(xi.shape[0], 1, D, dtype=DT))
+    return NodalBasis(cell_class(D).get_basis(degree, DT), degree)
+
+
+def lagrange_nodes(D, degree):
+    """Reference nodes of the "Lagrange" / "DG" basis: get_basis(degree), or the barycentre."""
+    if degree == 0:
+        return torch.full((1, D), 1.0 / (D + 1), dtype=DT)
+    return cell_class(D).get_basis(degree, DT).clone()
+
+
+class Polynomial:
+    """A scalar polynomial of total degree ``degree`` in physical coordinates with random
+    coefficients; ``__call__`` keeps the dtype of x."""
+
+    def __init__(self, D, degree, seed):
+        self.exps = exponents(D, degree)
+        g = torch.Generator().manual_seed(seed)
+        self.c = torch.randn(len(self.exps), generator=g, dtype=DT)
+
+    def __call__(self, x):
+        v, _ = monomials(x.to(DT), self.exps)
+        return (v @ self.c).to(x.dtype)
+
+    def grad(self, x):
+        _, g = monomials(x.to(DT), self.exps)
+        return torch.einsum("nmd,m->nd", g, self.c).to(x.dtype)
+
+
+# ======================================================================================
+# geometry
+# ======================================================================================
+class Geometry:
+    """F_K of every cell from its nodes: affine from the corners (order 1, or the straight
+    order-3 fixtures), or P2 from the six / ten nodes, the shape functions written in
+    barycentric coordinates and matched to the TensorMesh node order by classify_nodes.
+    ``J[c, p, i, j] = dx_i / dxi_j`` (the transpose of Transformation.jacobian)."""
+
+    def __init__(self, mesh, points=None, keep_graph=False):
+        et = mesh.default_element_type
+        self.element = element_type2element(et)
+        self.D = self.element.dim
+        self.order = element_type2order[et]
+        cells = mesh.cells[et].detach().cpu().long()
+        points = mesh.points if points is None else points
+        self.points = points.to(DT) if keep_graph else points.detach().cpu().to(DT)
+        if keep_graph:
+            cells = cells.to(points.device)
+        self.corners = cells[:, :self.D + 1]
+        if self.order == 2:
+            self.slots, n_interior = self.element.classify_nodes(2)
+            assert n_interior == 0
+            self.cells = cells
+        else:
+            self.slots = [("vertex", a, 0) for a in range(self.D + 1)]
+            self.cells = self.corners
+
+    @property
+    def n_cell(self):
+        return self.cells.shape[0]
+
+    def shape(self, xi):
+        lam, G = bary(xi), bary_grad(self.D)
+        P = xi.shape[0]
+        N, dN = [], []
+        for kind, a, _ in self.slots:
+            if kind == "vertex":
+                if self.order == 2:
+                    N.append(lam[:, a] * (2 * lam[:, a] - 1))
+                    dN.append((4 * lam[:, a] - 1)[:, None] * G[a])
+                else:
+                    N.append(lam[:, a])
+                    dN.append(G[a].expand(P, self.D))
+            else:
+                i, k = local_edges(self.D)[a]
+                N.append(4 * lam[:, i] * lam[:, k])
+                dN.append(4 * (lam[:, k, None] * G[i] + lam[:, i, None] * G[k]))
+        return torch.stack(N, 1), torch.stack(dN, 1)
+
+    def map(self, xi, cells=None):
+        """x [C, P, D] and J [C, P, D, D] at reference points xi [P, D] (shared) or
+        [C, P, D] (one set per cell)."""
+        X = self.points[self.cells[_cell_index(cells)]]
+        xi = xi.to(DT)
+        if xi.dim() == 2:
+            N, dN = self.shape(xi)
+            return (torch.einsum("pn,cnd->cpd", N, X), torch.einsum("pnj,cni->cpij", dN, X))
+        C, P = xi.shape[:2]
+        N, dN = self.shape(xi.reshape(-1, self.D))
+        N, dN = N.reshape(C, P, N.shape[1]), dN.reshape(C, P, dN.shape[1], self.D)
+        return torch.einsum("cpn,cnd->cpd", N, X), torch.einsum("cpnj,cni->cpij", dN, X)
+
+
+def _cell_index(cells):
+    """None (all cells), a slice, or an integer index tensor / list."""
+    if cells is None:
+        return slice(None)
+    if isinstance(cells, slice):
+        return cells
+    return torch.as_tensor(cells, dtype=torch.long).cpu()
+
+
+def sorted_frame(corners):
+    """p (p[c, a] = local index of the vertex with the a-th smallest id, i.e.
+    PERMS[cell_perm]) and D sigma [C, D, D] with columns v_{p[a]} - v_{p[0]}, a = 1..D."""
+    p = torch.argsort(corners, dim=1)
+    D = corners.shape[1] - 1
+    Vp = ref_vertices(D)[p]
+    return p, (Vp[:, 1:] - Vp[:, :1]).transpose(1, 2)
+
+
+def eta_of(xi, p):
+    """eta = sigma^{-1}(xi): its barycentric coordinates are mu_a = lambda_{p[a]}(xi).
+    xi [P, D] or [C, P, D] -> [C, P, D]."""
+    lam = bary(xi.to(DT))
+    if lam.dim() == 2:
+        lam = lam.expand(p.shape[0], -1, -1)
+    mu = torch.gather(lam, 2, p[:, None, :].expand(-1, lam.shape[1], -1))
+    return mu[..., 1:]
+
+
+def sigma_of(eta, p):
+    """xi = sigma(eta) = sum_a mu_a(eta) v_{p[a]}; eta [C, P, D] -> [C, P, D]."""
+    V = ref_vertices(p.shape[1] - 1)[p]                     # [C, D + 1, D]
+    return torch.einsum("cpa,cad->cpd", bary(eta.to(DT)), V)
+
+
+def _sorted_jacobian(geom, xi, cells):
+    corners = geom.corners[_cell_index(cells)]
+    x, J = geom.map(xi, cells)
+    p, Ds = sorted_frame(corners)
+    Jt = J @ Ds[:, None]                                     # J~ = J_K D sigma
+    return x, p, Jt
+
+
+def mapped_n1curl(geom, xi, cells=None):
+    """Section 3.2, covariant: phi = J~^{-T} phi^(eta); curl = J~ curl^ / det J~ (3-D),
+    curl^ / det J~ (2-D), signed determinant."""
+    D = geom.D
+    x, p, Jt = _sorted_jacobian(geom, xi, cells)
+    C, P = x.shape[:2]
+    det, inv = torch.linalg.det(Jt), torch.linalg.inv(Jt)
+    v, c = whitney_ref(D, eta_of(xi, p).reshape(-1, D))
+    nb = v.shape[1]                       # explicit sizes: a reshape with -1 fails for zero cells
+    value = torch.einsum("cpji,cpnj->cpni", inv, v.reshape(C, P, nb, D))
+    if D == 3:
+        curl = torch.einsum("cpij,cpnj->cpni", Jt, c.reshape(C, P, nb, 3)) / det[..., None, None]
+    else:
+        curl = c.reshape(C, P, nb) / det[..., None]
+    return {"value": value, "curl": curl}
+
+
+def mapped_rt(geom, xi, cells=None):
+    """Section 3.2, contravariant: phi = J~ phi^(eta) / det J~, div = div^ / det J~."""
+    D = geom.D
+    x, p, Jt = _sorted_jacobian(geom, xi, cells)
+    C, P = x.shape[:2]
+    det = torch.linalg.det(Jt)
+    v, d = rt_ref(D, eta_of(xi, p).reshape(-1, D))
+    nb = v.shape[1]
+    value = torch.einsum("cpij,cpnj->cpni", Jt, v.reshape(C, P, nb, D)) / det[..., None, None]
+    return {"value": value, "div": d.reshape(C, P, nb) / det[..., None]}
+
+
+def mapped_sorted_identity(geom, xi, family, cells=None):
+    """Section 3.2, identity in the sorted frame: phi = phi^(eta), grad = J~^{-T} grad phi^."""
+    D = geom.D
+    x, p, Jt = _sorted_jacobian(geom, xi, cells)
+    C, P = x.shape[:2]
+    tab = family.tabulate(cell_class(D), 4, eta_of(xi, p).reshape(-1, D))
+    inv = torch.linalg.inv(Jt)
+    nb = tab["value"].shape[1]
+    grad = torch.einsum("cpji,cpnj->cpni", inv, tab["grad"].reshape(C, P, nb, D))
+    return {"value": tab["value"].reshape(C, P, nb), "grad": grad}
+
+
+def mapped_mesh_identity(geom, xi, basis, cells=None):
+    """Mesh frame, identity: phi = phi^(xi), grad = J_K^{-T} grad phi^(xi)."""
+    x, J = geom.map(xi, cells)
+    C, P = x.shape[:2]
+    val, grad_hat = basis(xi.to(DT))
+    grad = torch.einsum("cpji,pnj->cpni", torch.linalg.inv(J), grad_hat)
+    return {"value": val[None].expand(C, P, -1).clone(), "grad": grad}
+
+
+def reference_tabulate(mesh, family, degree, xi, cells=None, custom=None, points=None):
+    """What V.tabulate(xi, cells) must return for the families of this test suite, with the
+    geometry of ``points`` (default: mesh.points)."""
+    geom = Geometry(mesh, points=points)
+    if family == "N1curl":
+        return mapped_n1curl(geom, xi, cells)
+    if family == "RT":
+        return mapped_rt(geom, xi, cells)
+    if family in ("Lagrange", "DG"):
+        return mapped_mesh_identity(geom, xi, lagrange_basis(geom.D, degree), cells)
+    return mapped_sorted_identity(geom, xi, custom, cells)
+
+
+def reference_evaluation(mesh, family, degree, order=2, points=None, custom=None):
+    """What an evaluator of quadrature order ``order`` must give at ``points`` (default:
+    mesh.points): x, JxW = w_q |det J_K| and the mapped basis at the points of
+    Element.get_quadrature(order), all from my own geometry, in float64."""
+    geom = Geometry(mesh, points=points)
+    w, q = geom.element.get_quadrature(order, DT)
+    x, J = geom.map(q)
+    basis = reference_tabulate(mesh, family, degree, q, custom=custom, points=points)
+    return dict(x=x, JxW=w * torch.linalg.det(J).abs(), basis=basis)
+
+
+def contract(table, u, cell_dofs):
+    """sum_i table[e, q, i, ...] u[..., cell_dofs[e, i]] for u of any leading shape."""
+    u = torch.as_tensor(u)
+    coeff = u.detach().cpu()[..., torch.as_tensor(cell_dofs).cpu()]
+    dtype = torch.promote_types(table.dtype, coeff.dtype)
+    table, coeff = table.to(dtype), coeff.to(dtype)
+    if table.dim() == 3:
+        return torch.einsum("eqn,...en->...eq", table, coeff)
+    return torch.einsum("eqnd,...en->...eqd", table, coeff)
+
+
+def points_buffer(ev, mesh):
+    """The points buffer of an evaluator. Section 3.4 does not name it: a buffer called
+    ``points`` (possibly in a submodule) of the shape of mesh.points, else the only floating or
+    complex buffer of that shape; anything else fails the test."""
+    shape = tuple(mesh.points.shape)
+    named = [(n, b) for n, b in ev.named_buffers()
+             if (b.is_floating_point() or b.is_complex()) and tuple(b.shape) == shape]
+    called = [b for n, b in named if n.split(".")[-1] == "points"]
+    if len(called) == 1:
+        return called[0]
+    if len(named) == 1:
+        return named[0][1]
+    pytest.fail("cannot identify the points buffer of the evaluator among %s" % [n for n, _ in named])
+
+
+# ======================================================================================
+# the lowest-order bases written in physical coordinates (straight cells)
+# ======================================================================================
+def sorted_corner_positions(mesh, K):
+    """[D + 1, D]: the corners of cell K in ascending global id."""
+    et = mesh.default_element_type
+    D = element_type2element(et).dim
+    corners = mesh.cells[et][K, :D + 1].cpu()
+    return mesh.points.detach().cpu().to(DT)[corners[torch.argsort(corners)]]
+
+
+def whitney_phys(Xs, x):
+    """Whitney forms mu_a grad mu_b - mu_b grad mu_a, mu the barycentric coordinates of the
+    straight cell with sorted corners Xs [D + 1, D], extended to all x [N, D].
+    Returns value [N, nE, D] and the (constant) curl [nE] or [nE, 3]."""
+    D = Xs.shape[1]
+    x = x.to(DT)
+    Tinv = torch.linalg.inv((Xs[1:] - Xs[0]).T)
+    mu = bary((x - Xs[0]) @ Tinv.T)
+    Gp = bary_grad(D) @ Tinv                                 # rows grad_x mu_a
+    values, curls = [], []
+    for a, b in local_edges(D):
+        values.append(mu[:, a, None] * Gp[b] - mu[:, b, None] * Gp[a])
+        curls.append(2 * cross2(Gp[a], Gp[b]) if D == 2 else 2 * torch.linalg.cross(Gp[a], Gp[b]))
+    return torch.stack(values, 1), torch.stack(curls, 0)
+
+
+def rt_phys(Xs, x):
+    """RT basis (-1)^k c (x - x_{s_k}) / det J~ on the straight cell with sorted corners Xs,
+    extended to all x [N, D]: value [N, D + 1, D], div [D + 1]."""
+    D = Xs.shape[1]
+    x = x.to(DT)
+    c = 1.0 if D == 2 else 2.0
+    det = torch.linalg.det((Xs[1:] - Xs[0]).T)
+    values = [(-1) ** k * c * (x - Xs[k]) / det for k in range(D + 1)]
+    divs = torch.tensor([(-1) ** k * c * D for k in range(D + 1)], dtype=DT) / det
+    return torch.stack(values, 1), divs
+
+
+# ======================================================================================
+# incidence matrices (test 13)
+# ======================================================================================
+def incidence(ent):
+    """G [n_edge, n_vertex]: -1 at the lower, +1 at the higher vertex of every edge (the
+    canonical direction). C [n_face, n_edge] (3-D; None in 2-D): the boundary of face
+    (a, b, c), oriented a -> b -> c -> a around N_c = (xb - xa) x (xc - xa), traverses (b, c)
+    and (a, b) along and (a, c) against their canonical directions; face_edges lists
+    (b, c), (a, c), (a, b), so the row is +1, -1, +1 on those columns."""
+    edges, g2l = ent.edges.cpu(), ent.vertex_g2l.cpu()
+    rows = torch.arange(ent.n_edge)
+    G = torch.zeros(ent.n_edge, ent.n_vertex, dtype=DT)
+    G[rows, g2l[edges[:, 0]]] = -1.0
+    G[rows, g2l[edges[:, 1]]] = 1.0
+    if ent.dim == 2:
+        return G, None
+    fe = ent.face_edges.cpu()
+    f = torch.arange(ent.n_face)
+    C = torch.zeros(ent.n_face, ent.n_edge, dtype=DT)
+    C[f, fe[:, 0]] = 1.0
+    C[f, fe[:, 1]] = -1.0
+    C[f, fe[:, 2]] = 1.0
+    return G, C
+
+
+# ======================================================================================
+# entities as curves and surfaces from their nodes
+# ======================================================================================
+def edge_nodes(mesh):
+    """[n_edge, 2] (lo, hi) or [n_edge, 3] (lo, hi, mid-edge node) of every edge, the
+    mid-edge node read in the cell edge_cell through classify_nodes."""
+    ent = mesh.entities
+    et = mesh.default_element_type
+    el, order = element_type2element(et), element_type2order[et]
+    lo_hi = ent.edges.cpu()
+    if order != 2:
+        return lo_hi.clone()
+    slots, _ = el.classify_nodes(2)
+    slot_of = {a: i for i, (kind, a, _) in enumerate(slots) if kind == "edge"}
+    cells = mesh.cells[et].cpu()
+    K, m = ent.edge_cell.cpu(), ent.edge_local.cpu()
+    mid = cells[K, torch.tensor([slot_of[int(v)] for v in m], dtype=torch.long)]
+    return torch.cat([lo_hi, mid[:, None]], 1)
+
+
+def edge_curve(points, nodes, r):
+    """x(r) and the canonical tangent t = dx/dr, [n, Q, D], along edges given by ``nodes``
+    (rows lo, hi[, mid]) at parameters r [Q] in [0, 1] counted from lo."""
+    points = points.detach().cpu().to(DT)
+    r = r.to(DT)[None, :, None]
+    x_lo, x_hi = points[nodes[:, 0]][:, None], points[nodes[:, 1]][:, None]
+    if nodes.shape[1] == 2:
+        return x_lo + r * (x_hi - x_lo), (x_hi - x_lo).expand(-1, r.shape[1], -1).clone()
+    x_m = points[nodes[:, 2]][:, None]
+    x = (1 - r) * (1 - 2 * r) * x_lo + r * (2 * r - 1) * x_hi + 4 * r * (1 - r) * x_m
+    t = (4 * r - 3) * x_lo + (4 * r - 1) * x_hi + (4 - 8 * r) * x_m
+    return x, t
+
+
+def face_nodes(mesh):
+    """[n_face, 3] (a, b, c) or [n_face, 6] (a, b, c, m_bc, m_ac, m_ab) of every face."""
+    ent = mesh.entities
+    abc = ent.faces.cpu()
+    en = edge_nodes(mesh)
+    if en.shape[1] == 2:
+        return abc.clone()
+    fe = ent.face_edges.cpu()
+    return torch.cat([abc, en[fe[:, 0], 2:], en[fe[:, 1], 2:], en[fe[:, 2], 2:]], 1)
+
+
+def face_surface(points, nodes, r):
+    """x(r), dx/dr1, dx/dr2 [F, Q, 3] in the canonical parameters r [Q, 2] of the faces."""
+    points = points.detach().cpu().to(DT)
+    r = r.to(DT)
+    l0, l1, l2 = 1 - r[:, 0] - r[:, 1], r[:, 0], r[:, 1]
+    z = torch.zeros_like(l0)
+    if nodes.shape[1] == 3:
+        N = torch.stack([l0, l1, l2], 1)
+        d0 = torch.stack([z + 1, z, z], 1)
+        d1 = torch.stack([z, z + 1, z], 1)
+        d2 = torch.stack([z, z, z + 1], 1)
+    else:
+        N = torch.stack([l0 * (2 * l0 - 1), l1 * (2 * l1 - 1), l2 * (2 * l2 - 1),
+                         4 * l1 * l2, 4 * l0 * l2, 4 * l0 * l1], 1)
+        d0 = torch.stack([4 * l0 - 1, z, z, z, 4 * l2, 4 * l1], 1)
+        d1 = torch.stack([z, 4 * l1 - 1, z, 4 * l2, z, 4 * l0], 1)
+        d2 = torch.stack([z, z, 4 * l2 - 1, 4 * l1, 4 * l0, z], 1)
+    X = points[nodes]
+    x = torch.einsum("qn,fnd->fqd", N, X)
+    dr1 = torch.einsum("qn,fnd->fqd", d1 - d0, X)
+    dr2 = torch.einsum("qn,fnd->fqd", d2 - d0, X)
+    return x, dr1, dr2
+
+
+def facet_frames(mesh, facets, r, points=None):
+    """At facet parameters r [Q, D - 1] of the given facets: the physical point x, the
+    canonical tangents (2-D: [t]; 3-D: [dx/dr1, dx/dr2]) and the canonical normal N_c,
+    from the facet's own nodes."""
+    pts = mesh.points if points is None else points
+    D = mesh.entities.dim
+    facets = torch.as_tensor(facets).cpu()
+    if D == 2:
+        x, t = edge_curve(pts, edge_nodes(mesh)[facets], r.reshape(-1))
+        return x, [t], torch.stack([t[..., 1], -t[..., 0]], -1)
+    x, d1, d2 = face_surface(pts, face_nodes(mesh)[facets], r)
+    return x, [d1, d2], torch.linalg.cross(d1, d2)
+
+
+def linear_field(D, seed, constant=False):
+    """g(x) = a + B x with random a and B (B not symmetric, so g is not a gradient and its
+    circulation along a curved edge differs from the one along the chord); ``constant``: B = 0.
+    Keeps the dtype of x."""
+    gen = torch.Generator().manual_seed(seed)
+    a = torch.randn(D, generator=gen, dtype=DT)
+    B = torch.zeros(D, D, dtype=DT) if constant else torch.randn(D, D, generator=gen, dtype=DT)
+
+    def g(x):
+        return a.to(x.dtype) + x @ B.to(x.dtype).T
+    g.a, g.B = a, B
+    return g
+
+
+def circulations(mesh, g, r, w, straight=False):
+    """int_0^1 g(x(r)) . t(r) dr along every edge in its canonical direction, with the rule
+    (r, w) on [0, 1]; ``straight`` uses the chord instead of the curved edge."""
+    nodes = edge_nodes(mesh)
+    if straight:
+        nodes = nodes[:, :2]
+    x, t = edge_curve(mesh.points, nodes, r)
+    D = x.shape[-1]
+    gx = g(x.reshape(-1, D)).reshape(x.shape)
+    return ((gx * t).sum(-1) * w.to(DT)).sum(-1)
+
+
+def fluxes(mesh, g, r, w, straight=False):
+    """int g(x(r)) . N_c(r) dr over every facet in its canonical orientation, with the rule
+    (r [Q, D - 1], w [Q]) on the reference facet; ``straight``: the flat facet of the corners."""
+    D = mesh.entities.dim
+    if D == 2:
+        nodes = edge_nodes(mesh)
+        x, t = edge_curve(mesh.points, nodes[:, :2] if straight else nodes, r.reshape(-1))
+        N = torch.stack([t[..., 1], -t[..., 0]], -1)
+    else:
+        nodes = face_nodes(mesh)
+        x, d1, d2 = face_surface(mesh.points, nodes[:, :3] if straight else nodes, r)
+        N = torch.linalg.cross(d1, d2)
+    gx = g(x.reshape(-1, D)).reshape(x.shape)
+    return ((gx * N).sum(-1) * w.to(DT)).sum(-1)
+
+
+def interior_facet_groups(mesh):
+    """Interior facets grouped by (side, facet_embed code): (side, code, positions in
+    interior_facets, cells on that side)."""
+    ent = mesh.entities
+    fi = ent.interior_facets.cpu()
+    groups = []
+    for s in (0, 1):
+        codes, cells = ent.facet_embed.cpu()[fi, s], ent.facet_cells.cpu()[fi, s]
+        for code in torch.unique(codes).tolist():
+            pos = torch.nonzero(codes == code).reshape(-1)
+            groups.append((s, int(code), pos, cells[pos]))
+    return fi, groups
+
+
+def side_fields(mesh, tabulate, cell_dofs, U, r, keys=("value",)):
+    """For every interior facet and both sides: the fields sum_i U[:, cell_dofs[K, i]] phi_{K,i}
+    at the matching points xi = sum_a lambda_a(r) v_{loc_K[a]} (section 3.4) of the facet
+    parameters r, from ``tabulate(xi, cells)`` (V.tabulate or a reference).
+    Returns the interior facet ids and {key: [2, F, Q, R, ...]}."""
+    D = mesh.entities.dim
+    fi, groups = interior_facet_groups(mesh)
+    cell_dofs = torch.as_tensor(cell_dofs).cpu()
+    out = {}
+    filled = torch.zeros(2, len(fi), dtype=torch.long)
+    for s, code, pos, cells in groups:
+        tab = tabulate(embed_points(D, code, r), cells)
+        coeff = U[:, cell_dofs[cells]]
+        filled[s, pos] += 1
+        for key in keys:
+            val = torch.einsum("cqn...,rcn->cqr...", tab[key].detach().cpu().to(U.dtype), coeff)
+            if key not in out:
+                out[key] = torch.zeros((2, len(fi)) + tuple(val.shape[1:]), dtype=val.dtype)
+            out[key][s, pos] = val
+    assert bool((filled == 1).all()), "every interior facet must be visited once per side"
+    return fi, out
+
+
+def edge_occurrence_groups(mesh):
+    """Every (cell, local edge) of a mesh grouped by (local edge m, forward), forward meaning
+    that the cell's local direction edge[m][0] -> edge[m][1] runs from the lower to the higher
+    vertex id: yields (m, forward, cells, global edge ids)."""
+    ent = mesh.entities
+    D = ent.dim
+    ce = ent.cell_edges.cpu()
+    corners = Geometry(mesh).corners
+    for m, (i, j) in enumerate(local_edges(D)):
+        fwd = corners[:, i] < corners[:, j]
+        for forward in (True, False):
+            cells = torch.nonzero(fwd == forward).reshape(-1)
+            if len(cells):
+                yield m, forward, cells, ce[cells, m]
+
+
+def edge_ref_points(D, m, forward, r):
+    """Mesh reference points of the canonical edge parameters r (from the lower vertex id) on
+    local edge m of a cell, given the direction flag of edge_occurrence_groups."""
+    i, j = local_edges(D)[m]
+    if not forward:
+        i, j = j, i
+    V = ref_vertices(D)
+    r = r.to(DT)[:, None]
+    return (1 - r) * V[i] + r * V[j]
+
+
+# ======================================================================================
+# closure of facets, Lagrange node tables, sorted-frame numbering
+# ======================================================================================
+def closure(ent, facets):
+    """Vertex positions (indices into ``vertices``), edge ids and face ids (3-D) of the
+    closure of the given facets, through face_edges and vertex_g2l (section 3.3)."""
+    F = torch.unique(torch.as_tensor(facets, dtype=torch.long).cpu())
+    verts = torch.unique(ent.vertex_g2l.cpu()[ent.facets.cpu()[F].reshape(-1)])
+    if ent.dim == 2:
+        return verts, F, torch.zeros(0, dtype=torch.long)
+    return verts, torch.unique(ent.face_edges.cpu()[F].reshape(-1)), F
+
+
+def lagrange_mesh_nodes(mesh):
+    """The nodes of the mesh-order Lagrange space per entity: ``vertices`` (point ids),
+    ``edges`` [n_edge, order - 1] from the lower to the higher vertex id, ``interior``
+    [E, n_interior] in slot order. Read from every incident cell; they must agree."""
+    ent = mesh.entities
+    et = mesh.default_element_type
+    el, order = element_type2element(et), element_type2order[et]
+    D = el.dim
+    slots, n_interior = el.classify_nodes(order)
+    ledges = local_edges(D)
+    cells = mesh.cells[et].cpu().tolist()
+    ce = ent.cell_edges.cpu().tolist()
+    table = [[None] * (order - 1) for _ in range(ent.n_edge)]
+    interior = []
+    for K, row in enumerate(cells):
+        inner = []
+        for i, (kind, a, j) in enumerate(slots):
+            if kind == "edge":
+                ga, gb = row[ledges[a][0]], row[ledges[a][1]]
+                pos = (j if ga < gb else order - j) - 1
+                e = ce[K][a]
+                if table[e][pos] is None:
+                    table[e][pos] = row[i]
+                assert table[e][pos] == row[i], "the cells of edge %d disagree on its nodes" % e
+            elif kind == "interior":
+                inner.append(row[i])
+        interior.append(inner)
+    return dict(vertices=ent.vertices.cpu().clone(),
+                edges=torch.tensor(table, dtype=torch.long).reshape(ent.n_edge, order - 1),
+                interior=torch.tensor(interior, dtype=torch.long).reshape(len(cells), n_interior))
+
+
+def _sorted_corner_lists(mesh):
+    et = mesh.default_element_type
+    D = element_type2element(et).dim
+    return torch.sort(mesh.cells[et][:, :D + 1].cpu(), 1).values.tolist()
+
+
+def sorted_cell_dofs(mesh, family):
+    """cell_dofs of "N1curl" / "RT" by the local-ordering and numbering rules of 3.3: local
+    j is sorted reference edge Element.edge[j] (N1curl) or the facet opposite sorted vertex j
+    (RT); DOF e belongs to edge e, DOF f to facet f."""
+    ent = mesh.entities
+    D = ent.dim
+    s = _sorted_corner_lists(mesh)
+    if family == "N1curl":
+        eid = {tuple(e): i for i, e in enumerate(ent.edges.cpu().tolist())}
+        rows = [[eid[(c[a], c[b])] for a, b in local_edges(D)] for c in s]
+        nb = len(local_edges(D))
+    else:
+        fid = {tuple(f): i for i, f in enumerate(ent.facets.cpu().tolist())}
+        rows = [[fid[tuple(v for i, v in enumerate(c) if i != k)] for k in range(D + 1)] for c in s]
+        nb = D + 1
+    return torch.tensor(rows, dtype=torch.long).reshape(len(s), nb)
+
+
+# ======================================================================================
+# the degree-4 sorted-frame nodal family of test 14
+# ======================================================================================
+EDGE_R = (0.25, 0.5, 0.75)
+FACE_R = ((0.25, 0.25), (0.5, 0.25), (0.25, 0.5))   # barycentric (2,1,1)/4, (1,2,1)/4, (1,1,2)/4
+CELL_TRI = ((0.25, 0.25), (0.5, 0.25), (0.25, 0.5))  # in the sorted reference cell: the
+CELL_TET = ((0.25, 0.25, 0.25),)                       # mu_0-, mu_1-, mu_2-heavy interior points
+
+
+class SortedLagrange4:
+    """Nodal Lagrange of degree 4 in the sorted frame, registered from the test through the
+    family protocol of section 3.3 (duck-typed: deliberately not a subclass of ElementFamily).
+
+    Triangles: one DOF per vertex, three per edge (r = 1/4, 1/2, 3/4 in the canonical
+    direction), three in the cell (interior points that the sorting permutation moves).
+    Tetrahedra: one per vertex, three per edge, three per face (FACE_R in the face's canonical
+    parameters), one in the cell. Local order: vertices, Element.edge, Element.face, cell, as
+    the protocol prescribes, read on the sorted reference cell."""
+
+    frame = "sorted"
+    mapping = "identity"
+    value_shape = ()
+    derivative = "grad"
+
+    def __init__(self, name="verifier-sorted-lagrange-4"):
+        self.name = name
+        self._bases = {}
+
+    def supports(self, cell, degree):
+        return cell in (Triangle, Tetrahedron) and degree == 4
+
+    def dofs_per_entity(self, cell, degree):
+        return (1, 3, 3) if cell is Triangle else (1, 3, 3, 1)
+
+    def nodes(self, cell):
+        D = cell.dim
+        V = ref_vertices(D)
+        rows = [V[a] for a in range(D + 1)]
+        for a, b in local_edges(D):
+            rows += [(1 - r) * V[a] + r * V[b] for r in EDGE_R]
+        for a, b, c in local_faces(D):
+            rows += [(1 - r1 - r2) * V[a] + r1 * V[b] + r2 * V[c] for r1, r2 in FACE_R]
+        rows += [torch.tensor(q, dtype=DT) for q in (CELL_TRI if D == 2 else CELL_TET)]
+        return torch.stack(rows)
+
+    def _basis(self, cell):
+        if cell not in self._bases:
+            self._bases[cell] = NodalBasis(self.nodes(cell), 4)
+        return self._bases[cell]
+
+    def tabulate(self, cell, degree, points):
+        pts = torch.as_tensor(points).detach().to(device="cpu", dtype=DT)
+        val, grad = self._basis(cell)(pts)
+        return {"value": val, "grad": grad}
+
+    def dual(self, cell, degree):
+        I3 = torch.eye(3, dtype=DT)
+        out = [(torch.zeros(1, 0, dtype=DT), torch.ones(1, 1, dtype=DT)),
+               (torch.tensor(EDGE_R, dtype=DT)[:, None], I3.clone())]
+        if cell is Tetrahedron:
+            out.append((torch.tensor(FACE_R, dtype=DT), I3.clone()))
+            out.append((torch.tensor(CELL_TET, dtype=DT), torch.ones(1, 1, dtype=DT)))
+        else:
+            out.append((torch.tensor(CELL_TRI, dtype=DT), I3.clone()))
+        return out
+
+
+CUSTOM = SortedLagrange4()
+
+
+def register_custom():
+    """Register CUSTOM (idempotently, replace=True) and return its name."""
+    api("register_family")(CUSTOM, replace=True)
+    return CUSTOM.name
+
+
+def custom_layout(ent):
+    """Offsets of the global numbering rule for CUSTOM: (offset per dimension, k per dimension, n_dofs)."""
+    D = ent.dim
+    k = (1, 3, 3) if D == 2 else (1, 3, 3, 1)
+    counts = (ent.n_vertex, ent.n_edge, ent.n_cell) if D == 2 else \
+        (ent.n_vertex, ent.n_edge, ent.n_face, ent.n_cell)
+    offsets, total = [], 0
+    for kd, n in zip(k, counts):
+        offsets.append(total)
+        total += kd * n
+    return offsets, k, total
+
+
+def custom_cell_dofs(mesh):
+    """cell_dofs of CUSTOM by the rules of 3.3 (local order of the sorted reference cell,
+    dof = offset[d] + entity_id * k_d + j)."""
+    ent = mesh.entities
+    D = ent.dim
+    offsets, k, _ = custom_layout(ent)
+    g2l = ent.vertex_g2l.cpu().tolist()
+    eid = {tuple(e): i for i, e in enumerate(ent.edges.cpu().tolist())}
+    fid = {tuple(f): i for i, f in enumerate(ent.faces.cpu().tolist())} if D == 3 else {}
+    rows = []
+    for K, c in enumerate(_sorted_corner_lists(mesh)):
+        row = [offsets[0] + g2l[v] for v in c]
+        for a, b in local_edges(D):
+            row += [offsets[1] + 3 * eid[(c[a], c[b])] + j for j in range(3)]
+        for f in local_faces(D):
+            row += [offsets[2] + 3 * fid[tuple(c[i] for i in f)] + j for j in range(3)]
+        row += [offsets[D] + k[D] * K + j for j in range(k[D])]
+        rows.append(row)
+    return torch.tensor(rows, dtype=torch.long).reshape(len(rows), 15 if D == 2 else 35)
+
+
+def custom_node_positions(mesh):
+    """[n_dofs, D]: the physical point of every global DOF of CUSTOM: vertices; edge points at
+    EDGE_R from the lower vertex along the (curved) edge; face points at FACE_R in the face's
+    canonical parameters; cell points F_K(sigma_K(eta_j)) with eta_j in the sorted frame."""
+    ent = mesh.entities
+    D = ent.dim
+    pts = mesh.points.detach().cpu().to(DT)
+    out = [pts[ent.vertices.cpu()]]
+    x, _ = edge_curve(pts, edge_nodes(mesh), torch.tensor(EDGE_R, dtype=DT))
+    out.append(x.reshape(-1, D))
+    if D == 3:
+        x, _, _ = face_surface(pts, face_nodes(mesh), torch.tensor(FACE_R, dtype=DT))
+        out.append(x.reshape(-1, D))
+    geom = Geometry(mesh)
+    eta = torch.tensor(CELL_TRI if D == 2 else CELL_TET, dtype=DT)
+    p, _ = sorted_frame(geom.corners)
+    xi = sigma_of(eta[None].expand(geom.n_cell, -1, -1), p)
+    x, _ = geom.map(xi)
+    out.append(x.reshape(-1, D))
+    return torch.cat(out, 0)
+
+
+# ======================================================================================
+# mesh fixtures
+# ======================================================================================
+def _rotation(axis, angle):
+    k = np.asarray(axis, dtype=float)
+    k = k / np.linalg.norm(k)
+    K = np.array([[0, -k[2], k[1]], [k[2], 0, -k[0]], [-k[1], k[0], 0]])
+    return np.eye(3) + math.sin(angle) * K + (1 - math.cos(angle)) * K @ K
+
+
+_C2, _S2 = math.cos(0.55), math.sin(0.55)
+#: rotation x shear x scaling (non-symmetric: a transposed Jacobian is never right) + shift
+AFFINE = {
+    2: (np.array([[_C2, -_S2], [_S2, _C2]]) @ np.array([[1.0, 0.45], [0.0, 1.0]])
+        @ np.diag([0.5, 0.65]), np.array([-0.4, 0.3])),
+    3: (_rotation((1.0, 2.0, 2.0), 0.7) @ np.array([[1.0, 0.35, 0.2], [0.0, 1.0, 0.3], [0.0, 0.0, 1.0]])
+        @ np.diag([0.8, 0.7, 0.9]), np.array([0.2, -0.3, 0.1])),
+}
+ELEMENT_TYPE = {(2, 1): "triangle", (2, 2): "triangle6", (2, 3): "triangle10",
+                (3, 1): "tetra", (3, 2): "tetra10", (3, 3): "tetra20"}
+
+
+def _grid_topology(D, n):
+    """Corner coordinates, cells and a lower-dimensional block of a structured grid: an
+    nx x ny grid of squares cut into two triangles (alternating diagonals), or an n^3 grid of
+    cubes cut into the six Kuhn tetrahedra."""
+    ids, coords, cells, lower = {}, [], [], []
+    if D == 2:
+        nx, ny = n
+        for j in range(ny + 1):
+            for i in range(nx + 1):
+                ids[i, j] = len(coords)
+                coords.append((float(i), float(j)))
+        for j in range(ny):
+            for i in range(nx):
+                a, b, c, d = ids[i, j], ids[i + 1, j], ids[i, j + 1], ids[i + 1, j + 1]
+                cells += [[a, b, d], [a, d, c]] if (i + j) % 2 == 0 else [[a, b, c], [b, d, c]]
+        lower = [[ids[i, 0], ids[i + 1, 0]] for i in range(nx)]
+    else:
+        (m,) = n
+        for k in range(m + 1):
+            for j in range(m + 1):
+                for i in range(m + 1):
+                    ids[i, j, k] = len(coords)
+                    coords.append((float(i), float(j), float(k)))
+        for k in range(m):
+            for j in range(m):
+                for i in range(m):
+                    for axes in itertools.permutations(range(3)):
+                        v = [i, j, k]
+                        tet = [ids[tuple(v)]]
+                        for ax in axes:
+                            v[ax] += 1
+                            tet.append(ids[tuple(v)])
+                        cells.append(tet)
+        for j in range(m):
+            for i in range(m):
+                lower += [[ids[i, j, 0], ids[i + 1, j, 0], ids[i + 1, j + 1, 0]],
+                          [ids[i, j, 0], ids[i, j + 1, 0], ids[i + 1, j + 1, 0]]]
+    return np.array(coords, dtype=float), cells, lower
+
+
+def _covering_targets(rng, E, D):
+    """Indices into PERMS for E cells: every permutation equally often when E >= |PERMS|
+    (shuffled), distinct random ones otherwise."""
+    n = len(perms(D))
+    if E >= n:
+        idx = [i % n for i in range(E)]
+        rng.shuffle(idx)
+        return idx
+    return [int(i) for i in rng.choice(n, size=E, replace=False)]
+
+
+def _displace_mid_edge_nodes(points, rows, element, rng, eps):
+    """Move every mid-edge node of a P2 mesh by eps * s in a random direction, s the smallest
+    singular value of the affine Jacobians of the cells around its edge. Then
+    |J_lin^{-1} delta| <= eps in every incident cell, which bounds the change of the Jacobian
+    and keeps the curved cells from folding. One displacement per node, i.e. per edge, so the
+    cells sharing an edge share its curve."""
+    D = element.dim
+    slots, _ = element.classify_nodes(2)
+    vslot = {a: i for i, (kind, a, _) in enumerate(slots) if kind == "vertex"}
+    scale = {}
+    for row in rows:
+        X = points[[int(row[vslot[a]]) for a in range(D + 1)]]
+        s = np.linalg.svd((X[1:] - X[0]).T, compute_uv=False)[-1]
+        for i, (kind, _, _) in enumerate(slots):
+            if kind == "edge":
+                pid = int(row[i])
+                scale[pid] = min(scale.get(pid, np.inf), s)
+    for pid in sorted(scale):
+        d = rng.normal(size=D)
+        points[pid] = points[pid] + eps * scale[pid] * d / np.linalg.norm(d)
+
+
+def _default_eps(D):
+    return 0.05 if D == 2 else 0.04
+
+
+def grid_mesh(D, order, seed, n=None, curved=False, eps=None, orphan=False, affine=None):
+    """A hand-built mesh: structured grid, rotated and sheared (AFFINE, or ``affine``), cells in
+    random order, local vertex orders chosen so that argsort(local corner ids) runs through
+    every permutation of PERMS (so cell_perm takes every value and det J_K has both signs),
+    every point id relabelled at random (scattered corner ids), higher-order nodes in
+    TensorMesh order shared by their edge / face, a lower-dimensional block; ``curved``
+    displaces every mid-edge node (_displace_mid_edge_nodes)."""
+    rng = np.random.default_rng(seed)
+    n = n or ((4, 3) if D == 2 else (2,))
+    coords, cells, lower = _grid_topology(D, n)
+    A, b = AFFINE[D] if affine is None else affine
+    coords = coords @ A.T + b
+    element = cell_class(D)
+    V = len(coords)
+    edge_set = {tuple(sorted((c[x], c[y]))) for c in cells for x, y in local_edges(D)}
+    face_set = {tuple(sorted(c[i] for i in f)) for c in cells for f in local_faces(D)}
+    slots, n_interior = element.classify_nodes(order) if order >= 2 else (None, 0)
+    if order == 1:
+        n_nodes = 0
+    elif D == 2:
+        n_nodes = (order - 1) * len(edge_set) + n_interior * len(cells)
+    else:
+        assert order <= 3 and n_interior in (0, 4)
+        n_nodes = (order - 1) * len(edge_set) + (n_interior // 4) * len(face_set)
+    n_total = V + n_nodes + (1 if orphan else 0)
+    final = rng.permutation(n_total)
+    points = np.zeros((n_total, D))
+    cid = [int(final[v]) for v in range(V)]
+    for v in range(V):
+        points[cid[v]] = coords[v]
+    counter = [V]
+    shared = {}
+
+    def node(key, position):
+        if key not in shared:
+            pid = int(final[counter[0]])
+            counter[0] += 1
+            points[pid] = position
+            shared[key] = pid
+        return shared[key]
+
+    P = perms(D)
+    cells = [cells[i] for i in rng.permutation(len(cells))]
+    conn = []
+    for c, t in zip(cells, _covering_targets(rng, len(cells), D)):
+        s = sorted(cid[v] for v in c)
+        local = [None] * (D + 1)
+        for a in range(D + 1):
+            local[P[t][a]] = s[a]
+        conn.append(local)
+    if order >= 2:
+        ref = element.get_basis(order, DT).numpy()
+        ledges = local_edges(D)
+        rows = []
+        for K, c in enumerate(conn):
+            Xc = points[c]
+            row = []
+            for slot, (kind, a, j) in enumerate(slots):
+                xi = ref[slot]
+                lam = np.concatenate([[1.0 - xi.sum()], xi])
+                position = lam @ Xc
+                if kind == "vertex":
+                    row.append(c[a])
+                elif kind == "edge":
+                    ga, gb = c[ledges[a][0]], c[ledges[a][1]]
+                    k = j if ga < gb else order - j
+                    row.append(node(("edge", min(ga, gb), max(ga, gb), k), position))
+                elif D == 3:
+                    (opposite,) = [i for i in range(4) if abs(lam[i]) < 1e-12]
+                    face = tuple(sorted(c[i] for i in range(4) if i != opposite))
+                    row.append(node(("face",) + face, position))
+                else:
+                    row.append(node(("cell", K, slot), position))
+            rows.append(row)
+        conn = rows
+    if orphan:
+        points[int(final[counter[0]])] = np.full(D, 10.0)
+        counter[0] += 1
+    assert counter[0] == n_total
+    if curved:
+        assert order == 2
+        _displace_mid_edge_nodes(points, conn, element, rng, _default_eps(D) if eps is None else eps)
+    blocks = [(ELEMENT_TYPE[D, order], np.array(conn, dtype=np.int64)),
+              ("line" if D == 2 else "triangle", np.array([[cid[v] for v in f] for f in lower],
+                                                          dtype=np.int64))]
+    return Mesh(meshio.Mesh(points=points, cells=blocks))
+
+
+def from_generator(mesh, seed, curved=False, eps=None):
+    """A generator mesh, rotated and sheared (AFFINE), with its cells in random order and
+    local vertex orders permuted to cover PERMS (edge nodes follow their edges); the other
+    (lower-dimensional gmsh) blocks are kept; ``curved`` displaces every mid-edge node."""
+    rng = np.random.default_rng(seed)
+    et = mesh.default_element_type
+    element, order = element_type2element(et), element_type2order[et]
+    D = element.dim
+    assert order in (1, 2)
+    A, b = AFFINE[D]
+    points = mesh.points.detach().cpu().numpy().astype(float) @ A.T + b
+    cells = mesh.cells[et].cpu().numpy()
+    slots, _ = element.classify_nodes(order)
+    vslot = {a: i for i, (kind, a, _) in enumerate(slots) if kind == "vertex"}
+    eslot = {a: i for i, (kind, a, _) in enumerate(slots) if kind == "edge"}
+    ledges = local_edges(D)
+    edge_index = {frozenset(e): m for m, e in enumerate(ledges)}
+    P = perms(D)
+    rows = []
+    for K, t in zip(rng.permutation(len(cells)), _covering_targets(rng, len(cells), D)):
+        old = cells[K]
+        srt = np.argsort(old[[vslot[a] for a in range(D + 1)]], kind="stable")
+        sigma = [None] * (D + 1)                 # new local j = old local sigma[j]
+        for a in range(D + 1):
+            sigma[P[t][a]] = int(srt[a])
+        new = []
+        for kind, a, _ in slots:
+            if kind == "vertex":
+                new.append(old[vslot[sigma[a]]])
+            else:
+                m_old = edge_index[frozenset((sigma[ledges[a][0]], sigma[ledges[a][1]]))]
+                new.append(old[eslot[m_old]])
+        rows.append(new)
+    rows = np.array(rows, dtype=np.int64)
+    if curved:
+        assert order == 2
+        _displace_mid_edge_nodes(points, rows, element, rng, _default_eps(D) if eps is None else eps)
+    blocks = [(et, rows)] + [(k, v.cpu().numpy()) for k, v in mesh.cells.items() if k != et]
+    return Mesh(meshio.Mesh(points=points, cells=blocks))
+
+
+def add_side_sets(mesh):
+    """``boundary_part``: every third boundary facet, listed from its cell; ``interface``:
+    every fourth interior facet, listed from both of its cells."""
+    ent = mesh.entities
+    et = mesh.default_element_type
+    fc, fl = ent.facet_cells.cpu(), ent.facet_local.cpu()
+    bnd = ent.boundary_facets.cpu().tolist()[::3]
+    itf = ent.interior_facets.cpu().tolist()[::4]
+    pairs_b = [[int(fc[f, 0]), int(fl[f, 0])] for f in bnd]
+    pairs_i = [[int(fc[f, s]), int(fl[f, s])] for f in itf for s in (0, 1)]
+    mesh.register_side_set("boundary_part", {et: torch.tensor(pairs_b, dtype=torch.long).reshape(-1, 2)})
+    mesh.register_side_set("interface", {et: torch.tensor(pairs_i, dtype=torch.long).reshape(-1, 2)})
+    return sorted(bnd), sorted(itf)
+
+
+def cell_volumes(mesh, n=4):
+    """Cell measures by my own collapsed rule of the |det J_K| of the geometry map (exact for
+    the P2 cells of the fixtures)."""
+    geom = Geometry(mesh)
+    pts, w = simplex_rule(geom.D, n)
+    _, J = geom.map(pts)
+    return (torch.linalg.det(J).abs() * w).sum(1)
+
+
+def value_shape(family, D):
+    return (D,) if family in ("N1curl", "RT") else ()
+
+
+def derivative_name(family):
+    return {"Lagrange": "grad", "DG": "grad", "N1curl": "curl", "RT": "div"}.get(family, "grad")
+
+
+def derivative_shape(family, D):
+    der = derivative_name(family)
+    if der == "grad":
+        return (D,)
+    if der == "curl":
+        return (3,) if D == 3 else ()
+    return ()
+
+
+_SPACES = {}
+
+
+def space(name, family, degree):
+    """Cached FunctionSpace on the cached fixture ``name`` (callers never change either)."""
+    key = (name, family if isinstance(family, str) else id(family), degree)
+    if key not in _SPACES:
+        _SPACES[key] = api("FunctionSpace")(fixture(name), family=family, degree=degree)
+    return _SPACES[key]
+
+
+#: dyadic unimodular shears (non-symmetric) and shifts: float32-exact coordinates
+DYADIC = {
+    2: (np.array([[1.0, 0.5], [0.0, 1.0]]), np.array([0.25, -0.5])),
+    3: (np.array([[1.0, 0.5, 0.25], [0.0, 1.0, 0.5], [0.0, 0.0, 1.0]]), np.array([0.25, -0.5, 0.125])),
+}
+
+
+def empty_mesh(D):
+    """A mesh with zero cells (and a few points that no cell uses), as in the MeshEntities tests."""
+    if D == 2:
+        points, et = np.array([[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]]), "triangle"
+    else:
+        points, et = np.zeros((2, 3)), "tetra"
+    return Mesh(meshio.Mesh(points=points, cells=[(et, np.zeros((0, D + 1), dtype=np.int64))]))
+
+
+#: name -> (builder, (D, mesh order, curved))
+BUILDERS = {
+    "tri": (lambda: grid_mesh(2, 1, seed=101), (2, 1, False)),
+    "tri6c": (lambda: grid_mesh(2, 2, seed=102, curved=True), (2, 2, True)),
+    "tri10": (lambda: grid_mesh(2, 3, seed=103), (2, 3, False)),
+    "tet": (lambda: grid_mesh(3, 1, seed=201), (3, 1, False)),
+    "tet10c": (lambda: grid_mesh(3, 2, seed=202, curved=True), (3, 2, True)),
+    "tet20": (lambda: grid_mesh(3, 3, seed=203, n=(1,)), (3, 3, False)),
+    "gen-tri": (lambda: from_generator(Mesh.gen_rectangle(chara_length=0.4, element_type="tri"), seed=301),
+                (2, 1, False)),
+    "gen-tri6c": (lambda: from_generator(Mesh.gen_circle(chara_length=0.6, order=2), seed=302, curved=True),
+                  (2, 2, True)),
+    "gen-tet": (lambda: from_generator(Mesh.gen_cube(chara_length=0.6), seed=401), (3, 1, False)),
+    "gen-tet10c": (lambda: from_generator(Mesh.gen_cube(chara_length=0.8, order=2), seed=402, curved=True),
+                   (3, 2, True)),
+    "small-tri": (lambda: grid_mesh(2, 1, seed=501, n=(2, 2)), (2, 1, False)),
+    "small-tri6c": (lambda: grid_mesh(2, 2, seed=502, n=(2, 2), curved=True), (2, 2, True)),
+    "small-tet": (lambda: grid_mesh(3, 1, seed=601, n=(1,)), (3, 1, False)),
+    "small-tet10c": (lambda: grid_mesh(3, 2, seed=602, n=(1,), curved=True), (3, 2, True)),
+    "tri-orphan": (lambda: grid_mesh(2, 1, seed=701, n=(3, 2), orphan=True), (2, 1, False)),
+    # points exactly representable in float32 (sheared by dyadic, unimodular maps: every cell
+    # has |det J_K| = 1, so JxW = w_q exactly, e.g. 1/6 for the order-2 triangle rule)
+    "dyadic-tri": (lambda: grid_mesh(2, 1, seed=801, n=(3, 2), affine=DYADIC[2]), (2, 1, False)),
+    "dyadic-tet": (lambda: grid_mesh(3, 1, seed=802, n=(1,), affine=DYADIC[3]), (3, 1, False)),
+}
+STRAIGHT_2D = ["tri", "gen-tri"]
+STRAIGHT_3D = ["tet", "gen-tet"]
+CURVED_2D = ["tri6c", "gen-tri6c"]
+CURVED_3D = ["tet10c", "gen-tet10c"]
+MAIN = STRAIGHT_2D + CURVED_2D + STRAIGHT_3D + CURVED_3D
+
+_CACHE = {}
+
+
+def facts(name):
+    return BUILDERS[name][1]
+
+
+def fresh(name):
+    """A new mesh of fixture ``name`` with its side sets (for tests that change the mesh)."""
+    mesh = BUILDERS[name][0]()
+    add_side_sets(mesh)
+    return mesh
+
+
+def fixture(name):
+    """Cached read-only fixture mesh."""
+    if name not in _CACHE:
+        _CACHE[name] = fresh(name)
+    return _CACHE[name]
+
+
+def is_curved(name):
+    return facts(name)[2]

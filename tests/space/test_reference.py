@@ -1,0 +1,689 @@
+"""Self-tests of the reference machinery (``_reference.py``) and of the mesh fixtures.
+
+None of these tests needs ``tensormesh.space``. They establish the controls the feature
+tests rely on -- closed-form integrals, the statements of the design about the reference
+cells, TensorMesh's existing ``Transformation`` for the geometry, internal consistency of
+the bases (duality, de Rham identities, continuity of the mapped bases on curved meshes) --
+and check that the fixtures have the properties the feature tests need (local orders that
+cover every permutation, both signs of det J_K, non-symmetric Jacobians, valid curved
+cells, ...). A failure of a feature test can therefore be attributed to the feature.
+"""
+import math
+
+import pytest
+import torch
+
+from tensormesh.element import Transformation, element_type2order
+
+from . import _reference as R
+from ._reference import DT, close
+
+NAN, INF = float("nan"), float("inf")
+
+
+# --------------------------------------------------------------------------------------
+# the comparison helper itself
+# --------------------------------------------------------------------------------------
+def _fails(actual, expected, **kw):
+    with pytest.raises(AssertionError):
+        close(torch.as_tensor(actual), torch.as_tensor(expected), **kw)
+
+
+# catches: a comparison that passes silently on NaN or infinity (NaN > tol is False, and a
+# NaN in the expected value used to turn the tolerance itself into NaN): every non-finite
+# entry of the result fails, and of the expected value unless nonfinite=True is asked for
+def test_reference_close_rejects_non_finite_values():
+    real_cases = [([NAN], [1.0]), ([1.0], [NAN]), ([999.0, 0.0], [1.0, NAN]), ([NAN, 0.0], [1.0, 0.0]),
+                  ([INF], [1.0]), ([1.0], [INF]), ([-INF], [-INF]), ([NAN], [NAN]), ([1.0, INF], [1.0, 2.0])]
+    for actual, expected in real_cases:
+        _fails(actual, expected)
+        _fails(torch.tensor(actual, dtype=torch.float32), expected)
+    complex_cases = [([complex(NAN, 0.0)], [1 + 0j]), ([1 + 0j], [complex(0.0, INF)]),
+                     ([complex(1.0, NAN)], [1.0]), ([1.0], [complex(1.0, NAN)]),
+                     ([complex(INF, 0.0)], [complex(INF, 0.0)])]
+    for actual, expected in complex_cases:
+        _fails(actual, expected)
+    nan2d = torch.full((2, 3), NAN, dtype=DT)
+    _fails(nan2d, torch.zeros(2, 3, dtype=DT))
+    _fails(torch.zeros(2, 3, dtype=DT), nan2d)
+
+
+# catches: an opt-in for non-finite expected values that is too lax: the non-finite entries
+# must coincide (NaN with NaN, an infinity with the same infinity, componentwise for complex
+# values) and the finite entries are still compared
+def test_reference_close_nonfinite_opt_in():
+    for actual, expected in [([NAN, 1.0], [NAN, 1.0]), ([INF, -INF, 2.0], [INF, -INF, 2.0]),
+                             ([complex(1.0, NAN)], [complex(1.0, NAN)]),
+                             ([complex(INF, 2.0)], [complex(INF, 2.0)])]:
+        close(torch.tensor(actual), torch.tensor(expected), nonfinite=True)
+    for actual, expected in [([NAN], [INF]), ([INF], [-INF]), ([NAN], [1.0]), ([1.0], [NAN]),
+                             ([NAN, 1.0], [NAN, 2.0]), ([INF], [1.0]), ([1.0], [INF]),
+                             ([complex(1.0, NAN)], [complex(NAN, 1.0)]),
+                             ([complex(1.0, NAN)], [complex(2.0, NAN)])]:
+        _fails(actual, expected, nonfinite=True)
+
+
+# catches: a comparison that broadcasts or ignores shapes, mishandles empty tensors, compares
+# complex values by their real parts only, or uses another tolerance than documented
+def test_reference_close_shapes_tolerances_and_complex_values():
+    close(torch.zeros(0), torch.zeros(0))
+    close(torch.zeros(0, 3, dtype=torch.complex128), torch.zeros(0, 3))
+    for actual, expected in [(torch.zeros(0, 3), torch.zeros(0, 2)), (torch.zeros(0), torch.ones(1)),
+                             (torch.zeros(2), torch.zeros(3)), (torch.zeros(2, 1), torch.zeros(2)),
+                             (torch.zeros(1), torch.tensor(0.0)), (torch.zeros(3, 2), torch.zeros(2, 3))]:
+        _fails(actual, expected)
+    def t64(v):
+        return torch.tensor(v, dtype=DT)
+
+    def c128(v):
+        return torch.tensor(v, dtype=torch.complex128)
+    close(t64([1.0 + 1e-12]), t64([1.0]))
+    _fails(t64([1.0 + 1e-8]), t64([1.0]))
+    close(t64([1e6 * (1 + 1e-12)]), t64([1e6]))
+    _fails(t64([1e6 + 1.0]), t64([1e6]))
+    close(t64([1.001]), t64([1.0]), rtol=1e-2)
+    _fails(t64([1.001]), t64([1.0]), rtol=1e-4, atol=1e-4)
+    close(t64([1e-12]), t64([0.0]))
+    _fails(t64([1e-8]), t64([0.0]))
+    close(c128([1 + 1j]), c128([1 + 1j]))
+    close(c128([1 + 0j]), t64([1.0]))
+    close(t64([2.0]), c128([2 + 0j]))
+    close(c128([1 + 1e-12j]), t64([1.0]))
+    for actual, expected in [(c128([1 + 1j]), c128([1 + 1.001j])), (c128([1 + 1e-6j]), t64([1.0])),
+                             (t64([1.0]), c128([1 + 1e-6j])), (c128([1 + 1j]), c128([1 - 1j])),
+                             (c128([1j]), t64([1.0]))]:
+        _fails(actual, expected)
+    close(torch.tensor(3.0), torch.tensor(3.0))
+    _fails(torch.tensor(3.0), torch.tensor(3.5))
+
+
+# catches: helpers of the evaluator tests that pick the wrong buffer or contract wrongly
+def test_reference_points_buffer_and_contract():
+    class Holder(torch.nn.Module):
+        def __init__(self, names):
+            super().__init__()
+            for n in names:
+                self.register_buffer(n, torch.zeros(5, 2, dtype=DT))
+            self.register_buffer("cells", torch.zeros(5, 2, dtype=torch.long))
+
+    class Mesh_:
+        points = torch.zeros(5, 2, dtype=DT)
+    named = Holder(["cache", "points"])
+    assert R.points_buffer(named, Mesh_) is named.points
+    inner = Holder([])
+    inner.sub = Holder(["points"])
+    assert R.points_buffer(inner, Mesh_) is inner.sub.points
+    only = Holder(["coordinates"])
+    assert R.points_buffer(only, Mesh_) is only.coordinates
+    with pytest.raises(pytest.fail.Exception):
+        R.points_buffer(Holder(["a", "b"]), Mesh_)
+    table = torch.randn(3, 2, 4, dtype=DT)
+    dofs = torch.tensor([[0, 1, 2, 3], [3, 4, 5, 0], [6, 2, 1, 7]])
+    u = torch.randn(2, 8, dtype=DT)
+    expected = torch.stack([torch.stack([table[e] @ u[b, dofs[e]] for e in range(3)]) for b in range(2)])
+    close(R.contract(table, u, dofs), expected, what="scalar contraction")
+    table = torch.randn(3, 2, 4, 3, dtype=DT)
+    expected = torch.stack([table[e].transpose(1, 2) @ u[0, dofs[e]] for e in range(3)])
+    close(R.contract(table, u[0], dofs), expected, what="vector contraction")
+
+
+# catches: a wrong reference for the evaluator tests -- reference_evaluation must reproduce
+# Transformation's x, JxW, shape values and shape gradients for mesh-order Lagrange, also at
+# moved points
+@pytest.mark.parametrize("name", ["tri6c", "tet10c", "tri", "dyadic-tet"])
+def test_reference_evaluation_matches_transformation(name):
+    mesh = R.fixture(name)
+    et = mesh.default_element_type
+    order = element_type2order[et]
+    moved = mesh.points + 0.01 * torch.randn(mesh.points.shape, generator=torch.Generator().manual_seed(3), dtype=DT)
+    for points in (None, moved):
+        ref = R.reference_evaluation(mesh, "Lagrange", order, order=3, points=points)
+        T = Transformation(mesh.points if points is None else points, mesh.cells[et], et, quadrature_order=3)
+        coords = (mesh.points if points is None else points)[mesh.cells[et]]
+        close(ref["x"], torch.einsum("qn,end->eqd", T.shape_val, coords), what="x")
+        close(ref["JxW"], T.JxW, what="JxW")
+        close(ref["basis"]["value"], T.shape_val[None].expand(coords.shape[0], -1, -1), what="values")
+        close(ref["basis"]["grad"], T.shape_grad, what="gradients")
+
+
+# catches: fixtures of the lifecycle tests that do not have the property they rely on: float32-
+# exact points with |det J_K| = 1 (dyadic), zero cells with entities of zero counts (empty)
+def test_reference_special_fixtures():
+    for name in ("dyadic-tri", "dyadic-tet"):
+        mesh = R.fixture(name)
+        assert torch.equal(mesh.points.float().double(), mesh.points), "points not float32-exact"
+        _, J = R.Geometry(mesh).map(torch.full((1, mesh.dim), 0.25, dtype=DT))
+        close(torch.linalg.det(J).abs(), torch.ones(J.shape[:2], dtype=DT), what="|det J_K| = 1")
+    for D in (2, 3):
+        mesh = R.empty_mesh(D)
+        ent = mesh.entities
+        assert (ent.dim, ent.n_cell, ent.n_vertex, ent.n_edge, ent.n_facet) == (D, 0, 0, 0, 0)
+        assert mesh.n_points > 0 and mesh.cells[mesh.default_element_type].shape == (0, D + 1)
+
+
+# --------------------------------------------------------------------------------------
+# quadrature and reference cells
+# --------------------------------------------------------------------------------------
+# catches: a wrong reference quadrature (every exact integral of the suite depends on it)
+@pytest.mark.parametrize("n", [2, 3, 5])
+def test_reference_quadrature_is_exact(n):
+    r, w = R.gauss_01(n)
+    for k in range(2 * n):
+        assert abs(float((w * r ** k).sum()) - 1.0 / (k + 1)) < 1e-14, k
+    pts, w = R.triangle_rule(n)
+    for a in range(2 * n - 1):
+        for b in range(2 * n - 1 - a):
+            exact = math.factorial(a) * math.factorial(b) / math.factorial(a + b + 2)
+            got = float((w * pts[:, 0] ** a * pts[:, 1] ** b).sum())
+            assert abs(got - exact) < 1e-15, (a, b)
+    pts, w = R.tetra_rule(n)
+    for a in range(2 * n - 2):
+        for b in range(2 * n - 2 - a):
+            for c in range(2 * n - 2 - a - b):
+                exact = (math.factorial(a) * math.factorial(b) * math.factorial(c)
+                         / math.factorial(a + b + c + 3))
+                got = float((w * pts[:, 0] ** a * pts[:, 1] ** b * pts[:, 2] ** c).sum())
+                assert abs(got - exact) < 1e-15, (a, b, c)
+
+
+# catches: a misreading of the canonical normal (section 3.1) -- the design states that on
+# the reference cells the canonical normals of facets 0, 1, 2(, 3) point outward, inward,
+# outward(, inward); this is what makes the outward-normal RT convention wrong
+@pytest.mark.parametrize("D", [2, 3])
+def test_reference_canonical_normals_of_the_reference_cells(D):
+    V = R.ref_vertices(D)
+    centroid = V.mean(0)
+    for m, verts in enumerate(R.local_facets(D)):
+        assert list(verts) == sorted(verts) and m not in verts
+        N = R.facet_reference_normal(D, verts)
+        outward = float(N @ (V[list(verts)].mean(0) - centroid)) > 0
+        assert outward == (m % 2 == 0), (m, verts, N.tolist())
+
+
+# catches: reference Whitney / RT bases that are not dual to the circulation / flux
+# functionals of section 3.3 (normalisation, sign (-1)^k, factor 2 in 3-D), and wrong
+# reference curls / divergences (checked by central differences)
+@pytest.mark.parametrize("D", [2, 3])
+def test_reference_bases_are_dual_on_the_reference_cell(D):
+    V = R.ref_vertices(D)
+    r, w = R.gauss_01(4)
+    nE = len(R.local_edges(D))
+    for i, (a, b) in enumerate(R.local_edges(D)):
+        pts = V[a] + r[:, None] * (V[b] - V[a])
+        val, _ = R.whitney_ref(D, pts)
+        circ = ((val @ (V[b] - V[a])) * w[:, None]).sum(0)
+        close(circ, torch.eye(nE, dtype=DT)[i], what="circulation along edge %s" % ((a, b),))
+    fr, fw = (r[:, None], w) if D == 2 else R.triangle_rule(4)
+    for k, verts in enumerate(R.local_facets(D)):
+        pts = R.bary(fr) @ V[list(verts)]
+        val, _ = R.rt_ref(D, pts)
+        flux = ((val @ R.facet_reference_normal(D, verts)) * fw[:, None]).sum(0)
+        close(flux, torch.eye(D + 1, dtype=DT)[k], what="flux through facet %s" % (verts,))
+    eta = R.random_ref_points(D, 5, seed=1)
+    h = 1e-6
+    dv = [(R.whitney_ref(D, eta + h * e)[0] - R.whitney_ref(D, eta - h * e)[0]) / (2 * h)
+          for e in torch.eye(D, dtype=DT)]
+    if D == 2:
+        curl = dv[0][..., 1] - dv[1][..., 0]
+    else:
+        curl = torch.stack([dv[1][..., 2] - dv[2][..., 1], dv[2][..., 0] - dv[0][..., 2],
+                            dv[0][..., 1] - dv[1][..., 0]], -1)
+    close(R.whitney_ref(D, eta)[1], curl, atol=1e-8, what="Whitney curl")
+    dv = [(R.rt_ref(D, eta + h * e)[0] - R.rt_ref(D, eta - h * e)[0]) / (2 * h)
+          for e in torch.eye(D, dtype=DT)]
+    close(R.rt_ref(D, eta)[1], sum(dv[j][..., j] for j in range(D)), atol=1e-8, what="RT div")
+
+
+# catches: mistakes in the nodal bases of "Lagrange" / "DG" (nodal property, partition of
+# unity, gradients) and in the physical polynomials of the exactness tests
+@pytest.mark.parametrize("D", [2, 3])
+@pytest.mark.parametrize("degree", [0, 1, 2, 3])
+def test_reference_nodal_bases(D, degree):
+    basis = R.lagrange_basis(D, degree)
+    nodes = R.lagrange_nodes(D, degree)
+    val, grad = basis(nodes)
+    close(val, torch.eye(nodes.shape[0], dtype=DT), what="nodal property")
+    xi = R.random_ref_points(D, 6, seed=2)
+    val, grad = basis(xi)
+    close(val.sum(1), torch.ones(6, dtype=DT), what="partition of unity")
+    h = 1e-6
+    fd = torch.stack([(basis(xi + h * e)[0] - basis(xi - h * e)[0]) / (2 * h)
+                      for e in torch.eye(D, dtype=DT)], -1)
+    close(grad, fd, atol=1e-7, what="nodal gradients")
+    p = R.Polynomial(D, 3, seed=4)
+    x = torch.randn(5, D, dtype=DT)
+    fd = torch.stack([(p(x + h * e) - p(x - h * e)) / (2 * h) for e in torch.eye(D, dtype=DT)], -1)
+    close(p.grad(x), fd, atol=1e-6, what="polynomial gradient")
+
+
+# --------------------------------------------------------------------------------------
+# the degree-4 family of test 14
+# --------------------------------------------------------------------------------------
+# catches: a test family that is not what test 14 says (nodal property, the dual functionals
+# matching the local order, P4 reproduction and gradients, sub-entity consistency: on every
+# reference edge / face the functions not attached to its closure vanish)
+@pytest.mark.parametrize("D", [2, 3])
+def test_reference_custom_family(D):
+    fam = R.CUSTOM
+    cell = R.cell_class(D)
+    k = fam.dofs_per_entity(cell, 4)
+    nodes = fam.nodes(cell)
+    nb = nodes.shape[0]
+    counts = (D + 1, len(R.local_edges(D)), len(R.local_faces(D)) if D == 3 else 1, 1)[:D + 1]
+    assert nb == sum(kd * n for kd, n in zip(k, counts)) == len(R.exponents(D, 4))
+    tab = fam.tabulate(cell, 4, nodes)
+    assert set(tab) == {"value", "grad"} and tab["value"].dtype == DT
+    assert tuple(tab["value"].shape) == (nb, nb) and tuple(tab["grad"].shape) == (nb, nb, D)
+    close(tab["value"], torch.eye(nb, dtype=DT), what="nodal property")
+    # the dual functionals, mapped onto the reference sub-entities in the order of the
+    # Element tables, reproduce exactly the node list (hence the local order of 3.3)
+    dual = fam.dual(cell, 4)
+    assert len(dual) == D + 1
+    V = R.ref_vertices(D)
+    rows = []
+    entities = [[(a,) for a in range(D + 1)], R.local_edges(D)] + ([R.local_faces(D)] if D == 3 else []) \
+        + [[tuple(range(D + 1))]]
+    for d, (pts, W) in enumerate(dual):
+        assert tuple(pts.shape) == (W.shape[1], d if d < D else D) and W.shape[0] == k[d]
+        for ent in entities[d]:
+            if d == D:
+                ref = pts
+            else:
+                ref = R.bary(pts) @ V[list(ent)] if d > 0 else V[list(ent)]
+            rows.append(W @ ref)                        # point evaluations (W = identity)
+    close(torch.cat(rows), nodes, what="dual points vs local order")
+    p_hat = R.Polynomial(D, 4, seed=7)
+    x = R.random_ref_points(D, 9, seed=8)
+    tab = fam.tabulate(cell, 4, x)
+    val, grad = tab["value"], tab["grad"]
+    close(val @ p_hat(nodes), p_hat(x), what="P4 reproduction")
+    close(torch.einsum("pnd,n->pd", grad, p_hat(nodes)), p_hat.grad(x), what="P4 gradients")
+    # sub-entity consistency
+    attached = {}
+    idx = D + 1
+    for e in R.local_edges(D):
+        attached[e] = set(e) | set(range(idx, idx + 3))
+        idx += 3
+    face_idx = {}
+    for f in R.local_faces(D):
+        face_idx[f] = set(range(idx, idx + 3))
+        idx += 3
+    r = torch.tensor([0.1, 0.37, 0.8], dtype=DT)
+    for e in R.local_edges(D):
+        pts = V[e[0]] + r[:, None] * (V[e[1]] - V[e[0]])
+        val = fam.tabulate(cell, 4, pts)["value"]
+        others = [i for i in range(nb) if i not in attached[e]]
+        close(val[:, others], torch.zeros(3, len(others), dtype=DT), what="trace on edge %s" % (e,))
+    for f in R.local_faces(D):
+        pts = R.bary(R.random_ref_points(2, 4, seed=9)) @ V[list(f)]
+        val = fam.tabulate(cell, 4, pts)["value"]
+        mine = set(f) | face_idx[f]
+        for e in [(f[1], f[2]), (f[0], f[2]), (f[0], f[1])]:
+            mine |= attached[e]
+        others = [i for i in range(nb) if i not in mine]
+        close(val[:, others], torch.zeros(4, len(others), dtype=DT), what="trace on face %s" % (f,))
+
+
+# --------------------------------------------------------------------------------------
+# geometry and the maps of section 3.2
+# --------------------------------------------------------------------------------------
+# catches: a geometry reference that is not TensorMesh's geometry map (node order of P2
+# cells, curved cells), or a reference Jacobian with the layout of Transformation.jacobian
+@pytest.mark.parametrize("name", R.MAIN + ["tri10", "tet20", "small-tet10c"])
+def test_reference_geometry_matches_transformation(name):
+    mesh = R.fixture(name)
+    et = mesh.default_element_type
+    T = Transformation(mesh.points, mesh.cells[et], et, quadrature_order=2)
+    w, q = T.quadrature
+    assert q.dtype == DT
+    geom = R.Geometry(mesh)
+    x, J = geom.map(q)
+    close(x, torch.einsum("qn,end->eqd", T.shape_val, mesh.points[mesh.cells[et]]), what="x")
+    close(J, T.jacobian.transpose(-1, -2), what="J = dx/dxi (transpose of Transformation.jacobian)")
+    close(w * torch.linalg.det(J).abs(), T.JxW, what="JxW")
+    h = 1e-6
+    xi = R.random_ref_points(geom.D, 4, seed=3)
+    fd = torch.stack([(geom.map(xi + h * e)[0] - geom.map(xi - h * e)[0]) / (2 * h)
+                      for e in torch.eye(geom.D, dtype=DT)], -1)
+    close(geom.map(xi)[1], fd, atol=1e-7, what="J by finite differences")
+
+
+# catches: mistakes in my sorted frame (p, D sigma, eta = sigma^{-1}(xi)) and Piola maps, by
+# comparison with the bases written directly in physical coordinates on straight cells:
+# Whitney forms in the barycentric coordinates of the sorted vertices, the RT formula
+# (-1)^k c (x - x_k) / det J~, and the degree-4 family evaluated at eta = J~^{-1}(x - x_s0)
+@pytest.mark.parametrize("name", R.STRAIGHT_2D + R.STRAIGHT_3D)
+def test_reference_mapped_bases_equal_the_physical_formulas(name):
+    mesh = R.fixture(name)
+    geom = R.Geometry(mesh)
+    D = geom.D
+    xi = R.random_ref_points(D, 7, seed=3)
+    x, _ = geom.map(xi)
+    n1, rt = R.mapped_n1curl(geom, xi), R.mapped_rt(geom, xi)
+    cus = R.mapped_sorted_identity(geom, xi, R.CUSTOM)
+    cell = R.cell_class(D)
+    for K in range(geom.n_cell):
+        Xs = R.sorted_corner_positions(mesh, K)
+        v, c = R.whitney_phys(Xs, x[K])
+        close(n1["value"][K], v, what="N1curl value, cell %d" % K)
+        close(n1["curl"][K], c.expand(n1["curl"][K].shape), what="N1curl curl, cell %d" % K)
+        v, d = R.rt_phys(Xs, x[K])
+        close(rt["value"][K], v, what="RT value, cell %d" % K)
+        close(rt["div"][K], d.expand(rt["div"][K].shape), what="RT div, cell %d" % K)
+        Tinv = torch.linalg.inv((Xs[1:] - Xs[0]).T)
+        tab = R.CUSTOM.tabulate(cell, 4, (x[K] - Xs[0]) @ Tinv.T)
+        val, grad = tab["value"], tab["grad"]
+        close(cus["value"][K], val, what="custom value, cell %d" % K)
+        close(cus["grad"][K], torch.einsum("pnj,ji->pni", grad, Tinv), what="custom grad, cell %d" % K)
+
+
+# catches: a wrong reference numbering (sorted_cell_dofs) or wrong canonical functionals:
+# on every straight cell, the circulation of Whitney form j along global edge e (canonical
+# direction, by global ids) is 1 iff e is the edge of local function j, and the same for the
+# RT fluxes through the facets with canonical normals
+@pytest.mark.parametrize("name", R.STRAIGHT_2D + R.STRAIGHT_3D)
+def test_reference_duality_on_fixture_cells(name):
+    mesh = R.fixture(name)
+    ent = mesh.entities
+    D = ent.dim
+    pts = mesh.points.to(DT)
+    r, w = R.gauss_01(3)
+    fr, fw = (r[:, None], w) if D == 2 else R.triangle_rule(3)
+    n1_dofs, rt_dofs = R.sorted_cell_dofs(mesh, "N1curl"), R.sorted_cell_dofs(mesh, "RT")
+    ce = ent.cell_edges.cpu()
+    cf = ent.cell_facets.cpu()
+    for K in range(ent.n_cell):
+        Xs = R.sorted_corner_positions(mesh, K)
+        for e in ce[K].tolist():
+            lo, hi = ent.edges[e].tolist()
+            xs = pts[lo] + r[:, None] * (pts[hi] - pts[lo])
+            v, _ = R.whitney_phys(Xs, xs)
+            circ = ((v @ (pts[hi] - pts[lo])) * w[:, None]).sum(0)
+            close(circ, (n1_dofs[K] == e).to(DT), what="cell %d, edge %d" % (K, e))
+        for f in cf[K].tolist():
+            verts = ent.facets[f].tolist()
+            X = pts[verts]
+            xs = R.bary(fr) @ X
+            N = (torch.stack([X[1, 1] - X[0, 1], X[0, 0] - X[1, 0]]) if D == 2
+                 else torch.linalg.cross(X[1] - X[0], X[2] - X[0]))
+            v, _ = R.rt_phys(Xs, xs)
+            flux = ((v @ N) * fw[:, None]).sum(0)
+            close(flux, (rt_dofs[K] == f).to(DT), what="cell %d, facet %d" % (K, f))
+
+
+# catches: wrong incidence matrices -- C G must vanish, and on these simply connected
+# domains rank G = V - 1 and rank C = E - V + 1 (test 13)
+@pytest.mark.parametrize("name", R.MAIN)
+def test_reference_incidence_matrices(name):
+    ent = R.fixture(name).entities
+    G, C = R.incidence(ent)
+    assert int(torch.linalg.matrix_rank(G)) == ent.n_vertex - 1
+    assert G.abs().sum(1).eq(2).all() and G.sum(1).eq(0).all()
+    if ent.dim == 3:
+        assert float((C @ G).abs().max()) == 0.0
+        assert int(torch.linalg.matrix_rank(C)) == ent.n_edge - ent.n_vertex + 1
+
+
+# catches: sign conventions of the reference that are inconsistent with each other -- the
+# discrete de Rham identities of test 13 must hold for my own mapped bases on straight and
+# curved cells: sum (G u)_e phi_e = grad of P1(u), curl of it = 0, sum (C w)_f psi_f =
+# curl sum w_e phi_e, div of it = 0 (this pins C against the RT canonical normals)
+@pytest.mark.parametrize("name", R.MAIN)
+def test_reference_de_rham_identities_per_cell(name):
+    mesh = R.fixture(name)
+    ent = mesh.entities
+    geom = R.Geometry(mesh)
+    D = geom.D
+    G, C = R.incidence(ent)
+    xi = R.random_ref_points(D, 6, seed=5)
+    n1 = R.mapped_n1curl(geom, xi)
+    p1 = R.mapped_mesh_identity(geom, xi, R.lagrange_basis(D, 1))
+    n1_dofs = R.sorted_cell_dofs(mesh, "N1curl")
+    gen = torch.Generator().manual_seed(6)
+    u = torch.randn(ent.n_vertex, generator=gen, dtype=DT)
+    Gu = G @ u
+    corner_dofs = ent.vertex_g2l.cpu()[geom.corners]
+    lhs = torch.einsum("cpnd,cn->cpd", n1["value"], Gu[n1_dofs])
+    close(lhs, torch.einsum("cpnd,cn->cpd", p1["grad"], u[corner_dofs]), what="N1curl(Gu) = grad P1(u)")
+    curl = torch.einsum("cpn...,cn->cp...", n1["curl"], Gu[n1_dofs])
+    close(curl, torch.zeros_like(curl), atol=1e-11 * float(n1["curl"].abs().max()), what="curl N1curl(Gu)")
+    if D == 3:
+        rt = R.mapped_rt(geom, xi)
+        rt_dofs = R.sorted_cell_dofs(mesh, "RT")
+        w = torch.randn(ent.n_edge, generator=gen, dtype=DT)
+        Cw = C @ w
+        close(torch.einsum("cpnd,cn->cpd", rt["value"], Cw[rt_dofs]),
+              torch.einsum("cpnd,cn->cpd", n1["curl"], w[n1_dofs]), what="RT(Cw) = curl N1curl(w)")
+        div = torch.einsum("cpn,cn->cp", rt["div"], Cw[rt_dofs])
+        close(div, torch.zeros_like(div), atol=1e-11 * float(rt["div"].abs().max()), what="div RT(Cw)")
+
+
+# catches: wrong matching points (facet_embed / EMBEDS, section 3.4), wrong facet geometry
+# from the nodes, or reference bases that are not sub-entity consistent: on straight and
+# curved meshes, both sides map the matching points to the facet's own point, N1curl has
+# continuous tangential, RT continuous normal and the degree-4 family continuous traces,
+# and on its own facet an RT function has phi . N_c = 1 (2-D) / 2 (3-D), the others 0
+@pytest.mark.parametrize("name", R.MAIN)
+def test_reference_continuity_across_interior_facets(name):
+    mesh = R.fixture(name)
+    ent = mesh.entities
+    geom = R.Geometry(mesh)
+    D = geom.D
+    r = R.random_ref_points(D - 1, 4, seed=11)
+    fi, groups = R.interior_facet_groups(mesh)
+    xf, tangents, N = R.facet_frames(mesh, fi, r)
+    for s, code, pos, cells in groups:
+        x, _ = geom.map(R.embed_points(D, code, r), cells)
+        close(x, xf[pos], what="matching points, side %d, embedding %d" % (s, code))
+    gen = torch.Generator().manual_seed(12)
+    cases = [("N1curl", lambda xi, c: R.mapped_n1curl(geom, xi, c), R.sorted_cell_dofs(mesh, "N1curl"), ent.n_edge),
+             ("RT", lambda xi, c: R.mapped_rt(geom, xi, c), R.sorted_cell_dofs(mesh, "RT"), ent.n_facet),
+             ("custom", lambda xi, c: R.mapped_sorted_identity(geom, xi, R.CUSTOM, c),
+              R.custom_cell_dofs(mesh), R.custom_layout(ent)[2])]
+    for family, tab, dofs, n in cases:
+        U = torch.randn(3, n, generator=gen, dtype=DT)
+        _, f = R.side_fields(mesh, tab, dofs, U, r)
+        v = f["value"]
+        if family == "N1curl":
+            for t in tangents:
+                tt = t[:, :, None, :]
+                close((v[0] * tt).sum(-1), (v[1] * tt).sum(-1), what="N1curl tangential trace")
+        elif family == "RT":
+            nn_ = N[:, :, None, :]
+            close((v[0] * nn_).sum(-1), (v[1] * nn_).sum(-1), what="RT normal trace")
+        else:
+            close(v[0], v[1], what="degree-4 trace")
+    # the own facet of every RT function, from the minus side of every facet
+    allf = torch.arange(ent.n_facet)
+    _, _, Nall = R.facet_frames(mesh, allf, r)
+    cells0 = ent.facet_cells.cpu()[:, 0]
+    codes0 = ent.facet_embed.cpu()[:, 0]
+    rt_dofs = R.sorted_cell_dofs(mesh, "RT")
+    for code in torch.unique(codes0).tolist():
+        sel = torch.nonzero(codes0 == code).reshape(-1)
+        val = R.mapped_rt(geom, R.embed_points(D, code, r), cells0[sel])["value"]
+        flux = torch.einsum("cqnd,cqd->cqn", val, Nall[sel])
+        own = (rt_dofs[cells0[sel]] == sel[:, None]).to(DT)[:, None, :].expand_as(flux)
+        close(flux, (1.0 if D == 2 else 2.0) * own, what="RT phi . N_c on its own facet")
+
+
+# catches: a reference for test 11 that is wrong on curved edges: from every incident cell,
+# at points of every edge, phi . t = 1 for the N1curl function of the edge and 0 for the
+# others, with t = dx/dr from the edge's own nodes; the points coincide physically
+@pytest.mark.parametrize("name", R.STRAIGHT_3D + R.CURVED_3D)
+def test_reference_tangential_traces_on_edges(name):
+    mesh = R.fixture(name)
+    geom = R.Geometry(mesh)
+    r = torch.tensor([0.13, 0.5, 0.86], dtype=DT)
+    xe, te = R.edge_curve(mesh.points, R.edge_nodes(mesh), r)
+    dofs = R.sorted_cell_dofs(mesh, "N1curl")
+    seen = torch.zeros(mesh.entities.n_edge, dtype=torch.long)
+    for m, forward, cells, edges in R.edge_occurrence_groups(mesh):
+        xi = R.edge_ref_points(3, m, forward, r)
+        x, _ = geom.map(xi, cells)
+        close(x, xe[edges], what="edge points")
+        val = R.mapped_n1curl(geom, xi, cells)["value"]
+        tang = torch.einsum("cpnd,cpd->cpn", val, te[edges])
+        own = (dofs[cells] == edges[:, None]).to(DT)[:, None, :].expand_as(tang)
+        close(tang, own, what="phi . t, local edge %d" % m)
+        seen[edges] += 1
+    assert bool((seen >= 1).all())
+
+
+# --------------------------------------------------------------------------------------
+# reference pipelines: interpolation by my own functionals reproduces the spaces
+# --------------------------------------------------------------------------------------
+# catches: inconsistent references for tests 8 and 14 -- my own interpolation (circulations,
+# fluxes, nodal values at custom_node_positions) followed by my own mapped bases with
+# sorted_cell_dofs / custom_cell_dofs reproduces a + b x x / a + c x and P4 polynomials on
+# straight meshes
+@pytest.mark.parametrize("name", R.STRAIGHT_2D + R.STRAIGHT_3D)
+def test_reference_interpolation_pipeline(name):
+    mesh = R.fixture(name)
+    ent = mesh.entities
+    geom = R.Geometry(mesh)
+    D = geom.D
+    xi = R.random_ref_points(D, 5, seed=13)
+    x, _ = geom.map(xi)
+    gen = torch.Generator().manual_seed(14)
+    a, b = torch.randn(D, generator=gen, dtype=DT), torch.randn(3 if D == 3 else 1, generator=gen, dtype=DT)
+    if D == 3:
+        g = lambda y: a + torch.linalg.cross(b.expand_as(y), y)
+    else:
+        g = lambda y: a + b * torch.stack([-y[:, 1], y[:, 0]], -1)
+    r, w = R.gauss_01(3)
+    u = R.circulations(mesh, g, r, w)
+    field = torch.einsum("cpnd,cn->cpd", R.mapped_n1curl(geom, xi)["value"], u[R.sorted_cell_dofs(mesh, "N1curl")])
+    close(field, g(x.reshape(-1, D)).reshape(x.shape), what="N1curl interpolant")
+    c = torch.randn(1, generator=gen, dtype=DT)
+    g2 = lambda y: a + c * y
+    fr, fw = (r[:, None], w) if D == 2 else R.triangle_rule(3)
+    u = R.fluxes(mesh, g2, fr, fw)
+    field = torch.einsum("cpnd,cn->cpd", R.mapped_rt(geom, xi)["value"], u[R.sorted_cell_dofs(mesh, "RT")])
+    close(field, g2(x.reshape(-1, D)).reshape(x.shape), what="RT interpolant")
+    p = R.Polynomial(D, 4, seed=15)
+    u = p(R.custom_node_positions(mesh))
+    assert u.shape[0] == R.custom_layout(ent)[2]
+    tab = R.mapped_sorted_identity(geom, xi, R.CUSTOM)
+    cd = R.custom_cell_dofs(mesh)
+    close(torch.einsum("cpn,cn->cp", tab["value"], u[cd]), p(x.reshape(-1, D)).reshape(x.shape[:2]),
+          atol=1e-9, what="degree-4 interpolant")
+    close(torch.einsum("cpnd,cn->cpd", tab["grad"], u[cd]), p.grad(x.reshape(-1, D)).reshape(x.shape),
+          atol=1e-9, what="degree-4 interpolant gradient")
+
+
+# --------------------------------------------------------------------------------------
+# fixtures
+# --------------------------------------------------------------------------------------
+# catches: fixtures that would make feature tests vacuous -- local orders that do not cover
+# PERMS, only one sign of det J_K or det J~, symmetric (axis-aligned) Jacobians, curved
+# meshes whose mid-edge nodes are not displaced or whose cells fold, contiguous corner ids,
+# generator meshes without their lower-dimensional blocks, embeddings not covered
+@pytest.mark.parametrize("name", list(R.BUILDERS))
+def test_fixture_properties(name):
+    mesh = R.fixture(name)
+    ent = mesh.entities
+    D, order, curved = R.facts(name)
+    et = mesh.default_element_type
+    assert isinstance(et, str) and element_type2order[et] == order and ent.dim == D
+    n_perm = len(R.perms(D))
+    values = set(ent.cell_perm.tolist())
+    assert values == set(range(n_perm)) if ent.n_cell >= n_perm else len(values) == ent.n_cell
+    geom = R.Geometry(mesh)
+    centre = torch.full((1, D), 1.0 / (D + 1), dtype=DT)
+    _, J = geom.map(centre)
+    J = J[:, 0]
+    det = torch.linalg.det(J)
+    _, Ds = R.sorted_frame(geom.corners)
+    det_sorted = torch.linalg.det(J @ Ds)
+    assert bool((det > 0).any() and (det < 0).any()), "det J_K must take both signs"
+    assert bool((det_sorted > 0).any() and (det_sorted < 0).any()), "det J~ must take both signs"
+    asym = torch.linalg.matrix_norm(J - J.transpose(1, 2)) / torch.linalg.matrix_norm(J)
+    assert float((asym > 0.05).double().mean()) >= 0.6, "Jacobians too close to symmetric"
+    if curved:
+        en = R.edge_nodes(mesh)
+        pts = mesh.points.to(DT)
+        h = (pts[en[:, 1]] - pts[en[:, 0]]).norm(dim=1)
+        shift = (pts[en[:, 2]] - (pts[en[:, 0]] + pts[en[:, 1]]) / 2).norm(dim=1)
+        assert float((shift > 2e-3 * h).double().mean()) >= 0.95, "mid-edge nodes not displaced"
+        xi = torch.cat([R.simplex_rule(D, 4)[0], R.ref_vertices(D), R.random_ref_points(D, 20, seed=1)])
+        _, Jq = geom.map(xi)
+        dq = torch.linalg.det(Jq)
+        assert bool((dq * det[:, None] > 0).all()), "a curved cell folds"
+        assert float((dq / det[:, None]).min()) > 0.05, "a curved cell nearly folds"
+    if order >= 2:
+        assert ent.vertices.tolist() != list(range(ent.n_vertex)) or name.startswith("gen"), \
+            "corner ids of a hand-built higher-order mesh must not be contiguous"
+    if name.startswith("gen") and D == 2:
+        assert len(list(mesh.cells.keys())) >= 2, "generator mesh without its gmsh line block"
+    if not name.startswith("gen"):
+        assert len(list(mesh.cells.keys())) == 2
+    if name in ("tri", "tet", "tri6c", "tet10c"):
+        codes = ent.facet_embed[ent.interior_facets].reshape(-1)
+        assert set(codes.tolist()) == set(range(len(R.embeds(D)))), "facet_embed not covered"
+
+
+# catches: Lagrange node tables that disagree between the cells of an edge (checked inside
+# lagrange_mesh_nodes) or that are not in the canonical direction: on straight meshes the
+# k-th node of an edge sits at lo + k / order (hi - lo)
+@pytest.mark.parametrize("name", ["tri10", "tet20", "tri6c", "tet10c", "gen-tri6c", "gen-tet10c"])
+def test_reference_lagrange_node_tables(name):
+    mesh = R.fixture(name)
+    nodes = R.lagrange_mesh_nodes(mesh)
+    order = R.facts(name)[1]
+    ent = mesh.entities
+    pts = mesh.points.to(DT)
+    lo, hi = ent.edges[:, 0], ent.edges[:, 1]
+    assert tuple(nodes["edges"].shape) == (ent.n_edge, order - 1)
+    if not R.is_curved(name):
+        for k in range(order - 1):
+            close(pts[nodes["edges"][:, k]], pts[lo] + (k + 1) / order * (pts[hi] - pts[lo]),
+                  what="edge node %d" % k)
+    else:
+        assert torch.equal(nodes["edges"][:, 0], R.edge_nodes(mesh)[:, 2])
+
+
+# catches: test 9b being vacuous -- on the curved fixtures the circulations and fluxes of the
+# 9b fields along the curved entities differ from the straight-chord values by orders of
+# magnitude more than the test tolerance (1e-10 relative); and my exact values are converged
+# (two rule sizes agree)
+@pytest.mark.parametrize("name", R.CURVED_2D + R.CURVED_3D)
+def test_reference_curved_controls_for_test_9b(name):
+    mesh = R.fixture(name)
+    D = mesh.entities.dim
+    g = R.linear_field(D, seed=21)
+    r, w = R.gauss_01(8)
+    exact = R.circulations(mesh, g, r, w)
+    close(R.circulations(mesh, g, *R.gauss_01(3)), exact, what="circulation converged")
+    chord = R.circulations(mesh, g, r, w, straight=True)
+    scale = float(exact.abs().max())
+    assert float(((exact - chord).abs() > 1e-6 * scale).double().mean()) > 0.8
+    fr, fw = (r[:, None], w) if D == 2 else R.triangle_rule(8)
+    fr3, fw3 = (R.gauss_01(3)[0][:, None], R.gauss_01(3)[1]) if D == 2 else R.triangle_rule(4)
+    for field in ([g] if D == 2 else [g, R.linear_field(D, seed=22, constant=True)]):
+        exact = R.fluxes(mesh, field, fr, fw)
+        close(R.fluxes(mesh, field, fr3, fw3), exact, what="flux converged")
+        flat = R.fluxes(mesh, field, fr, fw, straight=True)
+        scale = float(exact.abs().max())
+        assert float(((exact - flat).abs() > 1e-6 * scale).double().mean()) > 0.8
+
+
+# catches: test 10 being vacuous -- the grid fixtures have interior edges whose two endpoints
+# are boundary vertices (a vertex-flag test would select them), and the 3-D grid interior
+# faces whose three vertices are boundary vertices
+@pytest.mark.parametrize("name", ["tri", "tet", "tri6c", "tet10c"])
+def test_reference_boundary_closure_controls(name):
+    ent = R.fixture(name).entities
+    verts, edges, faces = R.closure(ent, ent.boundary_facets)
+    on_boundary = torch.zeros(ent.n_vertex, dtype=torch.bool)
+    on_boundary[verts] = True
+    g2l = ent.vertex_g2l.cpu()
+    in_closure = torch.zeros(ent.n_edge, dtype=torch.bool)
+    in_closure[edges] = True
+    both = on_boundary[g2l[ent.edges[:, 0]]] & on_boundary[g2l[ent.edges[:, 1]]]
+    assert int((both & ~in_closure).sum()) > 0
+    if ent.dim == 3:
+        all3 = on_boundary[g2l[ent.faces]].all(1)
+        interior = torch.ones(ent.n_face, dtype=torch.bool)
+        interior[ent.boundary_facets] = False
+        assert int((all3 & interior).sum()) > 0
