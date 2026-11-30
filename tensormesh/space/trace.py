@@ -1,0 +1,564 @@
+r"""Evaluation of DOF vectors on both sides of facets (experimental).
+
+:class:`TraceEvaluator` is the facet counterpart of
+:class:`~tensormesh.space.SpaceEvaluator`. For a list of facets of the mesh,
+interior and boundary ones mixed, in any order and with repeats, it gives the
+facet quadrature points, the facet weights, the unit normal from the minus
+to the plus side and its orientation relative to the canonical normal, and
+the values and derivatives of a DOF vector seen from the cell on either
+side, at physical points that match from both sides, also on curved cells.
+Like the cell evaluator it is batched, real or complex and differentiable
+in the DOF vector and in the points, and it contracts the local DOFs with the
+reference tables before mapping, so no ``[F, Qf, nb, D]`` array is formed
+outside :meth:`TraceEvaluator.basis`.
+
+**Experimental:** not part of the API reference yet; the interface may still
+change.
+"""
+from typing import Callable, Dict, Tuple
+
+import torch
+
+from .evaluate import EvaluatorBase
+from .tables import CPU, Geometry, embeds, geometry, jacobian, matvec, push_derivative, push_value, select_cells
+
+__all__ = ["TraceEvaluator", "SIDES"]
+
+#: the two sides of a facet: the cell with the lower index, and the other cell
+SIDES = ("minus", "plus")
+
+
+def _facet_ids(facets, n_facet: int) -> torch.Tensor:
+    r"""``facets`` as a CPU long tensor ``[F]``, in the given order and with repeats.
+
+    Raises
+    ------
+    TypeError
+        For ``None``, a slice, a boolean, floating or complex tensor (also an
+        empty one; an empty Python list is an empty selection), and values
+        that are not convertible to a tensor.
+    IndexError
+        For facet ids outside ``[0, n_facet)``, negative ones included.
+    """
+    if facets is None or isinstance(facets, slice):
+        raise TypeError(f"facets must be integer facet ids (a long tensor), got {type(facets).__name__}")
+    typed = isinstance(facets, torch.Tensor) or hasattr(facets, "dtype")
+    try:
+        ids = torch.as_tensor(facets)
+    except Exception:
+        raise TypeError(f"facets must be integer facet ids (a long tensor), got {type(facets).__name__}") from None
+    if ids.dtype == torch.bool or ids.is_floating_point() or ids.is_complex():
+        if typed or ids.numel() > 0:
+            raise TypeError(f"facets must hold integer facet ids, got {ids.dtype}")
+        return torch.zeros(0, dtype=torch.long)
+    ids = ids.detach().to(device=CPU, dtype=torch.long).reshape(-1)
+    if ids.numel() and (int(ids.min()) < 0 or int(ids.max()) >= n_facet):
+        raise IndexError(f"facet id out of range [0, {n_facet})")
+    return ids.clone()
+
+
+class TraceEvaluator(EvaluatorBase):
+    r"""Values and derivatives of a function space on both sides of facets (experimental).
+
+    Built by :meth:`FunctionSpace.trace`. An :class:`torch.nn.Module` that
+    holds its own copies of the index arrays it needs and a ``points`` buffer
+    (initialised with ``mesh.points`` itself), and derives the facet geometry
+    from the points. It defines no ``forward``. Casts, moves, the points
+    buffer, the geometry cache and inference mode follow the rules of
+    :class:`~tensormesh.space.SpaceEvaluator`: any cast or move drops the
+    cached geometry and the working tables, ``.float()`` truncates the
+    points (pass them again with :meth:`update_points` after ``.double()``),
+    and a complex cast leaves the geometry real.
+
+    Parameters
+    ----------
+    space : FunctionSpace
+    facets : torch.Tensor
+        Long tensor ``[F]`` of facet ids (rows of ``mesh.entities.facets``),
+        on any device; interior and boundary facets may be mixed, in any
+        order and with repeats. An empty Python list is an empty selection.
+    quadrature_order : int, optional
+        Exactness degree of the facet rule, ``get_quadrature`` of
+        :class:`~tensormesh.element.Line` in 2-D and of
+        :class:`~tensormesh.Triangle` in 3-D. Default 2.
+
+    Attributes
+    ----------
+    space : FunctionSpace
+    quadrature_order : int
+    facets : torch.Tensor
+        ``[F]`` long, the facet ids as given.
+    is_interior : torch.Tensor
+        ``[F]`` bool, whether each facet has a cell on the plus side.
+    x : torch.Tensor
+        ``[F, Qf, D]`` physical quadrature points.
+    FxW : torch.Tensor
+        ``[F, Qf]``, ``w_q sqrt(det(J_f^T J_f))``, ``J_f = J_K(ξ_q) Dι`` the
+        Jacobian of the facet map in the facet's canonical frame (the curved
+        area element on curved facets); the sum over a straight facet is its
+        measure. Rules with negative weights give negative entries.
+    normal : torch.Tensor
+        ``[F, Qf, D]`` unit normal, pointing out of the minus cell (from the
+        minus to the plus side, outward on the boundary).
+    orientation : torch.Tensor
+        ``[F]``, ``+1`` / ``-1`` in the dtype of the points: the sign of
+        ``normal · N_c``, ``N_c`` the canonical normal of the facet.
+    n_quadrature : int
+        ``Qf``, the number of points per facet.
+
+    Raises
+    ------
+    TypeError
+        If ``facets`` is not integer (a boolean or floating tensor, also an
+        empty one, ``None``, a slice).
+    IndexError
+        If a facet id is out of range, negative ones included.
+    ValueError
+        If ``quadrature_order`` is not an integer ``>= 1``.
+
+    Notes
+    -----
+    *Sides.* The minus side of an interior facet is the cell with the lower
+    index (``mesh.entities.facet_cells[:, 0]``); a boundary facet has only
+    a minus side. ``side="plus"`` raises :class:`ValueError` as soon as the
+    trace holds a boundary facet, so no table is ever indexed with the
+    ``-1`` of a missing cell; evaluate mixed sets on the minus side, or
+    split them by :attr:`is_interior`. :meth:`cells` and :meth:`cell_dofs`
+    give the cell on a side and its global DOFs, for scattering what
+    :meth:`basis` produces.
+
+    *Cost.* Building a trace takes time and memory proportional to its own
+    facets: the arrays of the mesh are indexed where they live and only the
+    selected rows are copied. A trace over a few boundary facets of a large
+    mesh is cheap.
+
+    *Matching points.* The facet rule ``(w_q, r_q)`` is given once in the
+    canonical frame of a facet (canonical vertex ``a`` its ``a``-th smallest
+    vertex). In a cell ``K`` holding the facet with ``loc_K =
+    EMBEDS[facet_embed]`` (canonical vertex ``a`` is local vertex
+    ``loc_K[a]``) the point is ``ξ_q = Σ_a λ_a(r_q) v̂_{loc_K[a]}``, so both
+    sides map it to the same physical point :attr:`x`, in the same order, on
+    straight and on curved cells. ``x`` and ``J_K(ξ_q)`` come from geometry
+    shape tables per embedding, not from the per-cell facet tables of
+    :class:`~tensormesh.Transformation`, whose points follow each cell's
+    local facet order.
+
+    *Facet geometry,* always from the minus cell: :attr:`FxW` as above;
+    :attr:`normal` the normalised ``J_K^{-T} N̂_out`` of the minus cell's
+    local facet, as :attr:`Transformation.facet_normal`, outward whatever
+    the sign of ``det J_K``; :attr:`orientation` ``= (-1)^k sign(det J̃_K)``,
+    ``k = facet_sorted_local``, ``J̃_K = J_K Dσ_K``, where the sign of ``det
+    J_K`` is that of its sum over the facet points (the same as at every
+    single point of a valid cell). All three come from the minus-side
+    Jacobians that also map the values, computed once.
+
+    *Tables.* A ``frame = "mesh"`` family is tabulated at ``ξ_q`` for every
+    embedding (``[len(EMBEDS), Qf, nb, ...]``, row ``facet_embed`` of each
+    side) and mapped with ``J_K(ξ_q)``. A ``frame = "sorted"`` family is
+    tabulated at the same point of the sorted reference cell, ``η_q = Σ_a
+    λ_a(r_q) v̂_{s[a]}`` with ``s`` the vertices other than ``k``, which
+    depends on ``k`` only (``[D + 1, Qf, nb, ...]``, row
+    ``facet_sorted_local``), and mapped with ``J̃ = J_K(ξ_q) Dσ_{cell_perm}``.
+    Each side uses its own cell: its DOFs, its table row and its Jacobian.
+
+    *Evaluation.* :meth:`value` and the derivative contract the local DOFs
+    of the cell on that side with the reference tables, facets grouped by
+    table row, and map the ``[..., F, Qf, ...]`` result; :meth:`basis`
+    materialises the mapped tables of chosen facets (the value table alone
+    with ``derivative=False``). The geometry is cached
+    under the rules of :class:`~tensormesh.space.SpaceEvaluator` (not while
+    the points require grad, recomputed after :meth:`update_points` and after
+    in-place changes of the points); on meshes of order 1 the Jacobian is
+    computed once per facet and side.
+
+    Examples
+    --------
+    .. code-block:: python
+
+        ent = mesh.entities
+        tr = V.trace(ent.interior_facets, quadrature_order=2)
+        jump = tr.value(u, "minus") - tr.value(u, "plus")          # [F, Qf, *value_shape]
+        penalty = (jump ** 2).reshape(*tr.FxW.shape, -1).sum(-1).mul(tr.FxW).sum()
+    """
+
+    _GEOMETRY_BUFFERS = (
+        "_geo_x", "_geo_FxW", "_geo_normal", "_geo_orientation",
+        "_geo_minus_Jt", "_geo_minus_K", "_geo_minus_det",
+        "_geo_plus_Jt", "_geo_plus_K", "_geo_plus_det",
+    )
+
+    def __init__(self, space, facets, quadrature_order: int = 2):
+        super().__init__(space, quadrature_order)
+        self._canonical = space._facet_tables(self.quadrature_order)      # ValueError for orders < 1
+        self._affine = space.mesh_order == 1
+        with torch.inference_mode(False):            # index buffers that autograd can use later
+            self._index(space, facets)
+        self.update_points(space.mesh.points)
+
+    # ------------------------------------------------------------------ #
+    # index arrays and contraction plans
+    # ------------------------------------------------------------------ #
+    def _index(self, space, facets) -> None:
+        # Everything here is proportional to the facets of the trace: the per-facet and
+        # per-cell arrays of the mesh are indexed where they live and only the selected
+        # rows are copied (to the CPU for the grouping, then to the device of the points).
+        mesh = space.mesh
+        ent = mesh.entities
+        device = mesh.points.device
+        ids = _facet_ids(facets, ent.n_facet)
+        rows = ids.to(ent.facet_cells.device)
+        cells = ent.facet_cells[rows].cpu()                  # [F, 2], -1 on the plus side of boundary facets
+        local = ent.facet_local[rows].cpu()
+        embed_code = ent.facet_embed[rows].cpu()
+        sorted_local = ent.facet_sorted_local[rows].cpu()
+        interior = cells[:, 1] >= 0
+        self._n_facet = int(ids.shape[0])
+        self._n_interior = int(interior.sum())
+        self._has_plus = self._n_interior == self._n_facet
+
+        def buffer(name, value):
+            self.register_buffer(name, value.to(device).contiguous(), persistent=False)
+
+        buffer("facets", ids)
+        buffer("is_interior", interior)
+        buffer("_minus_local", local[:, 0])
+        connectivity = mesh.elements()
+        n_embed = len(embeds(space.dim))
+        if space.frame == "mesh":
+            table_code, n_codes = embed_code, n_embed
+        else:
+            table_code, n_codes = sorted_local, space.dim + 1
+        # the plus side only when every facet has one: nothing is indexed with -1
+        for s, side in enumerate(SIDES if self._has_plus else SIDES[:1]):
+            cell = cells[:, s]
+            buffer(f"_{side}_cells", cell)
+            buffer(f"_{side}_embed", embed_code[:, s])
+            buffer(f"_{side}_sorted", sorted_local[:, s])
+            buffer(f"_{side}_perm", space._cell_perm[cell])          # the space's index arrays are on the CPU
+            nodes = connectivity[cell.to(connectivity.device)].detach().long()
+            self._plan(f"nodes_{side}", embed_code[:, s], nodes, n_embed, device)
+            self._plan(f"dofs_{side}", table_code[:, s], space.cell_dofs[cell], n_codes, device)
+
+    def _plan(self, prefix: str, codes: torch.Tensor, rows: torch.Tensor, n_codes: int, device) -> None:
+        """Group ``rows`` (``[F, n]``, one per facet) by ``codes``; keep only the copy the plan reads."""
+        name = f"_{prefix}_rows"
+        self.register_buffer(name, rows.to(device).contiguous(), persistent=False)
+        self._register_groups(prefix, codes, name, n_codes)
+        if self._plans[prefix][2]:                   # reordered: the plan reads its sorted copy
+            del self._buffers[name]
+
+    def _rows(self, prefix: str, positions: torch.Tensor) -> torch.Tensor:
+        """The rows of the plan ``prefix`` of the facets at ``positions``, in that order."""
+        name, _, reorder = self._plans[prefix]
+        if reorder:
+            positions = self._buffers[f"_{prefix}_inverse"][positions]
+        return self._buffers[name][positions]
+
+    def _per_group(self, prefix: str, fn: Callable[[int, torch.Tensor], torch.Tensor],
+                   by_code: bool = True) -> torch.Tensor:
+        r"""``fn(code, rows)`` over the groups of the plan ``prefix``, in the order of the facets.
+
+        ``rows`` are the rows of the facets of one group (all facets at once
+        if not ``by_code``); the results are concatenated along their first
+        axis and put back in the order of the facets. Without facets, ``fn``
+        gets the empty rows, so the result has the right trailing shape.
+        """
+        name, groups, reorder = self._plans[prefix]
+        rows = self._buffers[name]
+        if not by_code or len(groups) <= 1:
+            out = fn(groups[0][0] if groups else 0, rows)
+        else:
+            out = torch.cat([fn(code, rows[start:stop]) for code, start, stop in groups])
+        if reorder:
+            out = out.index_select(0, self._buffers[f"_{prefix}_inverse"])
+        return out
+
+    def _codes(self, side: str) -> torch.Tensor:
+        """``[F]``: the table row of every facet on ``side`` (embedding or rank of the opposite vertex)."""
+        return self._buffers[f"_{side}_embed" if self.space.frame == "mesh" else f"_{side}_sorted"]
+
+    @property
+    def n_quadrature(self) -> int:
+        """Number of quadrature points per facet."""
+        return self._canonical["w"].shape[0]
+
+    def _make_working(self, dtype, device) -> Dict[str, torch.Tensor]:
+        canonical = self._canonical
+        work = {name: self._cast(canonical[name], dtype, device)
+                for name in ("w", "jac", "eta_jac", "N", "normal", "perm_det")}
+        work["perm_jac_t"] = self._cast(canonical["perm_jac"].transpose(-1, -2), dtype, device)
+        dim = self.space.dim
+        work["parity"] = torch.tensor([(-1.0) ** k for k in range(dim + 1)], dtype=dtype, device=device)
+        # affine cells: one constant gradient table, the Jacobian once per facet and side
+        dN = canonical["dN"][0, :1] if self._affine else canonical["dN"]
+        work["dN"] = self._cast(dN, dtype, device)
+        for name in ("value", "deriv"):
+            table = self._cast(canonical[name], dtype, device)          # [G, Qf, nb, *shape]
+            n_group, _, nb = table.shape[:3]
+            work[name] = table
+            work[name + "_mm"] = table.movedim(2, 1).reshape(n_group, nb, -1).contiguous()
+        return work
+
+    # ------------------------------------------------------------------ #
+    # geometry
+    # ------------------------------------------------------------------ #
+    def _jacobians(self, side: str, positions=None) -> torch.Tensor:
+        r"""``Jt`` of the cells on ``side`` at the facet points, ``[n, Qf, D, D]`` (``[n, 1, D, D]`` if affine).
+
+        The layout of :attr:`Transformation.jacobian`, ``Jt[..., i, j] =
+        ∂x_j / ∂ξ_i``, at ``ξ_q`` of each facet's embedding in that cell.
+        """
+        work, points = self._working(), self.points
+        dN = work["dN"]
+        prefix = f"nodes_{side}"
+        if positions is None:
+            if self._affine:
+                return self._per_group(prefix, lambda code, rows: jacobian(points[rows], dN), by_code=False)
+            return self._per_group(prefix, lambda code, rows: jacobian(points[rows], dN[code]))
+        rows = self._rows(prefix, positions)
+        if not self._affine:
+            dN = dN[self._buffers[f"_{side}_embed"][positions]]          # one table per facet
+        return jacobian(points[rows], dN)
+
+    def _map_geometry(self, side: str, positions=None) -> Geometry:
+        r"""Geometry of the map of section 3.2 on ``side``: ``J_K`` (mesh frame) or ``J̃ = J_K Dσ`` (sorted).
+
+        For all facets it is cached; for a subset (``positions``) the cache is
+        read if present but never written.
+        """
+        names = (f"_geo_{side}_Jt", f"_geo_{side}_K", f"_geo_{side}_det")
+        if self._is_cached(names[2]):
+            geo = Geometry(*(self._buffers[name] for name in names))
+            return geo if positions is None else geo.select(positions)
+        Jt = self._jacobians(side, positions)
+        if self.space.frame == "sorted":
+            perm = self._buffers[f"_{side}_perm"]
+            if positions is not None:
+                perm = perm[positions]
+            # J̃ = J_K Dσ, stored transposed: Jt̃ = Dσ^T Jt
+            Jt = torch.matmul(self._working()["perm_jac_t"][perm].unsqueeze(1), Jt)
+        geo = geometry(Jt)
+        if positions is None:
+            for name, value in zip(names, geo):
+                self._store(name, value)
+        return geo
+
+    @property
+    def x(self) -> torch.Tensor:
+        """``[F, Qf, D]`` physical quadrature points ``F_K(ξ_q)`` (the same from both sides)."""
+        if self._is_cached("_geo_x"):
+            return self._geo_x
+        N, points = self._working()["N"], self.points
+        x = self._per_group("nodes_minus",
+                            lambda code, rows: torch.einsum("qb,nbd->nqd", N[code], points[rows]))
+        self._store("_geo_x", x)
+        return x
+
+    def _frame(self) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+        r"""``(FxW, normal, orientation)`` from the minus cell, computed and cached together.
+
+        Derived from the minus-side map geometry, which is computed (and
+        cached) once for the frame and the values. In the mesh frame that is
+        ``J_K``, with ``Dι`` of the embedding and ``N̂_out`` of the local facet
+        ``m``. In the sorted frame it is ``J̃ = J_K Dσ``; then ``J_K Dι = J̃
+        Dι̃(k)``, ``J_K^{-T} N̂_out(m)`` is a positive multiple of ``J̃^{-T}
+        N̂_out(k)`` (``σ`` maps the facet opposite ``k`` onto the one opposite
+        ``m = p[k]``, outward onto outward), and ``det J̃`` is read directly.
+        """
+        names = ("_geo_FxW", "_geo_normal", "_geo_orientation")
+        if self._is_cached(names[2]):
+            return tuple(self._buffers[name] for name in names)
+        work, dim = self._working(), self.space.dim
+        geo = self._map_geometry("minus")
+        k = self._minus_sorted
+        if self.space.frame == "mesh":
+            jac, reference_normal = work["jac"][self._minus_embed], work["normal"][self._minus_local]
+            parity = work["parity"][k] * work["perm_det"][self._minus_perm]     # det J̃ = det J_K det Dσ
+        else:
+            jac, reference_normal = work["eta_jac"][k], work["normal"][k]
+            parity = work["parity"][k]
+        # facet tangents ∂x/∂r_a as rows (Dι^T Jt, or Dι̃^T Jt̃), [F, Qf', D - 1, D]
+        tangents = torch.einsum("nia,nqij->nqaj", jac, geo.Jt)
+        if dim == 2:
+            measure = torch.linalg.vector_norm(tangents[..., 0, :], dim=-1)
+        else:
+            measure = torch.linalg.vector_norm(torch.linalg.cross(tangents[..., 0, :], tangents[..., 1, :]),
+                                               dim=-1)
+        fxw = work["w"] * measure                                          # [F, Qf]
+        normal = matvec(geo.K, reference_normal.unsqueeze(1))             # J^{-T} N̂_out, outward
+        normal = normal / torch.linalg.vector_norm(normal, dim=-1, keepdim=True)
+        if normal.shape[1] != self.n_quadrature:                           # affine: one normal per facet
+            normal = normal.expand(self._n_facet, self.n_quadrature, dim).contiguous()
+        # (-1)^k sign(det J̃), the sign of the determinant summed over the facet points
+        handed = 1 - 2 * (geo.det.sum(-1) < 0).to(geo.det.dtype)
+        orientation = parity * handed
+        for name, value in zip(names, (fxw, normal, orientation)):
+            self._store(name, value)
+        return fxw, normal, orientation
+
+    @property
+    def FxW(self) -> torch.Tensor:
+        """``[F, Qf]`` facet quadrature weights ``w_q sqrt(det(J_f^T J_f))``."""
+        return self._frame()[0]
+
+    @property
+    def normal(self) -> torch.Tensor:
+        """``[F, Qf, D]`` unit normals out of the minus cell (minus → plus, outward on the boundary)."""
+        return self._frame()[1]
+
+    @property
+    def orientation(self) -> torch.Tensor:
+        """``[F]`` ``±1`` in the points dtype: the sign of ``normal · N_c``, ``N_c`` the canonical normal."""
+        return self._frame()[2]
+
+    # ------------------------------------------------------------------ #
+    # evaluation
+    # ------------------------------------------------------------------ #
+    def _check_side(self, side) -> str:
+        if not isinstance(side, str) or side not in SIDES:
+            raise ValueError(f"side must be 'minus' or 'plus', got {side!r}")
+        if side == "plus" and not self._has_plus:
+            raise ValueError(
+                f"side='plus' needs interior facets only, but {self._n_facet - self._n_interior} of the "
+                f"{self._n_facet} facets of this trace are on the boundary, which has no plus side; "
+                f"use side='minus' or select the interior facets (tr.is_interior)"
+            )
+        return side
+
+    def _contract(self, u, side: str, key: str) -> torch.Tensor:
+        """``[..., F, Qf, *shape]``: local DOFs of the cells on ``side`` contracted with the table ``key``."""
+        tables = self._working()
+        r = self._contract_groups(self._check_u(u), f"dofs_{side}", tables[key + "_mm"])
+        table = tables[key]
+        return r.reshape(r.shape[:-1] + (table.shape[1],) + tuple(table.shape[3:]))
+
+    def value(self, u, side: str) -> torch.Tensor:
+        r"""Values on one side of the facets.
+
+        Parameters
+        ----------
+        u : torch.Tensor
+            ``[..., n_dofs]``, real or complex; leading dimensions are free.
+            On another device it is moved to the evaluator's; its dtype is
+            promoted with the evaluator's.
+        side : str
+            ``"minus"`` or ``"plus"``: the cell whose DOFs, basis and
+            Jacobian are used.
+
+        Returns
+        -------
+        torch.Tensor
+            ``[..., F, Qf, *value_shape]``.
+
+        Raises
+        ------
+        ValueError
+            For a ``side`` other than ``"minus"`` / ``"plus"``, for
+            ``"plus"`` when the trace holds a boundary facet, and for ``u`` of
+            the wrong shape.
+        """
+        side = self._check_side(side)
+        r = self._contract(u, side, "value")
+        if self.space.mapping == "identity":
+            return r
+        return push_value(self.space.mapping, r, self._map_geometry(side))
+
+    def _derivative(self, u, side: str, name: str) -> torch.Tensor:
+        self._check_derivative(name)
+        side = self._check_side(side)
+        r = self._contract(u, side, "deriv")
+        return push_derivative(name, r, self._map_geometry(side), self.space.dim, self.space._grad_extra)
+
+    def grad(self, u, side: str) -> torch.Tensor:
+        """Gradients ``[..., F, Qf, *value_shape, D]`` on one side (identity-mapped spaces only, else ``ValueError``)."""
+        return self._derivative(u, side, "grad")
+
+    def curl(self, u, side: str) -> torch.Tensor:
+        """Curls ``[..., F, Qf, 3]`` in 3-D, ``[..., F, Qf]`` in 2-D, on one side (covariant spaces only)."""
+        return self._derivative(u, side, "curl")
+
+    def div(self, u, side: str) -> torch.Tensor:
+        """Divergences ``[..., F, Qf]`` on one side (contravariant spaces only, else ``ValueError``)."""
+        return self._derivative(u, side, "div")
+
+    def basis(self, side: str, index=None, derivative: bool = True) -> Dict[str, torch.Tensor]:
+        r"""Mapped basis functions of the cell on one side, at the quadrature points of chosen facets.
+
+        Parameters
+        ----------
+        side : str
+            ``"minus"`` or ``"plus"``.
+        index : None, slice or torch.Tensor, optional
+            Positions ``0 .. F-1`` within this trace (not global facet ids):
+            all (default), a slice, or a long tensor.
+        derivative : bool, optional
+            Also the derivative table (default). With ``False`` it is neither
+            computed nor returned (and an identity-mapped space needs no
+            geometry at all).
+
+        Returns
+        -------
+        dict
+            ``{"value": [F', Qf, nb, *value_shape], derivative: [F', Qf, nb,
+            *derivative_shape]}``; contracting with the rows of
+            :meth:`cell_dofs` over the basis axis gives :meth:`value` and the
+            derivative.
+
+        Raises
+        ------
+        ValueError
+            For an invalid ``side``, or ``"plus"`` when the trace holds a
+            boundary facet.
+        IndexError
+            For positions out of range, negative ones included.
+        TypeError
+            For a boolean or floating index.
+        """
+        side = self._check_side(side)
+        space = self.space
+        positions = select_cells(index, self._n_facet, self.facets.device)
+        tables = self._working()
+        codes = self._codes(side)[positions]
+        if not derivative and space.mapping == "identity":
+            return {"value": tables["value"][codes]}
+        geo = self._map_geometry(side) if index is None else self._map_geometry(side, positions)
+        out = {"value": push_value(space.mapping, tables["value"][codes], geo, extra=1)}
+        if derivative:
+            out[space.derivative] = push_derivative(space.derivative, tables["deriv"][codes], geo, space.dim,
+                                                    extra=1 + space._grad_extra)
+        return out
+
+    def cells(self, side: str) -> torch.Tensor:
+        r"""``[F]`` long: the cell on ``side`` of every facet of the trace, on the evaluator's device.
+
+        Raises
+        ------
+        ValueError
+            For an invalid ``side``, or ``"plus"`` when the trace holds a
+            boundary facet.
+        """
+        return self._buffers[f"_{self._check_side(side)}_cells"]
+
+    def cell_dofs(self, side: str) -> torch.Tensor:
+        r"""``[F, nb]`` long: the global DOFs of the cell on ``side`` of every facet, for scattering.
+
+        Row ``n`` is ``V.cell_dofs[tr.cells(side)[n]]``, on the evaluator's
+        device, a new tensor on every call; it is what :meth:`basis`
+        contracts with.
+
+        Raises
+        ------
+        ValueError
+            For an invalid ``side``, or ``"plus"`` when the trace holds a
+            boundary facet.
+        """
+        prefix = f"dofs_{self._check_side(side)}"
+        name, _, reorder = self._plans[prefix]
+        rows = self._buffers[name]
+        return rows.index_select(0, self._buffers[f"_{prefix}_inverse"]) if reorder else rows.clone()
+
+    def extra_repr(self) -> str:
+        space = self.space
+        return (f"{getattr(space.family, 'name', space.family)!r}, degree={space.degree}, "
+                f"quadrature_order={self.quadrature_order}, n_facet={self._n_facet}, "
+                f"n_interior={self._n_interior}, n_quadrature={self.n_quadrature}")

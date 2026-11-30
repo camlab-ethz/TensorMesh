@@ -300,12 +300,17 @@ def test_lagrange_degree_three_or_more_raises_in_3d(name, degree):
         api("FunctionSpace")(R.fixture(name), family="Lagrange", degree=degree)
 
 
-# catches: V.trace already reachable while this part of unit 1 does not deliver it (the
-# next part replaces this test)
-def test_trace_is_not_available_yet():
-    V = space("tri", "N1curl", 1)
-    with pytest.raises(NotImplementedError):
-        V.trace(R.fixture("tri").entities.interior_facets[:4])
+# catches (3.3, 3.4): V.trace(facets, quadrature_order=2) not returning a TraceEvaluator (an
+# nn.Module) for every family, or not over the facets given; skipped while V.trace raises
+# NotImplementedError (feature not implemented yet). The trace itself: test_trace.py
+@pytest.mark.parametrize("family, degree", [("Lagrange", 1), ("DG", 0), ("N1curl", 1), ("RT", 1)])
+def test_trace_returns_a_trace_evaluator(family, degree):
+    V = space("tri", family, degree)
+    facets = R.fixture("tri").entities.interior_facets.cpu()[:4]
+    tr = R.get_trace(V, facets)
+    assert isinstance(tr, api("TraceEvaluator")) and isinstance(tr, nn.Module)
+    assert torch.equal(tr.facets.cpu(), facets)
+    assert isinstance(V.trace(facets, quadrature_order=3), api("TraceEvaluator"))
 
 
 # ======================================================================================

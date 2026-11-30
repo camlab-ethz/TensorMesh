@@ -22,6 +22,12 @@ Contents
   det J_K < 0 in about half the cells), rotated and sheared, curved P2 meshes with displaced
   mid-edge nodes (one displacement per edge, so shared by its cells), generator meshes with
   their lower-dimensional gmsh blocks, scattered corner ids.
+* Traces (second half of section 3.4): the facet rule, the matching points of each side from
+  facet_embed and EMBEDS, the trace geometry from the facet's own nodes (points, canonical
+  normal, FxW = w_q |N_c|, the normal out of the minus cell, the orientation), the mapped bases
+  of each side, cell-facet signs, facet measures, per-cell polynomials (fields that jump), a
+  protocol family whose facet functional uses the trace's own rule, and the guard that skips
+  the trace tests while V.trace raises NotImplementedError.
 
 Only mesh infrastructure of TensorMesh is used: ``Mesh``, ``mesh.entities`` (section 3.1, with
 its own tests in tests/mesh/test_entities.py), and the ``Element`` tables (``edge``, ``face``,
@@ -36,7 +42,7 @@ import pytest
 import torch
 
 from tensormesh import Mesh
-from tensormesh.element import Tetrahedron, Triangle, element_type2element, element_type2order
+from tensormesh.element import Line, Tetrahedron, Triangle, element_type2element, element_type2order
 
 try:
     import tensormesh.space as tm_space
@@ -492,12 +498,19 @@ def mapped_sorted_identity(geom, xi, family, cells=None):
 
 
 def mapped_mesh_identity(geom, xi, basis, cells=None):
-    """Mesh frame, identity: phi = phi^(xi), grad = J_K^{-T} grad phi^(xi)."""
+    """Mesh frame, identity: phi = phi^(xi), grad = J_K^{-T} grad phi^(xi); xi [P, D] (shared)
+    or [C, P, D] (one set per cell, e.g. the matching points of a trace)."""
     x, J = geom.map(xi, cells)
     C, P = x.shape[:2]
-    val, grad_hat = basis(xi.to(DT))
-    grad = torch.einsum("cpji,pnj->cpni", torch.linalg.inv(J), grad_hat)
-    return {"value": val[None].expand(C, P, -1).clone(), "grad": grad}
+    xi = xi.to(DT)
+    if xi.dim() == 2:
+        val, grad_hat = basis(xi)
+        grad = torch.einsum("cpji,pnj->cpni", torch.linalg.inv(J), grad_hat)
+        return {"value": val[None].expand(C, P, -1).clone(), "grad": grad}
+    val, grad_hat = basis(xi.reshape(-1, geom.D))
+    nb = val.shape[1]                     # explicit sizes: a reshape with -1 fails for zero cells
+    grad = torch.einsum("cpji,cpnj->cpni", torch.linalg.inv(J), grad_hat.reshape(C, P, nb, geom.D))
+    return {"value": val.reshape(C, P, nb), "grad": grad}
 
 
 def reference_tabulate(mesh, family, degree, xi, cells=None, custom=None, points=None):
@@ -1354,3 +1367,268 @@ def fixture(name):
 
 def is_curved(name):
     return facts(name)[2]
+
+
+# ======================================================================================
+# traces (section 3.4, second half; tests 9b, 11, 12, 14, 17, 18, 20 to 23)
+# ======================================================================================
+SIDE_INDEX = {"minus": 0, "plus": 1}
+
+
+def _side(side):
+    return SIDE_INDEX[side] if isinstance(side, str) else int(side)
+
+
+def facet_element(D):
+    """The facet element of section 3.4: Line (the segment [0, 1]) in 2-D, Triangle in 3-D."""
+    return Line if D == 2 else Triangle
+
+
+def facet_rule(D, order):
+    """(w [Qf], r [Qf, D - 1]): facet_element(D).get_quadrature(order) in float64 -- the rule of
+    V.trace(facets, quadrature_order=order), given once in the canonical parameters of a facet."""
+    w, r = facet_element(D).get_quadrature(order, DT)
+    return w.detach().clone(), r.detach().clone().reshape(-1, D - 1)
+
+
+def facet_xi(D, codes, r):
+    """The matching mesh reference points of section 3.4, one set per facet: codes [F] (the
+    facet_embed of one side, never -1) and r [Q, D - 1] give xi [F, Q, D] with
+    xi[f, q] = sum_a lambda_a(r_q) v_{loc[a]}, loc = EMBEDS[codes[f]]."""
+    codes = torch.as_tensor(codes, dtype=torch.long).cpu().reshape(-1)
+    assert bool((codes >= 0).all()), "a side without a cell has no reference points"
+    loc = torch.tensor(embeds(D), dtype=torch.long)[codes]
+    return torch.einsum("qa,fad->fqd", bary(r.to(DT)), ref_vertices(D)[loc])
+
+
+def ref_outward_normals(D):
+    """[D + 1, D]: the unit outward normal N_out of local facet m (opposite vertex m) of the mesh
+    reference cell: (1, ..., 1) / sqrt(D) for m = 0, -e_m for m >= 1."""
+    n = torch.zeros(D + 1, D, dtype=DT)
+    n[0] = 1.0 / math.sqrt(D)
+    for m in range(1, D + 1):
+        n[m, m - 1] = -1.0
+    return n
+
+
+def trace_geometry(mesh, facets, order=2, points=None):
+    """What tr = V.trace(facets, quadrature_order=order) must hold for its geometry, with the
+    points ``points`` (default mesh.points), in float64 on the CPU:
+
+    * x [F, Q, D]: the facet's own curve / surface (from its nodes) at the canonical parameters
+      r_q of facet_rule(D, order); N [F, Q, D]: the canonical normal N_c there; tangents: the
+      canonical tangents (2-D [t], 3-D [dx/dr1, dx/dr2]);
+    * FxW [F, Q] = w_q |N_c| (= w_q sqrt(det(J_f^T J_f)), the columns of J_f being dx/dr);
+    * normal [F, Q, D] = s N_c / |N_c|, s the sign that points out of the minus cell, read from
+      my own J_K^{-T} N_out of its local facet at its matching points; orientation [F] = s =
+      sign(normal . N_c) (one value per facet: the sign is checked to be constant); interior
+      [F] = facet_cells[:, 1] >= 0;
+    * for the self-tests: x_cell = F_K(xi_q) of the minus cell and out_dir = J_K^{-T} N_out."""
+    ent = mesh.entities
+    D = ent.dim
+    facets = torch.as_tensor(facets, dtype=torch.long).cpu().reshape(-1)
+    w, r = facet_rule(D, order)
+    x, tangents, N = facet_frames(mesh, facets, r, points)
+    size = N.norm(dim=-1)
+    fc = ent.facet_cells.cpu()[facets]
+    m = ent.facet_local.cpu()[facets, 0]
+    geom = Geometry(mesh, points=points)
+    x_cell, J = geom.map(facet_xi(D, ent.facet_embed.cpu()[facets, 0], r), fc[:, 0])
+    out_dir = torch.einsum("fqji,fj->fqi", torch.linalg.inv(J), ref_outward_normals(D)[m])
+    s = torch.sign((out_dir * N).sum(-1))
+    assert bool((s != 0).all()) and bool((s == s[:, :1]).all()), "the outward side is not defined"
+    return dict(facets=facets, interior=fc[:, 1] >= 0, x=x, N=N, tangents=tangents, FxW=w * size,
+                normal=s[..., None] * N / size[..., None], orientation=s[:, 0].clone(),
+                x_cell=x_cell, out_dir=out_dir, w=w, r=r)
+
+
+def trace_basis(mesh, family, degree, facets, side, order=2, points=None, custom=None):
+    """What tr.basis(side) must give, as ({key: [F, Q, nb, ...]}, cells [F]): the mapped basis
+    (section 3.2) of the cell on ``side`` ("minus" / "plus") of every facet at its matching
+    points (facet_xi of that side's facet_embed), with my own geometry of ``points``; family as
+    in reference_tabulate (any other name: the sorted-frame ``custom`` family)."""
+    ent = mesh.entities
+    D = ent.dim
+    s = _side(side)
+    facets = torch.as_tensor(facets, dtype=torch.long).cpu().reshape(-1)
+    cells = ent.facet_cells.cpu()[facets, s]
+    assert bool((cells >= 0).all()), "a boundary facet has no %s side" % side
+    _, r = facet_rule(D, order)
+    xi = facet_xi(D, ent.facet_embed.cpu()[facets, s], r)
+    return reference_tabulate(mesh, family, degree, xi, cells, custom=custom, points=points), cells
+
+
+def side_tables(mesh, tabulate, facets, side, r, keys=("value",)):
+    """{key: [F, Q, nb, ...]}: ``tabulate(xi, cells)`` (V.tabulate, or reference_tabulate) of the
+    cell on ``side`` of every given facet at its matching points (facet_xi of its facet_embed),
+    grouped by embedding code because V.tabulate takes reference points shared by its cells."""
+    ent = mesh.entities
+    D = ent.dim
+    s = _side(side)
+    facets = torch.as_tensor(facets, dtype=torch.long).cpu().reshape(-1)
+    codes = ent.facet_embed.cpu()[facets, s]
+    cells = ent.facet_cells.cpu()[facets, s]
+    assert len(facets) > 0 and bool((cells >= 0).all())
+    out = {}
+    filled = torch.zeros(len(facets), dtype=torch.long)
+    for code in torch.unique(codes).tolist():
+        pos = torch.nonzero(codes == code).reshape(-1)
+        tab = tabulate(embed_points(D, code, r), cells[pos])
+        for key in keys:
+            t = tab[key].detach().cpu()
+            if key not in out:
+                out[key] = torch.zeros((len(facets),) + tuple(t.shape[1:]), dtype=t.dtype)
+            out[key][pos] = t
+        filled[pos] += 1
+    assert bool((filled == 1).all()), "every facet must be visited once"
+    return out
+
+
+def cell_facet_signs(ent):
+    """(cell_facets [E, D + 1], sign [E, D + 1]): +1 where the cell is the minus side of the
+    facet (tr.normal points out of it), -1 where it is the plus side (tr.normal points in)."""
+    cf = ent.cell_facets.cpu()
+    minus = ent.facet_cells.cpu()[cf, 0]
+    own = torch.arange(cf.shape[0])[:, None]
+    return cf, torch.where(minus == own, torch.ones((), dtype=DT), -torch.ones((), dtype=DT))
+
+
+def facet_measures(mesh, n=12, points=None):
+    """The measure of every facet, int |N_c| dr over its canonical parameter domain, by my own
+    n-point Gauss (2-D) / collapsed (3-D) rule: exact on straight facets, converged on the curved
+    facets of the fixtures (test_reference_facet_measures)."""
+    D = mesh.entities.dim
+    if D == 2:
+        r, w = gauss_01(n)
+        r = r[:, None]
+    else:
+        r, w = triangle_rule(n)
+    _, _, N = facet_frames(mesh, torch.arange(mesh.entities.n_facet), r, points)
+    return (N.norm(dim=-1) * w).sum(-1)
+
+
+class CellPolynomials:
+    """Independent random polynomials of total degree ``degree``, one per cell, so that the field
+    they define jumps across every facet. __call__(cells [C], y [C, P, D]) returns the values
+    [C, P] and gradients [C, P, D] of each listed cell's polynomial at its points y."""
+
+    def __init__(self, D, degree, n_cell, seed):
+        self.D = D
+        self.exps = exponents(D, degree)
+        gen = torch.Generator().manual_seed(seed)
+        self.c = torch.randn(n_cell, len(self.exps), generator=gen, dtype=DT)
+
+    def __call__(self, cells, y):
+        cells = torch.as_tensor(cells, dtype=torch.long).cpu().reshape(-1)
+        C, P, M = y.shape[0], y.shape[1], len(self.exps)
+        v, g = monomials(y.reshape(-1, self.D).to(DT), self.exps)
+        c = self.c[cells]
+        return (torch.einsum("cpm,cm->cp", v.reshape(C, P, M), c),
+                torch.einsum("cpmd,cm->cpd", g.reshape(C, P, M, self.D), c))
+
+
+def dg_dofs(mesh, degree, polys, cell_dofs, n_dofs, reference=False):
+    """DG DOFs set cell by cell through the nodal property of section 3.3: u[cell_dofs[K, i]] =
+    p_K(F_K(node_i)), node_i the rows of lagrange_nodes(D, degree) (physical polynomials, exact
+    on straight cells); with ``reference``, u[cell_dofs[K, i]] = p_K(node_i) (polynomials of the
+    mesh reference coordinates, exact on curved cells too)."""
+    D = mesh.entities.dim
+    E = mesh.entities.n_cell
+    nodes = lagrange_nodes(D, degree)
+    y = nodes[None].expand(E, -1, -1) if reference else Geometry(mesh).map(nodes)[0]
+    values, _ = polys(torch.arange(E), y)
+    u = torch.zeros(n_dofs, dtype=DT)
+    u[torch.as_tensor(cell_dofs).cpu().reshape(-1)] = values.reshape(-1)
+    return u
+
+
+def shuffled(ids, seed, repeats=2):
+    """The ids in a random order, ``repeats`` of them listed a second time, so that positions in
+    a trace differ from global facet ids and repeated facets occur."""
+    ids = torch.as_tensor(ids, dtype=torch.long).cpu().reshape(-1)
+    gen = torch.Generator().manual_seed(seed)
+    out = ids[torch.randperm(len(ids), generator=gen)]
+    if repeats and len(ids):
+        out = torch.cat([out, out[torch.randint(len(ids), (repeats,), generator=gen)]])
+        out = out[torch.randperm(len(out), generator=gen)]
+    return out
+
+
+class FacetRuleFamily:
+    """Lowest-order RT (any D) or 2-D N1curl registered by the test through the protocol of
+    section 3.3 (passed to FunctionSpace as an object): the shipped basis of section 3.3, with
+    its facet functional -- the flux int g . N_c dr (RT), the circulation int g . t dr (N1curl in
+    2-D, where the edges are the facets) -- evaluated by the trace's own rule facet_rule(D,
+    order). V.interpolate and V.trace(..., quadrature_order=order) then integrate with the same
+    points and weights, and test 9b holds to round-off for any field."""
+
+    frame = "sorted"
+    value_shape = ("D",)
+
+    def __init__(self, kind, D, order):
+        assert kind in ("RT", "N1curl") and (kind == "RT" or D == 2)
+        self.kind, self.D, self.order = kind, D, order
+        self.name = "verifier-%s-facet-rule-%dd-order-%d" % (kind, D, order)
+        self.mapping = "contravariant" if kind == "RT" else "covariant"
+        self.derivative = "div" if kind == "RT" else "curl"
+
+    def supports(self, cell, degree):
+        return cell is cell_class(self.D) and degree == 1
+
+    def dofs_per_entity(self, cell, degree):
+        if self.kind == "RT":
+            return tuple([0] * (self.D - 1) + [1, 0])
+        return (0, 1, 0)
+
+    def tabulate(self, cell, degree, points):
+        pts = torch.as_tensor(points).detach().to(device="cpu", dtype=DT)
+        if self.kind == "RT":
+            v, d = rt_ref(self.D, pts)
+            return {"value": v, "div": d}
+        v, c = whitney_ref(self.D, pts)
+        return {"value": v, "curl": c}
+
+    def dual(self, cell, degree):
+        w, r = facet_rule(self.D, self.order)
+        out = [None] * (self.D + 1)
+        if self.kind == "RT":
+            out[self.D - 1] = (r, w[None, :])
+        else:
+            out[1] = (r, w[None, :, None])
+        return out
+
+
+_TRACE_PROBE = {}
+
+
+def trace_available():
+    """Whether V.trace is implemented, probed once on a small mesh outside inference mode: False
+    when it raises NotImplementedError for every probe family (the feature is not implemented
+    yet); any other exception propagates (the test that needs the trace then errors)."""
+    if "available" not in _TRACE_PROBE:
+        with torch.inference_mode(False):
+            facets = fixture("small-tri").entities.interior_facets.cpu()[:2]
+            available = False
+            for family, degree in (("N1curl", 1), ("Lagrange", 1), ("DG", 0)):
+                try:
+                    space("small-tri", family, degree).trace(facets)
+                except NotImplementedError:
+                    continue
+                available = True
+                break
+        _TRACE_PROBE["available"] = available
+    return _TRACE_PROBE["available"]
+
+
+def require_trace():
+    """Skip the calling test while V.trace raises NotImplementedError (feature not implemented yet)."""
+    if not trace_available():
+        pytest.skip("feature not implemented yet: V.trace raises NotImplementedError")
+
+
+def get_trace(V, facets, **kwargs):
+    """V.trace(facets, **kwargs), the calling test skipped while the feature is not implemented
+    (require_trace). Once the probe succeeded every exception, NotImplementedError included,
+    belongs to the test."""
+    require_trace()
+    return V.trace(facets, **kwargs)

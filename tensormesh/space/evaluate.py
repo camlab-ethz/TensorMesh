@@ -56,6 +56,11 @@ class EvaluatorBase(nn.Module):
       module (``.float()``, ``.double()``, ``.to(...)``, ``.cuda()``, …),
       which also drops the working tables: derived state is recomputed from
       the cast points, never converted.
+    * Under :func:`torch.inference_mode`, the tensors an evaluator keeps stay
+      usable by autograd afterwards: index buffers are built outside inference
+      mode, and a copy of the points (contiguous, moved or cast) keeps the
+      kind of its source, ordinary for ordinary points, inference for
+      inference points.
     """
 
     _GEOMETRY_BUFFERS: Tuple[str, ...] = ()
@@ -97,16 +102,21 @@ class EvaluatorBase(nn.Module):
             If its shape is not ``[n_points, D]``.
         """
         if not isinstance(points, torch.Tensor):
-            points = torch.as_tensor(points)
+            with torch.inference_mode(False):
+                points = torch.as_tensor(points)
         if not points.is_floating_point():
             raise TypeError(f"points must be a real floating-point tensor, got {points.dtype}")
         expected = (self._n_points, self.space.dim)
         if tuple(points.shape) != expected:
             raise ValueError(f"points must have the shape {list(expected)}, got {list(points.shape)}")
         held = self._buffers.get("points")
-        if held is not None and points.device != held.device:
-            points = points.to(held.device)
-        points = points.contiguous()
+        # A copy keeps the kind of its source: made from ordinary points it is an
+        # ordinary tensor also under inference mode (autograd can use it later),
+        # made from inference points it stays an inference tensor.
+        with torch.inference_mode(points.is_inference()):
+            if held is not None and points.device != held.device:
+                points = points.to(held.device)
+            points = points.contiguous()
         version = _version_counter(points)
         unchanged = (version is not None and points is held and version == self._points_version)
         self.register_buffer("points", points)
@@ -136,16 +146,19 @@ class EvaluatorBase(nn.Module):
 
         def real_only(t):
             # geometry stays real when the module is cast to a complex dtype;
-            # complex content enters through the DOF vectors
-            out = fn(t)
-            if out.is_complex():
-                out = out.real.clone(memory_format=torch.contiguous_format)
+            # complex content enters through the DOF vectors. A converted tensor
+            # keeps the kind of its source, as in update_points.
+            with torch.inference_mode(t.is_inference()):
+                out = fn(t)
+                if out.is_complex():
+                    out = out.real.clone(memory_format=torch.contiguous_format)
             return out
 
         module = super()._apply(real_only, recurse=recurse)
         points = self._buffers.get("points")
         if points is not None and not points.is_contiguous():
-            self._buffers["points"] = points.contiguous()
+            with torch.inference_mode(points.is_inference()):
+                self._buffers["points"] = points.contiguous()
         self._points_version = _version_counter(self.points) if points is not None else None
         return module
 
@@ -273,11 +286,11 @@ class EvaluatorBase(nn.Module):
         """
         name, groups, reorder = self._plans[prefix]
         dtype = torch.promote_types(u.dtype, table.dtype)
-        if u.dtype != dtype:
-            u = u.to(dtype)
         if table.dtype != dtype:
             table = table.to(dtype)
         local = u[..., self._buffers[name]]                          # [..., N, nb], grouped by code
+        if local.dtype != dtype:                     # promoted after the gather: proportional to N
+            local = local.to(dtype)
         if len(groups) <= 1:
             r = torch.matmul(local, table[groups[0][0] if groups else 0])
         else:
@@ -355,15 +368,16 @@ class SpaceEvaluator(EvaluatorBase):
         device = mesh.points.device
         self._affine = space.mesh_order == 1
         n_cell = space.cell_dofs.shape[0]
-        self.register_buffer("elements", mesh.elements().detach().to(device=device, dtype=torch.long).clone(),
-                             persistent=False)
-        self.register_buffer("cell_dofs", space.cell_dofs.to(device=device).clone(), persistent=False)
-        if space.frame == "sorted":
-            self.register_buffer("cell_perm", space._cell_perm.to(device=device).clone(), persistent=False)
-            codes, n_codes = space._cell_perm, len(perms(space.dim))
-        else:
-            codes, n_codes = torch.zeros(n_cell, dtype=torch.long), 1
-        self._register_groups("cells", codes, "cell_dofs", n_codes)
+        with torch.inference_mode(False):            # index buffers that autograd can use later
+            self.register_buffer("elements", mesh.elements().detach().to(device=device, dtype=torch.long).clone(),
+                                 persistent=False)
+            self.register_buffer("cell_dofs", space.cell_dofs.to(device=device).clone(), persistent=False)
+            if space.frame == "sorted":
+                self.register_buffer("cell_perm", space._cell_perm.to(device=device).clone(), persistent=False)
+                codes, n_codes = space._cell_perm, len(perms(space.dim))
+            else:
+                codes, n_codes = torch.zeros(n_cell, dtype=torch.long), 1
+            self._register_groups("cells", codes, "cell_dofs", n_codes)
         self.update_points(mesh.points)
 
     @property
@@ -468,7 +482,7 @@ class SpaceEvaluator(EvaluatorBase):
         """Divergences ``[..., E, Q]`` (contravariant spaces only, else ``ValueError``)."""
         return self._derivative(u, "div")
 
-    def basis(self, index=None) -> Dict[str, torch.Tensor]:
+    def basis(self, index=None, derivative: bool = True) -> Dict[str, torch.Tensor]:
         r"""Mapped basis functions of selected cells at the quadrature points.
 
         Parameters
@@ -476,6 +490,10 @@ class SpaceEvaluator(EvaluatorBase):
         index : None, slice or torch.Tensor, optional
             The cells: all (default), a slice, or a long tensor of cell
             indices. This is how an assembler chunks.
+        derivative : bool, optional
+            Also the derivative table (default). With ``False`` it is neither
+            computed nor returned (and an identity-mapped space needs no
+            geometry at all).
 
         Returns
         -------
@@ -495,10 +513,14 @@ class SpaceEvaluator(EvaluatorBase):
         cells = select_cells(index, self.cell_dofs.shape[0], self.cell_dofs.device)
         tables = self._working()
         pick = self.cell_perm[cells] if space.frame == "sorted" else torch.zeros_like(cells)
+        if not derivative and space.mapping == "identity":
+            return {"value": tables["value"][pick]}
         geo = self._geometry() if index is None else self._geometry(cells)   # only all cells fill the cache
-        return {"value": push_value(space.mapping, tables["value"][pick], geo, extra=1),
-                space.derivative: push_derivative(space.derivative, tables["deriv"][pick], geo, space.dim,
-                                                  extra=1 + space._grad_extra)}
+        out = {"value": push_value(space.mapping, tables["value"][pick], geo, extra=1)}
+        if derivative:
+            out[space.derivative] = push_derivative(space.derivative, tables["deriv"][pick], geo, space.dim,
+                                                    extra=1 + space._grad_extra)
+        return out
 
     def extra_repr(self) -> str:
         space = self.space
