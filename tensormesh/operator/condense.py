@@ -15,6 +15,7 @@ into an *inner* (free-DOF) sub-system
 solves it, then re-assembles the full solution from the inner solution plus
 the prescribed boundary values :math:`u_o`.
 """
+import copy
 from typing import Optional, Tuple
 
 import torch
@@ -85,18 +86,42 @@ class Condenser(nn.Module):
 
     Notes
     -----
-    :class:`Condenser` is a :class:`torch.nn.Module`. All tensor-valued
-    attributes (``dirichlet_mask``, ``dirichlet_value``, and the lazily
-    computed index buffers) are registered as PyTorch buffers, so
+    :class:`Condenser` is a :class:`torch.nn.Module`. Its tensor state
+    (``dirichlet_mask``, ``dirichlet_value``, and the lazily computed index
+    buffers) is registered as PyTorch buffers, so
     ``condenser.to(device)`` / ``condenser.cuda()`` / ``condenser.cpu()``
-    move them together with the input system.
+    move them together with the input system. The index tensors of the
+    layout matrix that the condenser keeps (see below) are not buffers.
 
     The first call to ``__call__`` lazily computes the inner / outer edge
-    masks and caches them on the instance. Subsequent calls reuse the
-    cached layout as long as the input
-    :class:`~tensormesh.sparse.SparseMatrix` has the same sparsity pattern
-    (checked via ``matrix.layout_hash``). The lazy buffers are registered
-    with ``persistent=False`` so they are not saved into ``state_dict``.
+    masks and caches them on the instance, together with the
+    ``layout_signature`` of the matrix. Subsequent calls reuse the cached
+    layout as long as the input
+    :class:`~tensormesh.sparse.SparseMatrix` has the same signature
+    (checked via ``matrix.has_same_layout``) and index tensors of the same
+    shapes and strides. The lazy buffers are registered with
+    ``persistent=False`` so they are not saved into ``state_dict``.
+
+    The signature identifies the row and column index tensors of the
+    matrix by address and version counter, which identifies a sparsity
+    pattern only while these tensors are alive: once they are freed, their
+    memory can go to the index tensors of another pattern with as many
+    entries, and that matrix then has the same signature. The condenser
+    therefore keeps the row and column index tensors of the matrix its
+    layout was computed from, as plain attributes (not in
+    ``state_dict``). What stays alive, for the lifetime of the condenser,
+    is the storage behind these two tensors (:math:`2\\,\\text{nnz}`
+    integers, or all of the larger tensor they are views of), on the
+    device they were created on: moving the condenser with
+    ``condenser.to(...)`` does not move it. For a matrix assembled by an
+    ``ElementAssembler`` or a ``MixedElementAssembler`` this is storage
+    the assembler caches anyway; other sources, such as a
+    ``FacetBilinearAssembler`` or a hand-built matrix, have no such cache.
+    The matrix itself and its values are not kept. A copy (``copy.copy``,
+    ``copy.deepcopy``, ``pickle``) does not carry these references, since a
+    copied tensor at another address would protect nothing: it has no
+    ``layout_signature`` and recomputes its layout from the matrix of its
+    next call instead of comparing signatures.
 
     Examples
     --------
@@ -144,12 +169,17 @@ class Condenser(nn.Module):
     n_dof:Optional[int]
     layout_signature:Optional[Tuple]
     K_ou2in:Optional[SparseMatrix]
+    _layout_row:Optional[torch.Tensor]
+    _layout_col:Optional[torch.Tensor]
 
     _LAZY_BUFFERS = (
         "inner_row", "inner_col", "ou2in_row", "ou2in_col",
         "is_inner_edge", "is_ou2in_edge",
         "is_inner_dof", "is_outer_dof",
     )
+    # Plain attributes (never buffers) holding the row / column index
+    # tensors of the matrix the layout was computed from.
+    _LAYOUT_INDICES = ("_layout_row", "_layout_col")
 
     def __init__(self,
                  dirichlet_mask:torch.Tensor,
@@ -173,6 +203,7 @@ class Condenser(nn.Module):
         self.n_dof          = None
         self.layout_signature = None
         self.K_ou2in       = None
+        self._release_layout_indices()
 
     def _normalize_value(self, value:Optional[torch.Tensor])->torch.Tensor:
         """Restrict a full or boundary-only prescribed-value vector to the boundary."""
@@ -192,8 +223,17 @@ class Condenser(nn.Module):
     def _compute_layout(self, matrix:SparseMatrix):
         """Precompute and cache inner / outer edge masks and local DOF indices.
 
-        Called lazily on the first :meth:`__call__` and refreshed whenever
-        ``matrix.layout_hash`` changes between calls.
+        Called lazily by :meth:`__call__` whenever the condenser has no
+        layout it can trust (see :meth:`_holds_layout`): on its first call,
+        and on the first call of a copy, which does not carry the index
+        tensors the layout was computed from.
+
+        Caches ``matrix.layout_signature`` and keeps the row and column
+        index tensors of ``matrix`` (see :meth:`_hold_layout_indices`):
+        while the condenser holds them their memory cannot be reused, so an
+        equal signature on a later call, with index tensors of the same
+        shapes and strides (see :meth:`_matches_held_indices`), means the
+        same index tensors, unmodified.
 
         Parameters
         ----------
@@ -201,6 +241,11 @@ class Condenser(nn.Module):
             Reference matrix whose sparsity pattern determines the inner /
             outer edge partition.
         """
+        # Trust nothing while the layout is being replaced: if this raises,
+        # the condenser holds no index tensors and shows no signature, and
+        # the next call recomputes instead of comparing signatures.
+        self._release_layout_indices()
+
         edge_u, edge_v               = matrix.row, matrix.col
         n_dof                        = matrix.shape[0]
 
@@ -228,6 +273,87 @@ class Condenser(nn.Module):
         self.n_outer_dof   = n_outer_dofs
         self.n_dof         = n_dof
         self.layout_signature = matrix.layout_signature
+        self._hold_layout_indices(matrix)
+
+    def _hold_layout_indices(self, matrix:SparseMatrix):
+        """Keep the row and column index tensors of ``matrix`` alive.
+
+        They are the tensor objects ``matrix.layout_signature`` reads. They
+        are written into ``__dict__`` directly: ``nn.Module.__setattr__``
+        would register an index tensor created as ``nn.Buffer`` (or
+        ``nn.Parameter``) on the condenser, putting it in ``state_dict`` and
+        under ``_apply``. The matrix itself and its values are not kept.
+        """
+        self.__dict__["_layout_row"] = matrix.row_indices
+        self.__dict__["_layout_col"] = matrix.col_indices
+
+    def _release_layout_indices(self):
+        """Drop the index tensors held for the cached layout, and its signature.
+
+        The cached masks stay, but :meth:`__call__` no longer trusts them:
+        it recomputes the layout from the matrix of its next call. A
+        condenser that holds no index tensors shows no ``layout_signature``
+        either, since nothing protects it.
+        """
+        for name in self._LAYOUT_INDICES:
+            self.__dict__[name] = None
+        self.__dict__["layout_signature"] = None
+
+    def _matches_held_indices(self, matrix:SparseMatrix)->bool:
+        """Whether the index tensors of ``matrix`` have the shapes and strides of the held ones.
+
+        ``layout_signature`` records addresses, version counters, the
+        element count and the matrix shape, not strides: two live views of
+        one storage that start at the same address with other strides
+        (``base[:n]`` and ``base[::2]``, or ``base[:1].expand(n)``) have
+        equal signatures and different entries. Together with an equal
+        signature, equal shapes and strides mean the very same elements.
+        """
+        return all(
+            given.shape == held.shape and given.stride() == held.stride()
+            for given, held in ((matrix.row_indices, self.__dict__["_layout_row"]),
+                                (matrix.col_indices, self.__dict__["_layout_col"]))
+        )
+
+    def _holds_layout(self)->bool:
+        """Whether the cached layout can be checked by signature.
+
+        True when a layout is cached and the condenser holds the index
+        tensors it was computed from. Otherwise (a fresh condenser, a copy,
+        a condenser whose ``inner_row`` was reset) :meth:`__call__`
+        recomputes the layout instead of comparing signatures.
+        """
+        return self.inner_row is not None and all(
+            self.__dict__.get(name) is not None for name in self._LAYOUT_INDICES
+        )
+
+    def __getstate__(self):
+        """State used by ``copy.copy``, ``copy.deepcopy`` and ``pickle``.
+
+        Leaves out the index tensors held for the cached layout, and the
+        signature they protect, so that a copy recomputes its layout from
+        the matrix of its next call: a tensor copied to another address
+        protects nothing. The buffer dict and the set of non-persistent
+        buffer names are copied as well (``copy.copy`` keeps the type of a
+        dict subclass), so that a shallow copy that recomputes its layout,
+        updates its Dirichlet values, is cast or moved, or registers a
+        buffer leaves the original as it was.
+        """
+        parent = getattr(super(), "__getstate__", None)
+        state  = dict(parent() if parent is not None else self.__dict__)
+        for name in ("_buffers", "_non_persistent_buffers_set"):
+            if name in state:
+                state[name] = copy.copy(state[name])
+        for name in self._LAYOUT_INDICES:
+            state[name] = None
+        state["layout_signature"] = None
+        return state
+
+    def __setstate__(self, state):
+        """Restore a copied or unpickled condenser without held index tensors or signature."""
+        super().__setstate__(state)
+        # Also covers states pickled before these attributes existed.
+        self._release_layout_indices()
 
     def _condense_complex(self, K_ou2in:SparseMatrix, rhs:torch.Tensor):
         """Cast ``rhs`` and form :math:`K_{io}\\, u_o` when an operand is complex.
@@ -328,9 +454,19 @@ class Condenser(nn.Module):
 
         Notes
         -----
-        Caches the matrix sparsity layout on the first call. If you later
+        Caches the matrix sparsity layout on the first call and keeps the
+        index tensors of that matrix (see the class Notes). A later matrix
+        is accepted if it has the same ``layout_signature`` and index
+        tensors of the same shapes and strides, that is the same index
+        tensors, not modified in place since: the same matrix, ``K + B`` on
+        the same index tensors, or other values on ``K.row_indices`` and
+        ``K.col_indices``. Any other matrix raises an ``AssertionError``,
+        also one with the same pattern on other index tensors. If you later
         condense a matrix with a different sparsity pattern, instantiate a
-        new :class:`Condenser`.
+        new :class:`Condenser`. A copy of a condenser holds no index tensors
+        and computes its layout from the matrix of its first call. A
+        ``DSparseMatrix`` is condensed through a global matrix built at
+        every call, and its layout is recomputed at every call.
 
         Precision follows the matrix and complexness is the union of the
         operands, so no imaginary part is discarded. A real matrix is
@@ -359,12 +495,16 @@ class Condenser(nn.Module):
         if rhs is None:
             rhs = torch.zeros(matrix.shape[0])
 
-        if self.inner_row is None:
+        # A layout is checked by signature only while the condenser holds the
+        # index tensors it was computed from; otherwise (first call, copy)
+        # it is recomputed from this matrix.
+        if not self._holds_layout():
             self._compute_layout(matrix)
 
         assert matrix.shape[0] == self.n_dof, f"the shape of matrix must be [{self.n_dof}, {self.n_dof}], but got {matrix.shape}"
         assert matrix.shape[1] == self.n_dof, f"the shape of matrix must be [{self.n_dof}, {self.n_dof}], but got {matrix.shape}"
-        assert matrix.has_same_layout(self.layout_signature), "the layout of the matrix is changed, please recompute the condensed matrix"
+        assert matrix.has_same_layout(self.layout_signature) and self._matches_held_indices(matrix), \
+            "the layout of the matrix is changed, please recompute the condensed matrix"
         assert rhs.shape[0] == self.n_dof, f"the shape of rhs must be [{self.n_dof}, ...], but got {rhs.shape}"
 
         K_inner = SparseMatrix(
@@ -395,6 +535,16 @@ class Condenser(nn.Module):
         Correct but inefficient: cost is one global allgather of the
         COO triples plus a re-partition. Intended as the interim
         contract while the true per-rank Condenser is designed.
+
+        ``to_single()`` builds the global matrix afresh at every call, on
+        new index tensors. Its layout is computed by :meth:`__call__`, and
+        the references to its index tensors (and the signature) are
+        released as soon as that call returns, also when it raises: nothing
+        of the throwaway matrix stays alive (it would pin 2 x global nnz
+        integers on every rank), and every call recomputes the layout, so
+        repeated calls with the same or another ``DSparseMatrix`` work.
+        :meth:`condense_rhs` and :meth:`recover` keep working on what the
+        last call cached.
 
         TODO(future PR): native distributed condensation that keeps the
         matrix sharded throughout (boundary mask broadcast + per-rank
@@ -437,7 +587,12 @@ class Condenser(nn.Module):
                 f_global = rhs
             if f_global is not None:
                 f_global = f_global.cpu()
-        K_inner, f_inner = self.__call__(K_global, f_global)
+        try:
+            K_inner, f_inner = self.__call__(K_global, f_global)
+        finally:
+            # ``K_global`` is a throwaway matrix: keep none of it, so that
+            # the next call recomputes the layout from its own global matrix.
+            self._release_layout_indices()
         K_inner = K_inner.to(target_device)
         f_inner = f_inner.to(target_device)
         # Re-partition the condensed result so downstream stays distributed.
