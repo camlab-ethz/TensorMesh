@@ -18,9 +18,21 @@ the traces of the fields from the cell behind each facet and the outward
 normal, on its own pattern or on that of a volume matrix (``like=K``) so that
 the two add.
 
+For time-harmonic electromagnetics on ``"N1curl"`` spaces (convention
+``e^{+iωt}``) there are ready-made forms, :class:`CurlCurl`,
+:class:`VectorMass`, :class:`TimeHarmonicMaxwell`, :class:`TangentialMass`
+and :class:`FacetLoad`, with static integrands that also serve as
+``func=``, the tangential trace :func:`tangential`, and wave ports:
+:class:`WavePort` drives a port with a mode, absorbs that mode and reads
+out its amplitude (S-parameters), and :func:`rectangular_te` gives the
+``TE_mn`` profiles of a rectangular cross-section.
+
 .. code-block:: python
 
-    from tensormesh.space import FunctionSpace, SpaceAssembler, SpaceField
+    import math
+    from tensormesh import Condenser
+    from tensormesh.space import (CurlCurl, FunctionSpace, TimeHarmonicMaxwell, VectorMass, WavePort,
+                                  rectangular_te)
 
     V = FunctionSpace(mesh, "RT", degree=1)
     ev = V.evaluator(quadrature_order=2)
@@ -29,13 +41,18 @@ the two add.
     tr = V.trace(mesh.entities.interior_facets)
     jump = ((tr.value(q, "minus") - tr.value(q, "plus")) * tr.normal).sum(-1)   # = 0
 
-    class CurlCurl(SpaceAssembler):
-        fields = [SpaceField(trial="E", test="F")]          # trial -> columns, test -> rows
-
-        def forward(self, curlE, curlF, E, F, k2):
-            return curlE @ curlF - k2 * (E @ F)
-
-    K = CurlCurl.from_spaces({"E": FunctionSpace(mesh, "N1curl", 1)})(scalar_data={"k2": 1.0})
+    # a rectangular waveguide [0, a] x [0, b] x [0, L] with side sets "port1", "port2", "pec"
+    vol = TimeHarmonicMaxwell.from_spaces({"E": FunctionSpace(guide, "N1curl", 1)})
+    S = vol(func=CurlCurl.forward, scalar_data={"nu": 1.0})              # frequency independent
+    M = vol(func=VectorMass.forward, element_data={"c": eps_r})          # on the tensors of S
+    mode, kc = rectangular_te(1, 0, corner=(0, 0, 0), u=(a, 0, 0), v=(0, b, 0))
+    p1, p2 = WavePort(vol, "port1", mode), WavePort(vol, "port2", mode)
+    T = p1.operator(like=S) + p2.operator(like=S)
+    cond = Condenser(vol.layout.boundary_mask("E", selector="pec"))
+    gamma = 1j * math.sqrt(k0 ** 2 - kc ** 2)
+    A_, b_ = cond(S - k0 ** 2 * M + gamma * T, p1.source(gamma))
+    E = cond.recover(A_.solve(b_, method="lu"))
+    S11, S21 = p1.amplitude(E) - 1, p2.amplitude(E)
 
 **Experimental:** nothing here is in the API reference yet, and the
 interface may still change.
@@ -46,7 +63,10 @@ from .trace import TraceEvaluator
 from .space import FunctionSpace
 from .assembler import SpaceAssembler, SpaceField, SpaceLayout
 from .facet_assembler import SpaceFacetAssembler
+from .forms import CurlCurl, FacetLoad, TangentialMass, TimeHarmonicMaxwell, VectorMass, tangential
+from .ports import WavePort, rectangular_te
 
 __all__ = ["FunctionSpace", "SpaceEvaluator", "TraceEvaluator", "ElementFamily",
            "register_family", "get_family", "SpaceField", "SpaceAssembler", "SpaceLayout",
-           "SpaceFacetAssembler"]
+           "SpaceFacetAssembler", "tangential", "CurlCurl", "VectorMass", "TimeHarmonicMaxwell",
+           "TangentialMass", "FacetLoad", "WavePort", "rectangular_te"]
