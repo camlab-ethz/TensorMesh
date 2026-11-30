@@ -78,9 +78,19 @@ class Condenser(nn.Module):
         Shapes of :math:`K_{ii}` and :math:`K_{io}`.
     n_inner_dof, n_outer_dof, n_dof : int or None
         DOF counts.
-    layout_hash : int or None
-        Sparsity-pattern hash cached from the first input matrix; used to
-        detect a pattern change on subsequent calls.
+    layout_signature : tuple or None
+        ``layout_signature`` of the matrix the cached layout was computed
+        from (see ``tensormesh.sparse.mixin``): the addresses and version
+        counters of its row and column index tensors, its number of
+        entries and its shape. It identifies these index tensors, not the
+        sparsity pattern: a later matrix is accepted only with the same
+        signature (``matrix.has_same_layout``) and index tensors of the
+        same shapes and strides. ``None`` before the first call, on a copy
+        (``copy.copy``, ``copy.deepcopy``, ``pickle``) until its first
+        call, and after a failed layout computation. Also ``None`` after a
+        call with a ``DSparseMatrix``: that call releases the signature and
+        the held index tensors but keeps the masks and ``K_ou2in``, so
+        :meth:`condense_rhs` and :meth:`recover` still work.
     K_ou2in : SparseMatrix or None
         Cached :math:`K_{io}` block; reused by :meth:`condense_rhs`.
 
