@@ -20,8 +20,9 @@ from ..element import element_type2element, element_type2order
 from .evaluate import SpaceEvaluator
 from .families import LagrangeFamily, get_family
 from .tables import (CPU, DERIVATIVES, FLOAT64, FRAMES, MAPPINGS, adjugate, cell_tables, embed,
-                     embeds, geometry, geometry_tables, jacobian, matvec, perms, push_derivative,
-                     push_value, select_cells, to_float64)
+                     embeds, facet_tables, geometry, geometry_tables, jacobian, matvec, perms,
+                     push_derivative, push_value, select_cells, to_float64)
+from .trace import TraceEvaluator
 
 __all__ = ["FunctionSpace"]
 
@@ -233,6 +234,7 @@ class FunctionSpace:
             self._number_generic(entities)
         self._grad_extra = len(self.value_shape) if self.derivative == "grad" else 0
         self._tables: Dict[int, Dict[str, torch.Tensor]] = {}
+        self._ftables: Dict[int, Dict[str, torch.Tensor]] = {}
         self._dual_cache: Optional[list] = None
         self._groups: Dict[int, list] = {}
         self._dof_source: Optional[Tuple[torch.Tensor, torch.Tensor]] = None
@@ -708,6 +710,18 @@ class FunctionSpace:
             self._tables[quadrature_order] = tables
         return tables
 
+    @_normal_tensors
+    def _facet_tables(self, quadrature_order: int) -> Dict[str, torch.Tensor]:
+        """Canonical float64 CPU tables at the facet quadrature points of ``quadrature_order`` (cached).
+
+        See :func:`~tensormesh.space.tables.facet_tables`.
+        """
+        tables = self._ftables.get(quadrature_order)
+        if tables is None:
+            tables = facet_tables(self, quadrature_order)
+            self._ftables[quadrature_order] = tables
+        return tables
+
     def tabulate(self, ref_points, cells=None) -> Dict[str, torch.Tensor]:
         r"""The mapped (physical) basis functions at arbitrary reference points.
 
@@ -756,12 +770,13 @@ class FunctionSpace:
         """A :class:`SpaceEvaluator` at the quadrature points of ``quadrature_order``."""
         return SpaceEvaluator(self, quadrature_order)
 
-    def trace(self, facets, quadrature_order: int = 2):
-        """A ``TraceEvaluator`` on ``facets`` (not available yet)."""
-        raise NotImplementedError(
-            "FunctionSpace.trace comes with the trace evaluator (TraceEvaluator), "
-            "the next part of tensormesh.space"
-        )
+    def trace(self, facets, quadrature_order: int = 2) -> TraceEvaluator:
+        """A :class:`TraceEvaluator` on ``facets`` at the facet quadrature points of ``quadrature_order``.
+
+        ``facets`` is a long tensor of facet ids (``mesh.entities.facets``),
+        interior and boundary ones mixed, in any order, repeats allowed.
+        """
+        return TraceEvaluator(self, facets, quadrature_order)
 
     def __repr__(self) -> str:
         return (f"FunctionSpace({getattr(self.family, 'name', self.family)!r}, degree={self.degree}, "

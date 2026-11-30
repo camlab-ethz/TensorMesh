@@ -687,3 +687,305 @@ def test_reference_boundary_closure_controls(name):
         interior = torch.ones(ent.n_face, dtype=torch.bool)
         interior[ent.boundary_facets] = False
         assert int((all3 & interior).sum()) > 0
+
+
+# --------------------------------------------------------------------------------------
+# traces (section 3.4, second half): the references of test_trace.py / test_trace_state.py
+# --------------------------------------------------------------------------------------
+# catches: a wrong facet rule in the trace references -- another element or interval, weights
+# that do not sum to the reference facet measure (1 on [0, 1], 1/2 on the triangle), a rule
+# below the exactness asked for (section 3.4: get_quadrature(order) of Line / Triangle)
+@pytest.mark.parametrize("order", [1, 2, 3, 4, 7, 10])
+def test_reference_facet_rules(order):
+    w, r = R.facet_rule(2, order)
+    assert w.dtype == DT and tuple(r.shape) == (len(w), 1) and bool(((r > 0) & (r < 1)).all())
+    for k in range(order + 1):
+        assert abs(float((w * r[:, 0] ** k).sum()) - 1.0 / (k + 1)) < 1e-14, k
+    w, r = R.facet_rule(3, order)
+    assert w.dtype == DT and tuple(r.shape) == (len(w), 2)
+    for a in range(order + 1):
+        for b in range(order + 1 - a):
+            exact = math.factorial(a) * math.factorial(b) / math.factorial(a + b + 2)
+            got = float((w * r[:, 0] ** a * r[:, 1] ** b).sum())
+            assert abs(got - exact) < 1e-13, (a, b)
+
+
+# catches: a wrong reference for the trace geometry (tests 20, 21, 23): on both sides F_K at the
+# matching points facet_xi(facet_embed) is the facet's own point at r_q (straight and curved);
+# J_K^{-T} N_out is normal to the curved facet; FxW = w_q |N_c| from the nodes equals the formula
+# of 3.4, w_q sqrt(det(J_f^T J_f)) with J_f = J_K D iota; the normal is unit and points away from
+# the centroid of the minus cell and towards that of the plus cell; the orientation equals the
+# formula of 3.4, (-1)^k sign(det J~) of the minus cell at every facet point (k =
+# facet_sorted_local), and takes both signs; sigma_K^{-1}(xi_q) is the sorted-frame point
+# sum_a lambda_a(r_q) v_{s[a]} of 3.4 (s: the sorted vertices other than k), on both sides
+@pytest.mark.parametrize("name", R.MAIN)
+@pytest.mark.parametrize("order", [1, 2, 4])
+def test_reference_trace_geometry(name, order):
+    mesh = R.fixture(name)
+    ent = mesh.entities
+    D = ent.dim
+    facets = torch.arange(ent.n_facet)
+    ref = R.trace_geometry(mesh, facets, order)
+    r, w = ref["r"], ref["w"]
+    close(ref["x_cell"], ref["x"], what="minus side: F_K(xi_q) = x(r_q)")
+    geom = R.Geometry(mesh)
+    fc, fe, fs = ent.facet_cells.cpu(), ent.facet_embed.cpu(), ent.facet_sorted_local.cpu()
+    centre = torch.full((1, D), 1.0 / (D + 1), dtype=DT)
+    for s, sel in ((0, facets), (1, ent.interior_facets.cpu())):
+        xi = R.facet_xi(D, fe[sel, s], r)
+        x, J = geom.map(xi, fc[sel, s])
+        close(x, ref["x"][sel], what="side %d: F_K(xi_q) = x(r_q)" % s)
+        c, _ = geom.map(centre, fc[sel, s])
+        away = ((ref["x"][sel] - c) * ref["normal"][sel]).sum(-1)
+        assert bool((away > 0).all() if s == 0 else (away < 0).all()), "side %d: normal not out of the minus cell" % s
+        p, Ds = R.sorted_frame(geom.corners[fc[sel, s]])
+        k = fs[sel, s]
+        rest = torch.tensor([[a for a in range(D + 1) if a != int(kk)] for kk in k.tolist()],
+                            dtype=torch.long).reshape(len(sel), D)
+        eta = torch.einsum("qa,fad->fqd", R.bary(r), R.ref_vertices(D)[rest])
+        close(R.eta_of(xi, p), eta, what="side %d: sigma^{-1}(xi_q) = sum_a lambda_a(r_q) v_s[a]" % s)
+        if s == 0:
+            det = torch.linalg.det(J @ Ds[:, None])
+            formula = (1 - 2 * (k % 2)).to(DT)[:, None] * torch.sign(det)
+            close(formula, ref["orientation"][:, None].expand_as(formula), what="orientation = (-1)^k sign(det J~)")
+            loc = torch.tensor(R.embeds(D), dtype=torch.long)[fe[:, 0]]
+            Vl = R.ref_vertices(D)[loc]
+            Jf = J @ (Vl[:, 1:] - Vl[:, :1]).transpose(1, 2)[:, None]
+            close(w * torch.sqrt(torch.linalg.det(Jf.transpose(-1, -2) @ Jf)), ref["FxW"],
+                  what="FxW = w_q sqrt(det(J_f^T J_f))")
+    close(ref["out_dir"] / ref["out_dir"].norm(dim=-1, keepdim=True), ref["normal"],
+          what="J_K^{-T} N_out is the normal of the facet")
+    close(ref["normal"].norm(dim=-1), torch.ones_like(ref["FxW"]), what="unit normal")
+    for t in ref["tangents"]:
+        close((ref["normal"] * t).sum(-1), torch.zeros_like(ref["FxW"]), atol=1e-12, what="normal . tangent")
+    assert set(ref["orientation"].tolist()) == {-1.0, 1.0}, "control: both orientations must occur"
+    assert set(ent.facet_local.cpu()[:, 0].tolist()) == set(range(D + 1)), \
+        "control: every local facet must be a minus-side facet somewhere (facet 0: the slanted one)"
+
+
+# catches: inconsistent per-side references: side_tables (grouped by embedding code, the way the
+# tests call V.tabulate) equals trace_basis (one set of points per facet) on both sides
+@pytest.mark.parametrize("name", ["tri6c", "gen-tri", "tet", "tet10c"])
+def test_reference_trace_basis_matches_side_tables(name):
+    mesh = R.fixture(name)
+    ent = mesh.entities
+    D = ent.dim
+    _, r = R.facet_rule(D, 2)
+    for family, degree in (("Lagrange", R.facts(name)[1]), ("DG", 2), ("N1curl", 1), ("RT", 1), ("custom", 4)):
+        der = R.derivative_name(family)
+        for side, facets in (("minus", R.shuffled(torch.arange(ent.n_facet), seed=1)),
+                             ("plus", R.shuffled(ent.interior_facets, seed=2))):
+            ref, _ = R.trace_basis(mesh, family, degree, facets, side, 2, custom=R.CUSTOM)
+            grouped = R.side_tables(mesh, lambda xi, c: R.reference_tabulate(mesh, family, degree, xi, c, custom=R.CUSTOM),
+                                    facets, side, r, keys=("value", der))
+            for key in ("value", der):
+                close(grouped[key], ref[key], atol=1e-9, what="%s %s, %s side" % (family, key, side))
+
+
+# catches: references of test 21 that are wrong: with my own geometry the sum over the facets of
+# every cell of +-int normal dS vanishes on straight and curved cells (the order-2 rule integrates
+# N_c of a P2 facet exactly); per cell, the divergence theorem holds for my own RT basis (both
+# integrands are constant in the reference coordinates) and for mesh-order Lagrange vector fields
+# with rules of order degree + 2 (exact for both integrands on P2 cells)
+@pytest.mark.parametrize("name", R.MAIN)
+def test_reference_closure_and_divergence_theorem(name):
+    mesh = R.fixture(name)
+    ent = mesh.entities
+    D = ent.dim
+    cf, sign = R.cell_facet_signs(ent)
+    facets, inner = torch.arange(ent.n_facet), ent.interior_facets.cpu()
+    ref = R.trace_geometry(mesh, facets, 2)
+    flux = (ref["normal"] * ref["FxW"][..., None]).sum(1)
+    per_cell = (flux[cf] * sign[..., None]).sum(1)
+    close(per_cell, torch.zeros_like(per_cell), atol=1e-13, what="sum of the outward int n over each cell")
+    gen = torch.Generator().manual_seed(17)
+    order_m = R.facts(name)[1]
+    for family, degree, order in (("RT", 1, 2), ("Lagrange", order_m, order_m + 2)):
+        if family == "RT":
+            cell_dofs, U = R.sorted_cell_dofs(mesh, "RT"), torch.randn(ent.n_facet, generator=gen, dtype=DT)
+        else:
+            cell_dofs = mesh.cells[mesh.default_element_type].cpu()
+            U = torch.randn(D, mesh.n_points, generator=gen, dtype=DT)
+        cell = R.reference_evaluation(mesh, family, degree, order)
+        if family == "RT":
+            div = R.contract(cell["basis"]["div"], U, cell_dofs)
+        else:
+            grads = R.contract(cell["basis"]["grad"], U, cell_dofs)            # [D, E, Q, D]
+            div = sum(grads[i, ..., i] for i in range(D))
+        lhs = (div * cell["JxW"]).sum(-1)
+        fluxes = []
+        for side, fs in (("minus", facets), ("plus", inner)):
+            geo = R.trace_geometry(mesh, fs, order)
+            tab, cells = R.trace_basis(mesh, family, degree, fs, side, order)
+            v = R.contract(tab["value"], U, cell_dofs[cells])
+            v = v if family == "RT" else v.permute(1, 2, 0)
+            f = torch.zeros(ent.n_facet, dtype=DT)
+            f[fs] = ((v * geo["normal"]).sum(-1) * geo["FxW"]).sum(-1)
+            fluxes.append(f)
+        rhs = torch.where(sign > 0, fluxes[0][cf], -fluxes[1][cf]).sum(1)
+        close(rhs, lhs, what="divergence theorem, %s" % family)
+
+
+# catches: references of test 20 that are wrong, or a test 20 that cannot pass: the measures are
+# exact on straight facets (chord length, flat triangle area); on curved ones they are converged
+# (12 and 16 points agree), my own order-16 facet rule is within 1e-10 of them (test 20 asks 1e-9
+# of tr.FxW at order 16; order 10 is off by 5e-9 on a facet of gen-tri6c), and the straight chord
+# / flat triangle differs by more than 1e-5 on most facets (a straight-facet formula cannot pass)
+@pytest.mark.parametrize("name", R.MAIN)
+def test_reference_facet_measures(name):
+    mesh = R.fixture(name)
+    ent = mesh.entities
+    m = R.facet_measures(mesh)
+    X = mesh.points.to(DT)[ent.facets.cpu()]
+    if ent.dim == 2:
+        flat = (X[:, 1] - X[:, 0]).norm(dim=-1)
+    else:
+        flat = 0.5 * torch.linalg.cross(X[:, 1] - X[:, 0], X[:, 2] - X[:, 0]).norm(dim=-1)
+    if not R.is_curved(name):
+        close(m, flat, what="straight facets")
+        return
+    close(R.facet_measures(mesh, n=16), m, rtol=1e-12, atol=1e-14, what="converged")
+    close(R.trace_geometry(mesh, torch.arange(ent.n_facet), 16)["FxW"].sum(1), m, rtol=1e-10, atol=1e-13,
+          what="the order-16 facet rule")
+    assert float(((m - flat).abs() > 1e-5 * m).double().mean()) > 0.8, "control: the facets are curved"
+
+
+# catches: a vacuous test 22a: my per-cell polynomials, set as DG DOFs through the nodal property,
+# are reproduced with their gradients on both sides by my own trace basis (straight: physical
+# polynomials; curved: reference ones) and jump across every interior facet by far more than the
+# tolerance; for random N1curl / RT fields the full one-sided vectors differ between the sides on
+# most facets, so a plus side evaluated with the minus cell's data cannot pass
+@pytest.mark.parametrize("name", R.MAIN)
+def test_reference_one_sided_controls(name):
+    mesh = R.fixture(name)
+    ent = mesh.entities
+    D = ent.dim
+    curved = R.is_curved(name)
+    inner = ent.interior_facets.cpu()
+    geom = R.Geometry(mesh)
+    _, r = R.facet_rule(D, 3)
+    x = R.trace_geometry(mesh, inner, 3)["x"]
+    for degree in (1, 2):
+        polys = R.CellPolynomials(D, degree, ent.n_cell, seed=300 + degree)
+        nb = math.comb(degree + D, D)
+        cell_dofs = torch.arange(ent.n_cell * nb).reshape(ent.n_cell, nb)
+        u = R.dg_dofs(mesh, degree, polys, cell_dofs, ent.n_cell * nb, reference=curved)
+        values = []
+        for side in ("minus", "plus"):
+            tab, cells = R.trace_basis(mesh, "DG", degree, inner, side, 3)
+            if curved:
+                xi = R.facet_xi(D, ent.facet_embed.cpu()[inner, R.SIDE_INDEX[side]], r)
+                val, g_ref = polys(cells, xi)
+                _, J = geom.map(xi, cells)
+                grad = torch.einsum("fqji,fqj->fqi", torch.linalg.inv(J), g_ref)
+            else:
+                val, grad = polys(cells, x)
+            close(R.contract(tab["value"], u, cell_dofs[cells]), val, what="DG%d value, %s side" % (degree, side))
+            close(R.contract(tab["grad"], u, cell_dofs[cells]), grad, what="DG%d gradient, %s side" % (degree, side))
+            values.append(val)
+        jump = (values[0] - values[1]).abs().amax(1)
+        assert bool((jump > 1e-3 * float(values[0].abs().max())).all()), "control: the DG field jumps on every facet"
+    gen = torch.Generator().manual_seed(18)
+    for family, n in (("N1curl", ent.n_edge), ("RT", ent.n_facet)):
+        cell_dofs, U = R.sorted_cell_dofs(mesh, family), torch.randn(n, generator=gen, dtype=DT)
+        v = []
+        for side in ("minus", "plus"):
+            tab, cells = R.trace_basis(mesh, family, 1, inner, side, 3)
+            v.append(R.contract(tab["value"], U, cell_dofs[cells]))
+        diff = (v[0] - v[1]).norm(dim=-1).amax(1)
+        assert float((diff > 1e-3 * float(v[0].norm(dim=-1).max())).double().mean()) > 0.9, \
+            "control: the full one-sided %s vectors differ between the sides" % family
+
+
+# catches: a wrong reference for test 9b through the trace: orientation (g . normal) FxW =
+# w_q g . N_c pointwise, so that its sum is my own flux with the same rule; in 2-D also
+# orientation (g . rot(normal)) FxW = w_q g . t, the circulation (rot: +90 degrees)
+@pytest.mark.parametrize("name", R.CURVED_2D + R.CURVED_3D + ["tri", "tet"])
+def test_reference_trace_flux_identities(name):
+    mesh = R.fixture(name)
+    ent = mesh.entities
+    D = ent.dim
+    g = R.linear_field(D, seed=19)
+    for order in (1, 2, 4):
+        geo = R.trace_geometry(mesh, torch.arange(ent.n_facet), order)
+        x = geo["x"]
+        gx = g(x.reshape(-1, D)).reshape(x.shape)
+        flux = geo["orientation"] * ((gx * geo["normal"]).sum(-1) * geo["FxW"]).sum(-1)
+        close(flux, R.fluxes(mesh, g, geo["r"], geo["w"]), what="flux identity, order %d" % order)
+        if D == 2:
+            n = geo["normal"]
+            t = torch.stack([-n[..., 1], n[..., 0]], -1)
+            circ = geo["orientation"] * ((gx * t).sum(-1) * geo["FxW"]).sum(-1)
+            close(circ, R.circulations(mesh, g, geo["r"][:, 0], geo["w"]), what="circulation identity, order %d" % order)
+
+
+# catches: a FacetRuleFamily (test 9b) that is not a valid protocol family: dual[d] is None
+# exactly where it has no DOF, the weights sum to the facet measure, and its basis is dual to its
+# own functionals on the reference cell (flux through every facet with N_c / circulation along
+# every edge with t, by the facet rule)
+@pytest.mark.parametrize("kind, D", [("RT", 2), ("RT", 3), ("N1curl", 2)])
+@pytest.mark.parametrize("order", [1, 2, 4])
+def test_reference_facet_rule_family(kind, D, order):
+    fam = R.FacetRuleFamily(kind, D, order)
+    cell = R.cell_class(D)
+    dual = fam.dual(cell, 1)
+    k = fam.dofs_per_entity(cell, 1)
+    assert len(dual) == D + 1 and all((dual[d] is None) == (k[d] == 0) for d in range(D + 1))
+    assert fam.supports(cell, 1) and not fam.supports(cell, 2)
+    V = R.ref_vertices(D)
+    if kind == "RT":
+        pts, W = dual[D - 1]
+        assert abs(float(W.sum()) - (1.0 if D == 2 else 0.5)) < 1e-13
+        for j, verts in enumerate(R.local_facets(D)):
+            val = fam.tabulate(cell, 1, R.bary(pts) @ V[list(verts)])["value"]
+            close(torch.einsum("q,qn->n", W[0], val @ R.facet_reference_normal(D, verts)), torch.eye(D + 1, dtype=DT)[j],
+                  what="flux through facet %d" % j)
+    else:
+        pts, W = dual[1]
+        assert abs(float(W.sum()) - 1.0) < 1e-13
+        for i, (a, b) in enumerate(R.local_edges(D)):
+            t = V[b] - V[a]
+            val = fam.tabulate(cell, 1, V[a] + pts * t)["value"]
+            close(torch.einsum("q,qn->n", W[0, :, 0], val @ t), torch.eye(3, dtype=DT)[i], what="circulation along edge %d" % i)
+
+
+# catches: wrong cell-facet signs for test 21: every interior facet is listed by its two cells,
+# with +1 by its minus cell and -1 by its plus cell; every boundary facet once, with +1
+@pytest.mark.parametrize("name", R.MAIN)
+def test_reference_cell_facet_signs(name):
+    ent = R.fixture(name).entities
+    cf, sign = R.cell_facet_signs(ent)
+    fc = ent.facet_cells.cpu()
+    own = torch.arange(ent.n_cell)[:, None].expand_as(cf)
+    assert torch.equal(torch.where(sign > 0, fc[cf, 0], fc[cf, 1]), own)
+    assert bool((torch.bincount(cf[sign > 0], minlength=ent.n_facet) == 1).all())
+    assert torch.equal(torch.bincount(cf[sign < 0], minlength=ent.n_facet), (fc[:, 1] >= 0).long())
+
+
+# catches: references of the reflection part of test 21: with the points reflected through a
+# coordinate plane every orientation flips, the normals and points are the reflected ones and
+# the weights are unchanged
+@pytest.mark.parametrize("name", ["tri", "tri6c", "tet", "tet10c"])
+def test_reference_reflection_flips_the_orientation(name):
+    mesh = R.fixture(name)
+    D = mesh.entities.dim
+    P = torch.eye(D, dtype=DT)
+    P[0, 0] = -1.0
+    facets = torch.arange(mesh.entities.n_facet)
+    before = R.trace_geometry(mesh, facets, 2)
+    after = R.trace_geometry(mesh, facets, 2, points=mesh.points.to(DT) @ P.T)
+    close(after["orientation"], -before["orientation"], what="orientation flips")
+    close(after["normal"], before["normal"] @ P.T, what="reflected normals")
+    close(after["x"], before["x"] @ P.T, what="reflected points")
+    close(after["FxW"], before["FxW"], what="unchanged weights")
+
+
+# catches: helpers of the trace tests that are wrong: shuffled keeps the set of ids (plus the
+# repeats) and changes their order; CellPolynomials returns values and gradients per listed cell
+def test_reference_trace_helpers():
+    ids = torch.arange(10, 30)
+    s = R.shuffled(ids, seed=3, repeats=4)
+    assert len(s) == 24 and set(s.tolist()) == set(ids.tolist()) and not torch.equal(s[:20], ids)
+    assert len(R.shuffled(ids, seed=3, repeats=0)) == 20 and len(R.shuffled(torch.zeros(0), seed=1)) == 0
+    vals, grads = R.CellPolynomials(2, 2, 3, seed=1)(torch.tensor([2, 0]), torch.rand(2, 5, 2, dtype=DT))
+    assert tuple(vals.shape) == (2, 5) and tuple(grads.shape) == (2, 5, 2)

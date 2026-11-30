@@ -8,6 +8,9 @@ facet evaluator share one implementation:
 * tabulation of a family, in float64 on the CPU, at arbitrary points of the
   sorted or of the mesh reference cell (:func:`tabulate_family`,
   :func:`fold_sorted`, :func:`cell_tables`);
+* the facet quadrature points as every embedding of a facet into a cell
+  sees them, with the geometry and family tables there
+  (:func:`facet_tables`);
 * the geometry shape tables of the mesh (:func:`geometry_tables`) and the
   Jacobians built from them (:func:`jacobian`, :func:`geometry`);
 * the physical maps of section 3.2 of the design (:func:`push_value`,
@@ -32,16 +35,16 @@ still change.
 import itertools
 from functools import lru_cache
 from collections.abc import Mapping
-from typing import NamedTuple, Sequence, Tuple
+from typing import Dict, NamedTuple, Sequence, Tuple
 
 import torch
 
 __all__ = [
     "FLOAT64", "CPU", "FRAMES", "MAPPINGS", "DERIVATIVES",
     "perms", "embeds", "reference_vertices", "barycentric", "embed", "to_sorted", "to_mesh",
-    "permutation_jacobian", "to_float64", "tabulate_family", "fold_sorted", "cell_tables", "geometry_tables",
-    "adjugate", "Geometry", "jacobian", "geometry", "matvec", "push_value", "push_derivative",
-    "select_cells",
+    "permutation_jacobian", "to_float64", "tabulate_family", "fold_sorted", "cell_tables", "facet_tables",
+    "geometry_tables", "adjugate", "Geometry", "jacobian", "geometry", "matvec", "push_value",
+    "push_derivative", "select_cells",
 ]
 
 FLOAT64 = torch.float64
@@ -271,6 +274,94 @@ def cell_tables(space, points: torch.Tensor) -> Tuple[torch.Tensor, torch.Tensor
         values.append(value)
         derivs.append(deriv)
     return torch.stack(values), torch.stack(derivs)
+
+
+def facet_tables(space, quadrature_order: int) -> Dict[str, torch.Tensor]:
+    r"""Canonical tables of ``space`` at the facet quadrature points, float64 on the CPU.
+
+    The tables of :class:`~tensormesh.space.TraceEvaluator`. The facet rule
+    ``(w_q, r_q)`` is ``get_quadrature(quadrature_order)`` of the facet
+    element (:class:`~tensormesh.element.Line` in 2-D,
+    :class:`~tensormesh.Triangle` in 3-D), given once in the canonical frame
+    of a facet: canonical vertex ``a`` is the facet's ``a``-th smallest
+    vertex. A cell holds the facet through one of the embeddings
+    ``loc = EMBEDS[c]`` (canonical vertex ``a`` is local vertex ``loc[a]``,
+    the code ``c`` is ``facet_embed``), in which quadrature point ``q`` is
+    ``ξ_q = Σ_a λ_a(r_q) v̂_{loc[a]}`` of the mesh reference cell, so the
+    cells on both sides of a facet reach the same physical points, in the
+    same order. In the sorted reference cell the same point is
+    ``η_q = Σ_a λ_a(r_q) v̂_{s[a]}``, where ``s`` lists the vertices other than
+    ``k`` (``facet_sorted_local``) in ascending order; it depends on ``k``
+    only.
+
+    Parameters
+    ----------
+    space : FunctionSpace
+        Provides the cell, the mesh order and the family.
+    quadrature_order : int
+        Exactness degree of the facet rule, ``>= 1``.
+
+    Returns
+    -------
+    dict
+        * ``w`` ``[Qf]``, ``r`` ``[Qf, D - 1]``: the facet rule.
+        * ``xi`` ``[n_embed, Qf, D]``: ``ξ_q`` per embedding, and ``jac``
+          ``[n_embed, D, D - 1]``, the constant Jacobian ``Dι = ∂ξ/∂r``
+          (columns ``v̂_{loc[a]} - v̂_{loc[0]}``).
+        * ``eta`` ``[D + 1, Qf, D]``: ``η_q`` per ``k``, and ``eta_jac``
+          ``[D + 1, D, D - 1]``, its constant Jacobian ``Dι̃ = ∂η/∂r =
+          Dσ^{-1} Dι`` (so that ``J_K Dι = J̃ Dι̃``).
+        * ``N`` ``[n_embed, Qf, n_geom]``, ``dN`` ``[n_embed, Qf, D, n_geom]``:
+          the geometry shape functions of the mesh and their reference
+          gradients at ``ξ_q``.
+        * ``value`` ``[G, Qf, nb, *value_shape]``, ``deriv``
+          ``[G, Qf, nb, *derivative_shape]``: the family tabulated at ``ξ_q``
+          for ``frame = "mesh"`` (``G = n_embed``, row ``facet_embed``) and at
+          ``η_q`` for ``frame = "sorted"`` (``G = D + 1``, row
+          ``facet_sorted_local``). Nothing is folded in: a sorted-frame table
+          is mapped with ``J̃ = J_K(ξ_q) Dσ``.
+        * ``normal`` ``[D + 1, D]``: the unit outward normal ``N̂_out`` of
+          the facet opposite vertex ``m`` of the reference cell
+          (:meth:`~tensormesh.Element.get_outwards_facet_normal`): local facet
+          ``m`` in the mesh frame, the facet of rank ``k = m`` in the sorted
+          frame.
+        * ``perm_jac`` ``[n_perm, D, D]``, ``perm_det`` ``[n_perm]``:
+          ``Dσ_π`` and its determinant (``±1``) for every ``π`` of ``PERMS``.
+
+    Raises
+    ------
+    ValueError
+        For a quadrature order below 1 (from the rule) and for family tables
+        of the wrong shape.
+    """
+    cell, dim = space.cell, space.dim
+    weights, r = cell.get_facet_type().get_quadrature(quadrature_order, FLOAT64, CPU)
+    weights, r = weights.clone(), r.clone()
+    n_q = weights.shape[0]
+    pairs = [embed(cell, loc, r) for loc in embeds(dim)]
+    xi = torch.stack([p[0] for p in pairs])                                  # [n_embed, Qf, D]
+    jac = torch.stack([p[1] for p in pairs])                                 # [n_embed, D, D - 1]
+    sorted_pairs = [embed(cell, [a for a in range(dim + 1) if a != k], r) for k in range(dim + 1)]
+    eta = torch.stack([p[0] for p in sorted_pairs])                          # [D + 1, Qf, D]
+    eta_jac = torch.stack([p[1] for p in sorted_pairs])                      # [D + 1, D, D - 1]
+    values, grads = geometry_tables(cell, space.mesh_order, xi.reshape(-1, dim))
+    n_embed = xi.shape[0]
+    points = xi if space.frame == "mesh" else eta
+    value, deriv = tabulate_family(space, points.reshape(-1, dim))
+    head = tuple(points.shape[:2])
+    jacs, dets = [], []
+    for p in perms(dim):
+        jac_p, _, det_p = permutation_jacobian(cell, p)
+        jacs.append(jac_p)
+        dets.append(det_p)
+    return {
+        "w": weights, "r": r, "xi": xi, "jac": jac, "eta": eta, "eta_jac": eta_jac,
+        "N": values.reshape(n_embed, n_q, -1), "dN": grads.reshape(n_embed, n_q, dim, -1),
+        "value": value.reshape(head + tuple(value.shape[1:])),
+        "deriv": deriv.reshape(head + tuple(deriv.shape[1:])),
+        "normal": cell.get_outwards_facet_normal(FLOAT64, CPU).clone(),
+        "perm_jac": torch.stack(jacs), "perm_det": torch.stack(dets),
+    }
 
 
 def geometry_tables(cell, order: int, points: torch.Tensor) -> Tuple[torch.Tensor, torch.Tensor]:
