@@ -1717,3 +1717,48 @@ def test_reference_hand_made_pipeline():
         print("[measure] hand-made pipeline, eps_r %s: max |S - S_analytic| at n = 4, 8: %s" % (eps_r, errors))
         # measured (job 4071741): real 1.00e-1 -> 2.38e-2, lossy 9.2e-2 -> 2.24e-2 (rate 2.1)
         assert errors[1] < 0.5 * errors[0] and errors[1] < 8e-2, errors
+
+
+# --------------------------------------------------------------------------------------
+# unit 5: load (the references of test_load.py)
+# --------------------------------------------------------------------------------------
+def _own_cell_dofs(mesh, family, degree):
+    """(cell_dofs, n_dofs) by the numbering rules (section 3.3 of the foundation design), without the space."""
+    E = mesh.entities.n_cell
+    if family == "DG":
+        nb = R.lagrange_nodes(mesh.entities.dim, degree).shape[0]
+        return torch.arange(E * nb).reshape(E, nb), E * nb
+    cd = R.sorted_cell_dofs(mesh, family)
+    return cd, (mesh.entities.n_edge if family == "N1curl" else mesh.entities.n_facet)
+
+
+# catches: a wrong reference for the load tests (test_load.py): dense_load of my own tables must be the
+# transpose of my own evaluation (field_tables), for the value, the derivative and both, real and
+# complex (no conjugation), batched, and with items listed twice (a repeated facet counts twice)
+@pytest.mark.parametrize("name, family, degree", [("tri", "N1curl", 1), ("tri6c", "DG", 2), ("tet10c", "RT", 1),
+                                                  ("tet", "DG", 1)])
+def test_reference_dense_load_is_the_transpose(name, family, degree):
+    mesh = R.fixture(name)
+    D = mesh.entities.dim
+    cd, n_dofs = _own_cell_dofs(mesh, family, degree)
+    tab = R.full_tables(mesh, family, degree, R.own_rule(D, 3))
+    items = torch.cat([torch.arange(cd.shape[0]), torch.tensor([0, 1, 1])])          # repeats
+    tab = {k: v[items] for k, v in tab.items()}
+    dofs = cd[items]
+    g = torch.Generator().manual_seed(17)
+    for dtype in (DT, torch.complex128):
+        def rnd(shape):
+            x = torch.randn(tuple(shape), generator=g, dtype=DT)
+            return x if dtype == DT else torch.complex(x, torch.randn(tuple(shape), generator=g, dtype=DT))
+        u = rnd((2, n_dofs))
+        w_val, w_der = rnd((2,) + tuple(tab["value"].shape[:2]) + tuple(tab["value"].shape[3:])), \
+            rnd((2,) + tuple(tab["der"].shape[:2]) + tuple(tab["der"].shape[3:]))
+        val = torch.stack([R.field_tables(tab["value"], u[b], dofs) for b in range(2)])
+        der = torch.stack([R.field_tables(tab["der"], u[b], dofs) for b in range(2)])
+        r = R.dense_load(tab, dofs, n_dofs, value=w_val, derivative=w_der)
+        assert tuple(r.shape) == (2, n_dofs) and r.dtype == dtype
+        for b in range(2):
+            close((r[b] * u[b]).sum(), (w_val[b] * val[b]).sum() + (w_der[b] * der[b]).sum(), what="transpose")
+        close(r, R.dense_load(tab, dofs, n_dofs, value=w_val) + R.dense_load(tab, dofs, n_dofs, derivative=w_der),
+              what="value and derivative add")
+        close(r[1], R.dense_load(tab, dofs, n_dofs, value=w_val[1], derivative=w_der[1]), what="batch entry")

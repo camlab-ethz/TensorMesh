@@ -3,23 +3,26 @@ r"""Evaluation of DOF vectors at the quadrature points of the cells (experimenta
 :class:`SpaceEvaluator` is the batched, differentiable operator "DOF vector →
 values and derivatives at quadrature points" of a
 :class:`~tensormesh.space.FunctionSpace`, for any family, without assembling
-a matrix or materialising mapped basis tables. :class:`EvaluatorBase` holds
-what every evaluator of the subpackage shares: the points buffer,
-:meth:`~EvaluatorBase.update_points`, the caching rules for geometry, the
-cast and move semantics, the working copies of the canonical tables, the
-checks of DOF vectors and derivative names, and the contraction of local DOFs
-with reference tables grouped by table row.
+a matrix or materialising mapped basis tables, and its transpose
+:meth:`~SpaceEvaluator.load` (values and derivatives at quadrature points →
+DOF vector). :class:`EvaluatorBase` holds what every evaluator of the
+subpackage shares: the points buffer, :meth:`~EvaluatorBase.update_points`,
+the caching rules for geometry, the cast and move semantics, the working
+copies of the canonical tables, the checks of DOF vectors and derivative
+names, and the contraction of local DOFs with reference tables grouped by
+table row, in both directions.
 
 **Experimental:** not part of the API reference yet; the interface may still
 change.
 """
 import numbers
-from typing import Dict, List, Tuple
+from typing import Dict, List, Optional, Sequence, Tuple
 
 import torch
 import torch.nn as nn
 
-from .tables import Geometry, geometry, jacobian, perms, push_derivative, push_value, select_cells
+from .tables import (Geometry, geometry, jacobian, perms, pull_derivative, pull_value, push_derivative, push_value,
+                     select_cells)
 
 __all__ = ["EvaluatorBase", "SpaceEvaluator"]
 
@@ -70,7 +73,8 @@ class EvaluatorBase(nn.Module):
       the cast points, never converted. ``load_state_dict`` drops the cache
       as well; with the default ``assign=False`` it copies into the points
       tensor held, which is ``mesh.points`` itself until ``update_points``, a
-      cast or a move.
+      cast or a move. Copies made by ``deepcopy`` or pickling start without
+      cached geometry (the copied points have a version counter of their own).
     * Under :func:`torch.inference_mode`, the tensors an evaluator keeps stay
       usable by autograd afterwards: index buffers are built outside inference
       mode, and a copy of the points (contiguous, moved or cast) keeps the
@@ -178,6 +182,19 @@ class EvaluatorBase(nn.Module):
         self._points_version = _version_counter(self.points) if points is not None else None
         return module
 
+    def __getstate__(self):
+        # A copy (deepcopy, pickling) starts without cached geometry and working tables. Its points
+        # are a new tensor with a version counter of its own, which could equal the version recorded
+        # here although the points were modified in place after the cache was filled: the copy would
+        # serve geometry of the points before the change. It recomputes it instead.
+        state = super().__getstate__()
+        buffers = state["_buffers"]
+        state["_buffers"] = type(buffers)((name, value) for name, value in buffers.items()
+                                          if name not in self._GEOMETRY_BUFFERS)
+        state["_work"] = {}
+        state["_points_version"] = None
+        return state
+
     # ------------------------------------------------------------------ #
     # geometry cache and working tables
     # ------------------------------------------------------------------ #
@@ -260,8 +277,9 @@ class EvaluatorBase(nn.Module):
         Item ``n`` (a cell, or a cell on one side of a facet) contracts its
         local DOFs, row ``n`` of the buffer ``dofs_buffer`` (``[N, nb]``), with
         table row ``codes[n]``. The items are grouped by code once: the DOFs
-        reordered by code and the inverse permutation become buffers, the
-        group boundaries a Python list.
+        reordered by code, the sorting permutation (``order``, which
+        :meth:`load` reads) and its inverse become buffers, the group
+        boundaries a Python list.
 
         Parameters
         ----------
@@ -291,6 +309,7 @@ class EvaluatorBase(nn.Module):
             inverse[order] = torch.arange(n_item)
             self.register_buffer(name, dofs[order.to(dofs.device)], persistent=False)
             self.register_buffer(f"_{prefix}_inverse", inverse.to(dofs.device), persistent=False)
+            self.register_buffer(f"_{prefix}_order", order.to(dofs.device), persistent=False)
         self._plans[prefix] = (name, groups, reorder)
 
     def _contract_groups(self, u: torch.Tensor, prefix: str, table: torch.Tensor) -> torch.Tensor:
@@ -318,6 +337,95 @@ class EvaluatorBase(nn.Module):
             if reorder:
                 r = r.index_select(axis, self._buffers[f"_{prefix}_inverse"])
         return r
+
+    # ------------------------------------------------------------------ #
+    # the transpose: values and derivatives at points -> DOF vector
+    # ------------------------------------------------------------------ #
+    def _load_arguments(self, value, derivative, n_item: int, n_point: int):
+        r"""The checked arguments of :meth:`load`, on the evaluator's device in the result dtype.
+
+        Returns ``(value, derivative, lead, dtype)``: the two tensors (``None``
+        if not given), their common leading shape and the promotion of the
+        evaluator's precision with their dtypes.
+
+        Raises
+        ------
+        TypeError
+            For an argument that is not a tensor, or a boolean or integer one.
+        ValueError
+            If neither is given, for a wrong trailing shape, and if the
+            leading shapes of the two differ.
+        """
+        space = self.space
+        given: Dict[str, Tuple[torch.Tensor, Tuple[int, ...]]] = {}
+        for name, arg, shape in (("value", value, space.value_shape),
+                                 ("derivative", derivative, space.derivative_shape)):
+            if arg is None:
+                continue
+            if not isinstance(arg, torch.Tensor):
+                raise TypeError(f"load: {name} must be a tensor (or None), got {type(arg).__name__}")
+            if not (arg.is_floating_point() or arg.is_complex()):
+                raise TypeError(f"load: {name} must be a real or complex floating-point tensor, got {arg.dtype}")
+            trailing = (n_item, n_point) + tuple(shape)
+            k = len(trailing)
+            if arg.dim() < k or tuple(arg.shape[arg.dim() - k:]) != trailing:
+                what = space.derivative if name == "derivative" else "value"
+                raise ValueError(f"load: {name} must have the shape [..., {', '.join(map(str, trailing))}] "
+                                 f"(the shape the {what} of this evaluator returns), got {list(arg.shape)}")
+            given[name] = (arg, tuple(arg.shape[:arg.dim() - k]))
+        if not given:
+            raise ValueError("load needs value=, derivative= or both")
+        leads = [lead for _, lead in given.values()]
+        if leads[0] != leads[-1]:
+            raise ValueError(f"load: the leading dimensions of value {list(leads[0])} and of derivative "
+                             f"{list(leads[-1])} differ")
+        dtype = self.points.dtype
+        for arg, _ in given.values():
+            dtype = torch.promote_types(dtype, arg.dtype)
+        device = self.points.device
+        out = [given[name][0].to(device=device, dtype=dtype) if name in given else None
+               for name in ("value", "derivative")]
+        return out[0], out[1], leads[0], dtype
+
+    def _load_groups(self, parts: Sequence[Tuple[torch.Tensor, torch.Tensor]], prefix: str,
+                     lead: Tuple[int, ...], dtype: torch.dtype) -> torch.Tensor:
+        r"""``[*lead, n_dofs]``: the transpose of :meth:`_contract_groups`, summed over ``parts``.
+
+        Every part is ``(w, table)``, ``w`` ``[*lead, N, S]`` pulled back to
+        the reference frame, in the order of the items, and ``table``
+        ``[n_codes, nb, S]`` (a working table). Item ``n`` contributes ``w[...,
+        n, :] @ table[codes[n]].T`` to its local DOFs, the items grouped by code
+        as in the contraction (reordered with the plan's ``order``), and the
+        local contributions are scattered out of place with
+        :meth:`torch.Tensor.index_add`, so DOFs shared by items (and items
+        listed twice) receive every contribution. No ``[N, Q, nb, ...]`` table
+        is formed. Without items the result is zero and still depends on the
+        ``w`` (an empty scatter).
+        """
+        name, groups, reorder = self._plans[prefix]
+        rows = self._buffers[name]                                       # [N, nb], grouped by code
+        n_item, nb = rows.shape
+        if reorder:
+            order = self._buffers[f"_{prefix}_order"]
+            parts = [(w.index_select(w.dim() - 2, order), table) for w, table in parts]
+        parts = [(w, table if table.dtype == dtype else table.to(dtype)) for w, table in parts]
+
+        def block(code: int, start: Optional[int], stop: Optional[int]) -> torch.Tensor:
+            out = None
+            for w, table in parts:
+                piece = w if start is None else w[..., start:stop, :]
+                term = torch.matmul(piece, table[code].transpose(-1, -2))     # [*lead, n, nb]
+                out = term if out is None else out + term
+            return out
+
+        if len(groups) <= 1:
+            local = block(groups[0][0] if groups else 0, None, None)
+        else:
+            local = torch.cat([block(code, start, stop) for code, start, stop in groups], dim=len(lead))
+        del parts
+        out = torch.zeros(tuple(lead) + (self.space.n_dofs,), dtype=dtype, device=rows.device)
+        return out.index_add(len(lead), rows.reshape(n_item * nb),
+                             local.reshape(tuple(lead) + (n_item * nb,)))
 
 
 class SpaceEvaluator(EvaluatorBase):
@@ -360,7 +468,8 @@ class SpaceEvaluator(EvaluatorBase):
     ``value`` and the derivative contract the local DOFs with the reference
     tables first (cells grouped by ``cell_perm`` for sorted-frame families)
     and map the ``[..., E, Q, D]`` result, so ``[E, Q, nb, D]`` is never
-    formed; :meth:`basis` materialises mapped tables for chosen cells.
+    formed; :meth:`load`, their transpose, pulls data back and contracts it
+    the same way; :meth:`basis` materialises mapped tables for chosen cells.
     Everything is differentiable with respect to the DOF vector and to the
     points. Geometry is cached under the rules of :class:`EvaluatorBase`; on
     meshes of order 1 the Jacobian is computed once per cell. ``vmap`` over a
@@ -497,6 +606,84 @@ class SpaceEvaluator(EvaluatorBase):
     def div(self, u) -> torch.Tensor:
         """Divergences ``[..., E, Q]`` (contravariant spaces only, else ``ValueError``)."""
         return self._derivative(u, "div")
+
+    def load(self, *, value: Optional[torch.Tensor] = None,
+             derivative: Optional[torch.Tensor] = None) -> torch.Tensor:
+        r"""The transpose of evaluation: data at the quadrature points tested with every basis function.
+
+        ``r[..., i] = Σ_e Σ_q (value[..., e, q] · φ_i(x_eq) + derivative[...,
+        e, q] · Dφ_i(x_eq))``, the dot summing over all components, with the
+        mapped basis functions ``φ_i`` of the space and their derivative
+        ``Dφ_i`` (gradient, curl or divergence). No quadrature weight is
+        applied (multiply the data by :attr:`JxW`) and nothing is conjugated,
+        so for every ``u`` and ``w``, ``(ev.load(value=w) * u).sum() == (w *
+        ev.value(u)).sum()`` and likewise for the derivative, to round-off.
+
+        **Experimental.**
+
+        Parameters
+        ----------
+        value : torch.Tensor, optional
+            ``[..., E, Q, *value_shape]``, the shape :meth:`value` returns;
+            real or complex.
+        derivative : torch.Tensor, optional
+            ``[..., E, Q, *derivative_shape]``, the shape of the space's
+            derivative (:meth:`grad`, :meth:`curl` or :meth:`div`); real or
+            complex.
+
+        Returns
+        -------
+        torch.Tensor
+            ``[..., n_dofs]`` on the evaluator's device, in the promotion of
+            its precision with the dtypes of the arguments given. Without
+            cells it is zero and still depends on the arguments.
+
+        Raises
+        ------
+        TypeError
+            For an argument that is not a tensor, or a boolean or integer
+            tensor.
+        ValueError
+            If neither argument is given, for a wrong trailing shape, and when
+            the leading dimensions of the two arguments differ.
+
+        Notes
+        -----
+        The arguments are moved to the evaluator's device, pulled back with
+        the transposes of the maps of :meth:`value` and of the derivative
+        (``J^{-1}``, ``J^T / det J``, ``1 / det J`` with the signed
+        determinant, so cells of either orientation are handled), contracted
+        with the reference tables, cells grouped as in :meth:`value`, and
+        scattered out of place (:meth:`torch.Tensor.index_add`). No ``[E, Q,
+        nb, ...]`` table is formed. The result is differentiable, also twice,
+        in the arguments and in the points.
+
+        Examples
+        --------
+        .. code-block:: python
+
+            ev = V.evaluator(quadrature_order=4)
+            b = ev.load(value=f(ev.x) * ev.JxW)                    # ∫ f φ_i
+            r = ev.load(derivative=F * ev.JxW[..., None])          # ∫ F · ∇φ_i, F [E, Q, D]
+        """
+        n_cell = self.cell_dofs.shape[0]
+        value, derivative, lead, dtype = self._load_arguments(value, derivative, n_cell, self.n_quadrature)
+        space, tables = self.space, self._working()
+        lead = tuple(lead)
+        geo, parts = None, []
+        if value is not None:
+            if space.mapping != "identity":
+                geo = self._geometry()
+                value = pull_value(space.mapping, value, geo)
+            table = tables["value_mm"]
+            parts.append((value.reshape(lead + (n_cell, table.shape[-1])), table))
+        if derivative is not None:
+            if geo is None:
+                geo = self._geometry()
+            derivative = pull_derivative(space.derivative, derivative, geo, space.dim, space._grad_extra)
+            table = tables["deriv_mm"]
+            parts.append((derivative.reshape(lead + (n_cell, table.shape[-1])), table))
+        return self._load_groups(parts, "cells", lead, dtype)
 
     def basis(self, index=None, derivative: bool = True) -> Dict[str, torch.Tensor]:
         r"""Mapped basis functions of selected cells at the quadrature points.

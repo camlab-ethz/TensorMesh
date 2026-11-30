@@ -14,7 +14,8 @@ facet evaluator share one implementation:
 * the geometry shape tables of the mesh (:func:`geometry_tables`) and the
   Jacobians built from them (:func:`jacobian`, :func:`geometry`);
 * the physical maps of section 3.2 of the design (:func:`push_value`,
-  :func:`push_derivative`).
+  :func:`push_derivative`) and their transposes (:func:`pull_value`,
+  :func:`pull_derivative`).
 
 Frames. The *mesh* frame of a cell ``K`` is the reference cell of its
 connectivity, with coordinates ``ξ`` and geometry map ``F_K``. Its *sorted*
@@ -44,7 +45,7 @@ __all__ = [
     "perms", "embeds", "reference_vertices", "barycentric", "embed", "to_sorted", "to_mesh",
     "permutation_jacobian", "to_float64", "tabulate_family", "fold_sorted", "cell_tables", "facet_tables",
     "geometry_tables", "adjugate", "Geometry", "jacobian", "geometry", "matvec", "push_value",
-    "push_derivative", "select_cells",
+    "push_derivative", "pull_value", "pull_derivative", "select_cells",
 ]
 
 FLOAT64 = torch.float64
@@ -545,3 +546,35 @@ def push_derivative(derivative: str, r: torch.Tensor, geo: Geometry, dim: int,
     if derivative == "curl" and dim == 3:
         return matvec(geo.J, r, extra) / _expand(geo.det, extra + 1)
     return r / _expand(geo.det, extra)
+
+
+def pull_value(mapping: str, w: torch.Tensor, geo: Geometry, extra: int = 0) -> torch.Tensor:
+    r"""The transpose of :func:`push_value`: physical data ``w`` tested against reference values.
+
+    For every ``r``, ``(pull_value(m, w, geo, extra) * r).sum() == (w *
+    push_value(m, r, geo, extra)).sum()``. ``identity``: ``w``;
+    ``covariant``: ``J^{-1} w = K^T w``; ``contravariant``: ``J^T w / det J``
+    (signed determinant). ``extra`` as in :func:`push_value`. Written as
+    sums of products, so ``w`` may be complex while the geometry stays real;
+    nothing is conjugated.
+    """
+    if mapping == "identity":
+        return w
+    if mapping == "covariant":
+        return matvec(geo.K.transpose(-1, -2), w, extra)
+    return matvec(geo.Jt, w, extra) / _expand(geo.det, extra + 1)
+
+
+def pull_derivative(derivative: str, w: torch.Tensor, geo: Geometry, dim: int,
+                    extra: int = 0) -> torch.Tensor:
+    r"""The transpose of :func:`push_derivative`, its mirror image.
+
+    ``grad``: ``K^T w = J^{-1} w`` on the last axis; ``curl``: ``J^T w / det
+    J`` in 3-D, ``w / det J`` (scalar) in 2-D; ``div``: ``w / det J``.
+    ``extra`` as in :func:`push_derivative`.
+    """
+    if derivative == "grad":
+        return matvec(geo.K.transpose(-1, -2), w, extra)
+    if derivative == "curl" and dim == 3:
+        return matvec(geo.Jt, w, extra) / _expand(geo.det, extra + 1)
+    return w / _expand(geo.det, extra)

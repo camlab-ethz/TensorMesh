@@ -2623,3 +2623,53 @@ def box_counts(a, b, L, n, planes=()):
         k = max(1, round((hi - lo) * n / a))
         zs += [lo + (hi - lo) * j / k for j in range(1, k)] + [hi]
     return n, max(1, round(b * n / a)), zs
+
+
+# ======================================================================================
+# unit 5: load, the transpose of evaluation (DG design, section 2.1)
+# ======================================================================================
+def dense_load(tables, cell_dofs, n_dofs, value=None, derivative=None):
+    """The transpose of evaluation from my own mapped tables, no weight, no conjugation:
+
+        r[..., j] = sum over (n, i) with cell_dofs[n, i] = j of sum_q ( value[..., n, q] . tables["value"][n, q, i]
+                    + derivative[..., n, q] . tables["der"][n, q, i] ),
+
+    the dot the sum over the value (derivative) components. ``tables``: {"value": [N, Q, nb, *vs], "der":
+    [N, Q, nb, *ds]} of N items (cells, or the cells on one side of N facets, repeats included);
+    ``cell_dofs`` [N, nb] the global DOFs of each item; value [..., N, Q, *vs], derivative [..., N, Q, *ds].
+    Returns [..., n_dofs] in the promoted dtype, on the CPU."""
+    cd = torch.as_tensor(cell_dofs).detach().cpu().long()
+    N, nb = cd.shape
+    parts, lead = [], None
+    for w, key in ((value, "value"), (derivative, "der")):
+        if w is None:
+            continue
+        T = torch.as_tensor(tables[key]).detach().cpu()
+        w = torch.as_tensor(w).detach().cpu()
+        k = T.dim() - 1                                   # the trailing axes of w: N, Q, *shape
+        lead = tuple(w.shape[:w.dim() - k])
+        dtype = torch.promote_types(T.dtype, w.dtype)
+        Tf = T.reshape(N, T.shape[1], nb, -1).to(dtype)
+        wf = w.reshape(lead + (N, T.shape[1], -1)).to(dtype)
+        parts.append(torch.einsum("...nqk,nqik->...ni", wf, Tf))
+    assert parts, "value or derivative"
+    dtype = parts[0].dtype
+    for p in parts[1:]:
+        dtype = torch.promote_types(dtype, p.dtype)
+    local = sum(p.to(dtype) for p in parts)
+    out = torch.zeros(lead + (n_dofs,), dtype=dtype)
+    out.index_add_(len(lead), cd.reshape(-1), local.reshape(lead + (N * nb,)))
+    return out
+
+
+def full_tables(mesh, family, degree, rule, points=None):
+    """{"value", "der"} of tables() (my own mapped bases at every cell)."""
+    t = tables(mesh, family, degree, rule, points=points)
+    return {"value": t["value"], "der": t["der"]}
+
+
+def side_full_tables(mesh, family, degree, facets, side, order, points=None):
+    """({"value", "der"} [F, Qf, nb, ...] of the cell on ``side`` of every facet at its matching points, at
+    the library facet rule of ``order``, and the cells [F]): what the trace's load contracts with."""
+    tab, cells = trace_basis(mesh, family, degree, facets, side, order, points=points)
+    return {"value": tab["value"], "der": tab[derivative_name(family)]}, cells
