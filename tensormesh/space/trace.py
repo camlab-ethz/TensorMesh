@@ -10,18 +10,19 @@ side, at physical points that match from both sides, also on curved cells.
 Like the cell evaluator it is batched, real or complex and differentiable
 in the DOF vector and in the points, and it contracts the local DOFs with the
 reference tables before mapping, so no ``[F, Qf, nb, D]`` array is formed
-outside :meth:`TraceEvaluator.basis`.
+outside :meth:`TraceEvaluator.basis`. :meth:`TraceEvaluator.load` is the
+transpose of the evaluation on one side.
 
 **Experimental:** not part of the API reference yet; the interface may still
 change.
 """
-from typing import Callable, Dict, Tuple
+from typing import Callable, Dict, Optional, Tuple
 
 import torch
 
 from .evaluate import EvaluatorBase
-from .tables import (CPU, Geometry, adjugate, embeds, geometry, jacobian, matvec, push_derivative, push_value,
-                     select_cells)
+from .tables import (CPU, Geometry, adjugate, embeds, geometry, jacobian, matvec, pull_derivative, pull_value,
+                     push_derivative, push_value, select_cells)
 
 __all__ = ["TraceEvaluator", "SIDES"]
 
@@ -164,9 +165,9 @@ class TraceEvaluator(EvaluatorBase):
 
     *Evaluation.* :meth:`value` and the derivative contract the local DOFs
     of the cell on that side with the reference tables, facets grouped by
-    table row, and map the ``[..., F, Qf, ...]`` result; :meth:`basis`
-    materialises the mapped tables of chosen facets (the value table alone
-    with ``derivative=False``). The geometry is cached
+    table row, and map the ``[..., F, Qf, ...]`` result; :meth:`load` is
+    their transpose; :meth:`basis` materialises the mapped tables of chosen
+    facets (the value table alone with ``derivative=False``). The geometry is cached
     under the rules of :class:`~tensormesh.space.SpaceEvaluator` (not while
     the points require grad, recomputed after :meth:`update_points` and after
     in-place changes of the points); on meshes of order 1 the Jacobian is
@@ -593,6 +594,86 @@ class TraceEvaluator(EvaluatorBase):
     def div(self, u, side: str) -> torch.Tensor:
         """Divergences ``[..., F, Qf]`` on one side (contravariant spaces only, else ``ValueError``)."""
         return self._derivative(u, side, "div")
+
+    def load(self, side: str, *, value: Optional[torch.Tensor] = None,
+             derivative: Optional[torch.Tensor] = None) -> torch.Tensor:
+        r"""The transpose of the evaluation on one side: facet data tested with every basis function.
+
+        ``r[..., i] = Σ_f Σ_q (value[..., f, q] · φ_i(x_fq) + derivative[...,
+        f, q] · Dφ_i(x_fq))``, with the mapped basis functions of the cell on
+        ``side`` of every listed facet (a basis function of another cell
+        contributes nothing), the dot summing over all components. A DOF
+        receives a contribution from every listed facet, repeats included.
+        No weight is applied (multiply the data by :attr:`FxW`) and nothing is
+        conjugated: for every ``u`` and ``w``, ``(tr.load(side, value=w) *
+        u).sum() == (w * tr.value(u, side)).sum()``, and likewise for the
+        derivative, to round-off.
+
+        **Experimental.**
+
+        Parameters
+        ----------
+        side : str
+            ``"minus"`` or ``"plus"``.
+        value : torch.Tensor, optional
+            ``[..., F, Qf, *value_shape]``, the shape :meth:`value` returns;
+            real or complex.
+        derivative : torch.Tensor, optional
+            ``[..., F, Qf, *derivative_shape]``; real or complex.
+
+        Returns
+        -------
+        torch.Tensor
+            ``[..., n_dofs]`` on the evaluator's device, in the promotion of
+            its precision with the dtypes of the arguments given. Without
+            facets it is zero and still depends on the arguments.
+
+        Raises
+        ------
+        ValueError
+            For an invalid ``side`` and for ``"plus"`` when the trace holds a
+            boundary facet (as :meth:`value`), if neither argument is given,
+            for a wrong trailing shape, and when the leading dimensions of
+            the two arguments differ.
+        TypeError
+            For an argument that is not a tensor, or a boolean or integer
+            tensor.
+
+        Notes
+        -----
+        As :meth:`SpaceEvaluator.load`: the arguments are pulled back with the
+        transposes of the maps of the cell on ``side`` (the geometry that
+        :meth:`value` uses), contracted with the facet tables, facets grouped
+        as in :meth:`value`, and scattered out of place; no ``[F, Qf, nb,
+        ...]`` table is formed.
+
+        Examples
+        --------
+        .. code-block:: python
+
+            tr = V.trace(mesh.entities.interior_facets, quadrature_order=3)
+            flux = numerical_flux(tr.value(u, "minus"), tr.value(u, "plus"), tr.normal) * tr.FxW
+            r = tr.load("plus", value=flux) - tr.load("minus", value=flux)
+        """
+        side = self._check_side(side)
+        value, derivative, lead, dtype = self._load_arguments(value, derivative, self._n_facet,
+                                                              self.n_quadrature)
+        space, tables = self.space, self._working()
+        lead = tuple(lead)
+        geo, parts = None, []
+        if value is not None:
+            if space.mapping != "identity":
+                geo = self._map_geometry(side)
+                value = pull_value(space.mapping, value, geo)
+            table = tables["value_mm"]
+            parts.append((value.reshape(lead + (self._n_facet, table.shape[-1])), table))
+        if derivative is not None:
+            if geo is None:
+                geo = self._map_geometry(side)
+            derivative = pull_derivative(space.derivative, derivative, geo, space.dim, space._grad_extra)
+            table = tables["deriv_mm"]
+            parts.append((derivative.reshape(lead + (self._n_facet, table.shape[-1])), table))
+        return self._load_groups(parts, f"dofs_{side}", lead, dtype)
 
     def basis(self, side: str, index=None, derivative: bool = True) -> Dict[str, torch.Tensor]:
         r"""Mapped basis functions of the cell on one side, at the quadrature points of chosen facets.

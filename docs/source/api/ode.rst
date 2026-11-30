@@ -51,6 +51,14 @@ Built-in schemes
     :members:
     :show-inheritance:
 
+.. autoclass:: tensormesh.ode.SSPRK3
+    :members:
+    :show-inheritance:
+
+.. autoclass:: tensormesh.ode.RK4
+    :members:
+    :show-inheritance:
+
 .. autoclass:: tensormesh.ode.ImplicitLinearEuler
     :members:
     :show-inheritance:

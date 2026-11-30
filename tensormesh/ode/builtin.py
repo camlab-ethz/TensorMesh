@@ -50,6 +50,135 @@ class ExplicitEuler(ExplicitRungeKutta):
         b = torch.ones(1)
         super().__init__(a, b)
 
+
+def _check_rhs(f):
+    if f is not None and not callable(f):
+        raise TypeError(f"f must be a callable f(t, u) or None, got {type(f).__name__}")
+    return f
+
+
+class SSPRK3(ExplicitRungeKutta):
+    r"""The three-stage, third-order strong-stability-preserving Runge–Kutta scheme of Shu and Osher.
+
+    .. math::
+
+        \begin{array}{c|c}
+        \textbf{c} & \mathfrak{A} \\
+        \hline
+        & \textbf{b}^\top
+        \end{array}
+        =
+        \begin{array}{c|ccc}
+        0 & 0 & 0 & 0 \\
+        1 & 1 & 0 & 0 \\
+        \frac{1}{2} & \frac{1}{4} & \frac{1}{4} & 0 \\
+        \hline
+        & \frac{1}{6} & \frac{1}{6} & \frac{2}{3}
+        \end{array}
+
+    In Shu–Osher form, :math:`u^{(1)} = u + \tau f(t, u)`,
+    :math:`u^{(2)} = \frac{3}{4} u + \frac{1}{4}\left(u^{(1)} + \tau
+    f(t + \tau, u^{(1)})\right)`, :math:`\Psi^{t,t+\tau} u = \frac{1}{3} u +
+    \frac{2}{3}\left(u^{(2)} + \tau f(t + \frac{\tau}{2},
+    u^{(2)})\right)`: a convex combination of forward Euler steps, the usual
+    integrator of explicit discontinuous Galerkin schemes. The tableau is
+    stored in ``float64``.
+
+    Parameters
+    ----------
+    f : callable, optional
+        The right-hand side ``f(t, u)``; :meth:`forward` returns it. Without
+        it, override :meth:`forward` in a subclass (a subclass that does
+        ignores ``f``); with neither, :meth:`forward` returns ``u``.
+
+    Raises
+    ------
+    TypeError
+        If ``f`` is neither callable nor ``None``.
+
+    Examples
+    --------
+    .. code-block:: python
+
+        import torch
+        from tensormesh.ode import SSPRK3
+
+        stepper = SSPRK3(lambda t, u: -u)
+        u = torch.ones(3, dtype=torch.float64)
+        u = stepper.step(0.0, u, 0.1)          # ≈ exp(-0.1)
+    """
+    def __init__(self, f=None):
+        self.f = _check_rhs(f)                    # stored before the base constructor (and __post_init__)
+        a = torch.tensor([[0.0, 0.0, 0.0],
+                          [1.0, 0.0, 0.0],
+                          [0.25, 0.25, 0.0]], dtype=torch.float64)
+        b = torch.tensor([1.0 / 6.0, 1.0 / 6.0, 2.0 / 3.0], dtype=torch.float64)
+        super().__init__(a, b)
+
+    def forward(self, t, u):
+        r"""``f(t, u)`` if ``f`` was given, else ``u`` (the base right-hand side)."""
+        if self.f is None:
+            return super().forward(t, u)
+        return self.f(t, u)
+
+
+class RK4(ExplicitRungeKutta):
+    r"""The classical four-stage, fourth-order Runge–Kutta scheme.
+
+    .. math::
+
+        \begin{array}{c|c}
+        \textbf{c} & \mathfrak{A} \\
+        \hline
+        & \textbf{b}^\top
+        \end{array}
+        =
+        \begin{array}{c|cccc}
+        0 & 0 & 0 & 0 & 0 \\
+        \frac{1}{2} & \frac{1}{2} & 0 & 0 & 0 \\
+        \frac{1}{2} & 0 & \frac{1}{2} & 0 & 0 \\
+        1 & 0 & 0 & 1 & 0 \\
+        \hline
+        & \frac{1}{6} & \frac{1}{3} & \frac{1}{3} & \frac{1}{6}
+        \end{array}
+
+    The tableau is stored in ``float64``.
+
+    Parameters
+    ----------
+    f : callable, optional
+        The right-hand side ``f(t, u)``, as in :class:`SSPRK3`.
+
+    Raises
+    ------
+    TypeError
+        If ``f`` is neither callable nor ``None``.
+
+    Examples
+    --------
+    .. code-block:: python
+
+        import torch
+        from tensormesh.ode import RK4
+
+        u = RK4(lambda t, u: torch.cos(t) * u).step(0.0, torch.ones(2, dtype=torch.float64), 0.1)
+    """
+    def __init__(self, f=None):
+        self.f = _check_rhs(f)
+        a = torch.tensor([[0.0, 0.0, 0.0, 0.0],
+                          [0.5, 0.0, 0.0, 0.0],
+                          [0.0, 0.5, 0.0, 0.0],
+                          [0.0, 0.0, 1.0, 0.0]], dtype=torch.float64)
+        b = torch.tensor([1.0 / 6.0, 1.0 / 3.0, 1.0 / 3.0, 1.0 / 6.0], dtype=torch.float64)
+        super().__init__(a, b)
+
+    def forward(self, t, u):
+        r"""``f(t, u)`` if ``f`` was given, else ``u`` (the base right-hand side)."""
+        if self.f is None:
+            return super().forward(t, u)
+        return self.f(t, u)
+
+
 class ImplicitLinearEuler(ImplicitLinearRungeKutta):
     r"""
     .. math::

@@ -65,6 +65,8 @@ class ExplicitRungeKutta:
         self.b = b
         self.c = a.sum(dim=1)
         self.s = b.shape[0]
+        # the non-zero pattern of the tableau, read once: step skips the zero coefficients
+        self._nonzero = ((a != 0).tolist(), (b != 0).tolist())
         self.__post_init__()
 
     def __post_init__(self):
@@ -88,10 +90,11 @@ class ExplicitRungeKutta:
 
         Parameters
         ----------
-        t : float
-            Current time.
+        t : float or torch.Tensor
+            Current time; :meth:`step` passes a 0-d tensor.
         u : torch.Tensor
-            State of shape ``[D]`` where ``D`` is the spatial dimension.
+            State, of the shape of the ``u0`` given to :meth:`step` (any
+            shape).
 
         Returns
         -------
@@ -108,37 +111,60 @@ class ExplicitRungeKutta:
             k_i &= f\!\left(t_0 + c_i\,\tau,\ u_0 + \tau \sum_{j=1}^{s} a_{ij}\,k_j\right) \\
             \Psi^{t_0,\,t_0 + \tau} u_0 &= u_0 + \tau \sum_{i=1}^{s} b_i\,k_i
 
+        The stages are combined out of place, so a step is differentiable,
+        also twice, with respect to ``u0``, ``dt`` and whatever
+        :meth:`forward` depends on, and ``u0`` may have any shape (0-d
+        included). Terms with a zero coefficient ``a_ij`` or ``b_i`` are
+        skipped.
+
         Parameters
         ----------
-        t0 : float
+        t0 : float or torch.Tensor
             Initial time.
         u0 : torch.Tensor
-            Initial state of shape ``[D]``.
-        dt : float
+            Initial state, any shape; :meth:`forward` receives and returns
+            that shape.
+        dt : float or torch.Tensor
             Time step :math:`\tau`.
 
         Returns
         -------
         torch.Tensor
             State at time :math:`t_0 + \mathrm{d}t`, same shape as ``u0``.
+
+        Notes
+        -----
+        The tableau is converted to the dtype and device of ``u0``; the stage
+        times ``t0 + c_i * dt`` are 0-d tensors of that dtype on that device.
         """
-        assert u0.dim() == 1, f"expected u0 to be 1D tensor, got {u0.dim()}"
         a = self.a.type(u0.dtype).to(u0.device)
         b = self.b.type(u0.dtype).to(u0.device)
         c = self.c.type(u0.dtype).to(u0.device)
-        D = u0.shape[0]
+        pattern = self.__dict__.get("_nonzero")
+        if pattern is None:              # a subclass that set a and b without the base constructor
+            pattern = self._nonzero = ((self.a != 0).tolist(), (self.b != 0).tolist())
+        a_nonzero, b_nonzero = pattern
         h = dt
-        k = torch.zeros((self.s, D), dtype=u0.dtype, device=u0.device)
+        k = []
         for i in range(self.s):
-            ci = c[i]
-
-            if i == 0:
-                f = self.forward(t0 + ci * h, u0)
+            terms = [a[i, j] * k[j] for j in range(i) if a_nonzero[i][j]]
+            if terms:
+                u = u0 + h * _sum(terms)
             else:
-                f = self.forward(t0 + ci * h, u0 + h * a[i, :i] @ k[:i])
-            k[i] += f
-        u = u0 + h * b @ k
-        return u
-    
+                u = u0
+            k.append(self.forward(t0 + c[i] * h, u))
+        terms = [b[i] * k[i] for i in range(self.s) if b_nonzero[i]]
+        if not terms:
+            return u0
+        return u0 + h * _sum(terms)
+
+
+def _sum(terms):
+    """The sum of a non-empty list of tensors, out of place, in the order given."""
+    total = terms[0]
+    for term in terms[1:]:
+        total = total + term
+    return total
+
 
 
