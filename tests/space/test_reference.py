@@ -1462,3 +1462,258 @@ def test_reference_facet_bilinear_assembler_conventions(name):
             b = fa_cls.from_mesh(mesh, boundary_mask=selector, **kw)(point_data={"rho": rho})
             close(b, R.facet_place_vector(b_local, cd, t["cells"], N), rtol=1e-12, atol=1e-12,
                   what="FacetAssembler, %s, order %s" % (selector, order))
+
+
+# ======================================================================================
+# unit 4 (em-slice design, draft 3): the reference machinery of test_forms.py, test_ports.py and
+# test_waveguide_example.py
+# ======================================================================================
+# catches: a comparison helper that cannot compare a lazily conjugated tensor (x.conj(), as autograd returns for
+# some complex gradients: view_as_real raises on it) or that drops the conjugation when it resolves it
+def test_reference_close_accepts_conjugate_views():
+    z = torch.tensor([1 + 2j, -0.5 + 0.25j], dtype=torch.complex128)
+    zc = torch.tensor([1 - 2j, -0.5 - 0.25j], dtype=torch.complex128)
+    assert z.conj().is_conj()
+    close(z.conj(), zc, rtol=0, atol=0)
+    close(zc, z.conj(), rtol=0, atol=0)
+    close(z.conj(), z.conj(), rtol=0, atol=0)
+    with pytest.raises(AssertionError):
+        close(z.conj(), z)
+
+
+# catches: a component formula of the tangential trace with another sign or order: against torch.linalg.cross in
+# 3-D, and in 2-D against the third component of the cross product of the embedded vectors and the existing
+# reference (n[0] E[1] - n[1] E[0] = E . t, t = (-n[1], n[0])); tan_point the same at one point
+def test_reference_tangential_components():
+    gen = torch.Generator().manual_seed(500)
+    n3, E3 = torch.randn(7, 3, generator=gen, dtype=DT), torch.randn(7, 3, generator=gen, dtype=DT)
+    close(R.tangential_components(n3, E3), torch.linalg.cross(n3, E3), rtol=1e-15, atol=1e-15)
+    close(R.tan_point(n3[0], E3[0]), torch.linalg.cross(n3[0], E3[0]), rtol=1e-15, atol=1e-15)
+    n2, E2 = torch.randn(7, 2, generator=gen, dtype=DT), torch.randn(7, 2, generator=gen, dtype=DT)
+    z = torch.zeros(7, 1, dtype=DT)
+    close(R.tangential_components(n2, E2), torch.linalg.cross(torch.cat([n2, z], 1), torch.cat([E2, z], 1))[:, 2],
+          rtol=1e-15, atol=1e-15)
+    close(R.tangential_components(n2, E2), R.tangential(n2, E2), rtol=1e-15, atol=1e-15)
+    close(R.tan_point(n2[0], E2[0]), R.tangential(n2[0], E2[0]), rtol=1e-15, atol=1e-15)
+
+
+_TE_Q = torch.tensor(R._rotation((1.0, -2.0, 0.5), 0.9), dtype=DT)
+_TE_CORNER = torch.tensor([0.3, -0.2, 0.5], dtype=DT)
+
+
+# catches: a TE_mn reference profile without the properties the feature tests demand of rectangular_te --
+# tangential to the plane, the component along each wall zero on that wall, divergence-free in the plane and
+# -lap e = kc^2 e by the central differences of test_ports.py (here to 1e-5 of the scales, the tests use 1e-3: the
+# differences themselves are that accurate), the values TE10 = -(1/a) sin(pi s/a) v^ and TE11(a/4, b/4) =
+# (1/(2b)) u^ - (1/(2a)) v^; and controls: the profile with the relative sign flipped has a divergence of the order
+# kc max|e| (so the property test fixes the sign), the formula with a and b swapped violates a wall condition
+@pytest.mark.parametrize("m, n", [(1, 0), (0, 1), (2, 0), (1, 1), (2, 1)])
+def test_reference_te_profile(m, n):
+    a, b = 0.7, 0.45
+    e, kc, (c0, uh, vh, a_, b_) = R.te_profile(m, n, _TE_CORNER, a * _TE_Q[:, 0], b * _TE_Q[:, 1])
+    assert abs(a_ - a) < 1e-15 and abs(b_ - b) < 1e-15 and abs(kc - math.hypot(m * math.pi / a, n * math.pi / b)) < 1e-13
+    gen = torch.Generator().manual_seed(501)
+    s, t = 0.01 + (a - 0.02) * torch.rand(200, generator=gen, dtype=DT), 0.01 + (b - 0.02) * torch.rand(200, generator=gen,
+                                                                                                         dtype=DT)
+    x = c0 + s[:, None] * uh + t[:, None] * vh
+    vals = e(x)
+    scale = float(vals.abs().max())
+    close(vals @ _TE_Q[:, 2], torch.zeros(200, dtype=DT), atol=1e-15, what="tangential to the plane")
+    for ss, tt, comp in ((0 * s, t, vh), (a + 0 * s, t, vh), (s, 0 * t, uh), (s, b + 0 * t, uh)):
+        close(e(c0 + ss[:, None] * uh + tt[:, None] * vh) @ comp, torch.zeros(200, dtype=DT), atol=1e-14,
+              what="the wall component")
+    h = 1e-3 * min(a, b)
+    div, lap = R.plane_fd(e, x, uh, vh, h)
+    assert float(div.abs().max()) <= 1e-5 * kc * scale, float(div.abs().max()) / (kc * scale)
+    close(-lap, kc ** 2 * vals, rtol=0, atol=1e-5, what="-lap e = kc^2 e")
+    if (m, n) == (1, 0):
+        close(e(c0 + 0.5 * a * uh + 0.3 * b * vh), -(1 / a) * vh, rtol=1e-14, atol=1e-15, what="TE10 at s = a/2")
+    if (m, n) == (1, 1):
+        close(e(c0 + 0.25 * a * uh + 0.25 * b * vh), (0.5 / b) * uh - (0.5 / a) * vh, rtol=1e-14, atol=1e-15,
+              what="TE11 at (a/4, b/4)")
+    if m and n:
+        flipped = lambda y: e(y) - 2 * (e(y) @ vh)[..., None] * vh      # noqa: E731  (the + variant of the formula)
+        div_f, _ = R.plane_fd(flipped, x, uh, vh, h)
+        assert float(div_f.abs().max()) > 0.1 * kc * scale, "control: the flipped sign is not divergence-free"
+
+    def swapped(y):
+        sy, ty = (y - c0) @ uh, (y - c0) @ vh
+        return ((n / a) * torch.cos(m * math.pi * sy / b) * torch.sin(n * math.pi * ty / a))[..., None] * uh \
+            - ((m / b) * torch.sin(m * math.pi * sy / b) * torch.cos(n * math.pi * ty / a))[..., None] * vh
+    walls = [(swapped(c0 + a * uh + t[:, None] * vh) @ vh).abs().max(), (swapped(c0 + s[:, None] * uh + b * vh) @ uh).abs().max()]
+    assert max(float(w) for w in walls) > 1e-2, "control: a and b swapped violate a wall condition"
+
+
+# catches: closed-form S-parameters that differ from an independent solve of the four interface conditions
+# (plug_sparams_by_matching) at real, lossy, gain and evanescent plugs, off-centre; that are not lossless for a
+# real eps_r or do not lose power for Im eps_r < 0; an empty guide that is not (0, e^{-i beta1 L}) or differs from
+# eps_r = 1; and controls for the feature tests: the principal branch overflows for a thick evanescent plug
+# (alpha d > 710) where mine is finite with S21 = 0 and |S11| = 1; the factor of a centred plug, c = 3e8 and float32
+# frequencies give values that differ from mine far beyond the tolerances of the tests
+def test_reference_plug_sparams():
+    a, L = 0.02, 0.03
+    freqs = [8.1e9, 9e9, 10e9, 11e9]
+    for eps_r, plug in ((1.5, (0.005, 0.015)), (1.5 - 0.4j, (0.005, 0.015)), (0.3, (0.005, 0.015)),
+                        (4.0, (0.002, 0.021)), (1.5 + 0.2j, (0.012, 0.027)), (2.2, (0.004, 0.009))):
+        S11, S21 = R.plug_sparams(a, L, freqs, eps_r, plug)
+        assert S11.dtype == torch.complex128 and S21.dtype == torch.complex128
+        for i, f in enumerate(freqs):
+            m11, m21 = R.plug_sparams_by_matching(a, L, f, eps_r, plug)
+            close(S11[i], torch.tensor(m11, dtype=torch.complex128), rtol=1e-10, atol=1e-12,
+                  what="S11 vs the interface conditions, eps_r %s" % eps_r)
+            close(S21[i], torch.tensor(m21, dtype=torch.complex128), rtol=1e-10, atol=1e-12,
+                  what="S21 vs the interface conditions, eps_r %s" % eps_r)
+        p = R.power(S11, S21)
+        if isinstance(eps_r, float):
+            close(p, torch.ones(len(freqs), dtype=DT), rtol=1e-12, atol=1e-12, what="lossless")
+        elif eps_r.imag < 0:
+            assert bool((p < 1).all())
+        else:
+            assert bool((p > 1).all())
+    E11, E21 = R.plug_sparams(a, L, freqs)
+    k0 = 2 * math.pi * torch.tensor(freqs, dtype=DT) / R.C0
+    beta1 = torch.sqrt(k0 ** 2 - (math.pi / a) ** 2)
+    close(E11, torch.zeros(len(freqs), dtype=torch.complex128), atol=0)
+    close(E21, torch.exp(-1j * beta1 * L), rtol=1e-14, atol=1e-14)
+    U11, U21 = R.plug_sparams(a, L, freqs, 1.0, (0.005, 0.015))
+    close(U11, E11, atol=1e-14)
+    close(U21, E21, rtol=1e-13, atol=1e-13)
+    Lg, plug, f = 12.0, (1.0, 11.0), 8e9
+    S11, S21 = R.plug_sparams(a, Lg, [f], 0.1, plug)
+    assert bool(torch.isfinite(torch.view_as_real(S11)).all()) and float(S21.abs()) == 0.0
+    close(S11.abs(), torch.ones(1, dtype=DT), rtol=1e-14, atol=1e-14)
+    k0, kc = 2 * math.pi * f / R.C0, math.pi / a
+    principal = torch.sqrt(torch.tensor(complex(0.1 * k0 ** 2 - kc ** 2), dtype=torch.complex128))
+    assert principal.imag > 0, "control: the principal root of a negative radicand has Im > 0"
+    P = torch.exp(-1j * principal * (plug[1] - plug[0]))
+    assert not bool(torch.isfinite(torch.view_as_real(P)).all()), "control: the principal branch overflows"
+    z1, z2 = 0.005, 0.015
+    S11, S21 = R.plug_sparams(a, L, freqs, 1.5, (z1, z2))
+    centred = S11 * torch.exp(2j * beta1 * z1) * torch.exp(-1j * beta1 * (L - (z2 - z1)))
+    assert float((centred - S11).abs().max()) > 1e-2, "control: the factor of a centred plug differs"
+    k3 = 2 * math.pi * torch.tensor(freqs, dtype=DT) / 3e8
+    b3 = torch.sqrt(k3 ** 2 - (math.pi / a) ** 2)
+    assert float((torch.exp(-1j * b3 * L) - E21).abs().max()) > 1e-4, "control: c = 3e8 differs"
+    F11, F21 = R.plug_sparams(a, L, torch.tensor(freqs, dtype=torch.float32), 1.5, (z1, z2))
+    assert float((F21 - S21).abs().max()) > 1e-9, "control: float32 frequencies differ"
+
+
+# catches: an autograd path through my closed form that differs from central finite differences (the branch
+# selection by torch.where must keep the derivative), for a real and a complex eps_r
+@pytest.mark.parametrize("eps0", [1.5, 1.5 - 0.4j, 0.3])
+def test_reference_plug_sparams_gradient(eps0):
+    a, L, freqs, plug = 0.02, 0.03, [9e9, 10e9], (0.005, 0.015)
+    dtype = torch.complex128 if isinstance(eps0, complex) else DT
+    eps = torch.tensor(eps0, dtype=dtype, requires_grad=True)
+    S11, S21 = R.plug_sparams(a, L, freqs, eps, plug)
+    g, = torch.autograd.grad((S21.abs() ** 2).sum() + S11.real.sum(), eps)
+
+    def at(e):
+        s11, s21 = R.plug_sparams(a, L, freqs, torch.tensor(e, dtype=dtype), plug)
+        return float((s21.abs() ** 2).sum() + s11.real.sum())
+    h = 1e-6
+    fd = (at(eps0 + h) - at(eps0 - h)) / (2 * h)
+    if dtype.is_complex:
+        fd = complex(fd, (at(eps0 + 1j * h) - at(eps0 - 1j * h)) / (2 * h))
+    close(g, torch.tensor(fd, dtype=dtype), rtol=1e-7, atol=1e-9, what="autograd vs finite differences")
+    assert abs(fd) > 1e-2
+
+
+# catches: a reference port vector or norm that is not int (n x e) . (n x phi) and int |n x e|^2: on the planar port
+# y_0 = 0 of a rotated box (measure a b), for a linear profile e (exact at order 2): c . E_h = a b (n x e(centroid)) .
+# (n x g) for the interpolant E_h of a constant g (constants are in N1curl), m = int |n x e|^2 in closed form; the
+# TE10 norm b / (2 a) of the continuous mode approached under refinement; e + s n gives the same c and m
+def test_reference_port_reference():
+    lengths = (0.6, 1.0, 0.7)
+    a, b = lengths[1], lengths[2]
+    gen = torch.Generator().manual_seed(502)
+    e0, G, g = (torch.randn(3, generator=gen, dtype=DT), torch.randn(3, 3, generator=gen, dtype=DT),
+                torch.randn(3, generator=gen, dtype=DT))
+    norms = []
+    for k in (2, 4):
+        mesh, Q, b0 = R.box_grid(3, (k,), lengths, seed=503 + k)
+        port, _, _ = R.guide_facets(mesh, lengths[0], axis=0, frame=(Q, b0))
+        V = R.api("FunctionSpace")(mesh, family="N1curl", degree=1)
+        centroid = b0 + Q[:, 1] * a / 2 + Q[:, 2] * b / 2
+        lin = lambda x: e0.to(x) + (x - centroid.to(x)) @ G.T.to(x)        # noqa: E731
+        c, m = R.port_reference(mesh, V.cell_dofs, V.n_dofs, port, lin)
+        nrm = -Q[:, 0]
+        Eh = V.interpolate(lambda x: g.to(x).expand(x.shape[0], 3))
+        close(c @ Eh, a * b * torch.linalg.cross(nrm, e0) @ torch.linalg.cross(nrm, g), rtol=1e-12, atol=1e-12,
+              what="c . E_h for a linear profile")
+        Nx = torch.linalg.cross(nrm.expand(3, 3), torch.eye(3, dtype=DT)).T             # Nx v = n x v
+        second = a * b * (a ** 2 / 12 * torch.outer(Q[:, 1], Q[:, 1]) + b ** 2 / 12 * torch.outer(Q[:, 2], Q[:, 2]))
+        m_exact = a * b * float(torch.linalg.cross(nrm, e0) @ torch.linalg.cross(nrm, e0)) \
+            + float(torch.trace(G.T @ Nx.T @ Nx @ G @ second))
+        close(m, torch.tensor(m_exact, dtype=DT), rtol=1e-12, atol=1e-12, what="m for a linear profile")
+        s_fn = lambda x: torch.sin(2 * x[..., 1]) + 0.5                       # noqa: E731
+        c2, m2 = R.port_reference(mesh, V.cell_dofs, V.n_dofs, port, lambda x: lin(x) + s_fn(x)[..., None] * nrm.to(x))
+        close(c2, c, rtol=1e-13, atol=1e-13, what="c with a normal part")
+        close(m2, m, rtol=1e-13, atol=1e-13, what="m with a normal part")
+        te10 = R.te_profile(1, 0, b0, Q[:, 1] * a, Q[:, 2] * b)[0]
+        norms.append(float(R.port_reference(mesh, V.cell_dofs, V.n_dofs, port, te10)[1]))
+    exact = b / (2 * a)
+    errors = [abs(v - exact) / exact for v in norms]
+    assert errors[1] < errors[0] and errors[1] < 5e-2, errors
+
+
+# catches: guide_facets, plug_cells, box_counts and kuhn_box that are not what the feature tests assume: on my own
+# Kuhn box with the grid of box_counts (planes of a slab), the port facets are the 2 nx ny triangles of each end, the
+# walls the remaining 4 (nx + ny) nz, each in its plane; plug_cells selects the 6 nx ny cells of each slab layer and
+# rejects a slab whose planes cut cells; the box is conforming (4 (nx ny + nx nz + ny nz) boundary facets) with
+# measure a b L, also shuffled; box_counts uses max(1, round(l n / a)) per interval
+@pytest.mark.parametrize("seed", [None, 504])
+def test_reference_kuhn_box_and_selections(seed):
+    a, b, L, n, plug = 0.02, 0.01, 0.03, 4, (0.005, 0.015)
+    nx, ny, zs = R.box_counts(a, b, L, n, plug)
+    assert (nx, ny, len(zs) - 1) == (4, 2, 6)
+    close(torch.tensor(zs, dtype=DT), torch.tensor([0, 0.005, 0.01, 0.015, 0.02, 0.025, 0.03], dtype=DT), atol=1e-15)
+    assert R.box_counts(1.0, 2.5, 0.7, 2, (0.1, 0.4))[2] == [0.0, 0.1, 0.4, 0.7]
+    mesh = R.kuhn_box(np.linspace(0, a, nx + 1), np.linspace(0, b, ny + 1), zs, seed=seed)
+    ent = mesh.entities
+    nz = len(zs) - 1
+    assert ent.n_cell == 6 * nx * ny * nz
+    assert len(ent.boundary_facets) == 4 * (nx * ny + nx * nz + ny * nz)
+    close(R.cell_volumes(mesh).sum(), torch.tensor(a * b * L, dtype=DT), rtol=1e-12, atol=0)
+    if seed is not None:
+        xi, _ = R.own_rule(3, 2)
+        _, J = R.Geometry(mesh).map(xi)
+        assert set(torch.sign(torch.linalg.det(J[:, 0])).tolist()) == {-1.0, 1.0}
+    p1, p2, walls = R.guide_facets(mesh, L, axis=2)
+    assert len(p1) == len(p2) == 2 * nx * ny and len(walls) == 4 * (nx + ny) * nz
+    corners = mesh.points.detach().to(DT)[ent.facets.cpu()]
+    assert bool((corners[p1][..., 2].abs() < 1e-12).all()) and bool(((corners[p2][..., 2] - L).abs() < 1e-12).all())
+    inside = R.plug_cells(mesh, plug[0], plug[1], L)
+    assert int(inside.sum()) == 6 * nx * ny * 2
+    with pytest.raises(AssertionError):
+        R.plug_cells(mesh, 0.006, 0.015, L)
+
+
+# catches: a hand-made pipeline that is not a valid discrete reference: on my own Kuhn boxes the plug S-parameters
+# converge to my closed form (the errors decrease from n = 4 to 8, as test_plug_converges expects of the feature),
+# the discrete power is <= 1 + 1e-10 for a real eps_r (section 3.4) and below the lossless value for a lossy plug;
+# the result does not depend on the numbering or on the orientation of the cells (shuffled vs ordered box: equal to
+# round-off, 1e-10)
+@R.needs_facet
+def test_reference_hand_made_pipeline():
+    a, b, L, plug, freqs = 0.02, 0.01, 0.03, (0.005, 0.015), [9e9, 11e9]
+    for eps_r in (1.5, 1.5 - 0.4j):
+        R11, R21 = R.plug_sparams(a, L, freqs, eps_r, plug)
+        errors = []
+        for n in (4, 8):
+            nx, ny, zs = R.box_counts(a, b, L, n, plug)
+            mesh = R.kuhn_box(np.linspace(0, a, nx + 1), np.linspace(0, b, ny + 1), zs)
+            S11, S21 = R.hand_made_sweep(mesh, a, b, L, freqs, eps_r, plug)
+            if isinstance(eps_r, float):
+                assert bool((R.power(S11, S21) <= 1 + 1e-10).all())
+            else:
+                assert bool((R.power(S11, S21) < 0.95).all())
+            errors.append(max(float((S11 - R11).abs().max()), float((S21 - R21).abs().max())))
+            if n == 4:
+                T11, T21 = R.hand_made_sweep(R.kuhn_box(np.linspace(0, a, nx + 1), np.linspace(0, b, ny + 1), zs,
+                                                        seed=505), a, b, L, freqs, eps_r, plug)
+                close(torch.stack([T11, T21]), torch.stack([S11, S21]), rtol=1e-10, atol=1e-10,
+                      what="shuffled vs ordered Kuhn box")
+        print("[measure] hand-made pipeline, eps_r %s: max |S - S_analytic| at n = 4, 8: %s" % (eps_r, errors))
+        # measured (job 4071741): real 1.00e-1 -> 2.38e-2, lossy 9.2e-2 -> 2.24e-2 (rate 2.1)
+        assert errors[1] < 0.5 * errors[0] and errors[1] < 8e-2, errors

@@ -41,14 +41,24 @@ Contents
   normal at every point) and the mapped bases, point data and fields of the cell behind each facet,
   for a dense reference assembler on facets (facet_place); the tangential trace; parallelotopes with
   known faces and rotated boxes for the identities and the waveguide problems.
+* The ready-made electromagnetic forms, wave ports and the waveguide example (unit 4, em-slice design
+  draft 3): the guards that skip their tests while ``from tensormesh.space import WavePort`` raises
+  ImportError (and neither forms.py nor ports.py exists) or while examples/maxwell/waveguide_sparams.py does
+  not exist, and the loader of the example; my own TE_mn profile of a rectangle and finite differences in
+  its plane; my own S-parameters of a guide with a dielectric plug (closed form, and an independent solve
+  of the interface conditions); my dense reference of the port vector and norm; my own selection of port,
+  wall and plug cells by coordinates; the two-port pipeline of section 2.3 written with hand-made
+  integrands on the real assemblers of units 2 and 3 (the discrete reference of the S-parameters).
 
 Only mesh infrastructure of TensorMesh is used: ``Mesh``, ``mesh.entities`` (section 3.1, with
 its own tests in tests/mesh/test_entities.py), and the ``Element`` tables (``edge``, ``face``,
-``classify_nodes``, ``get_basis``, ``get_quadrature``).
+``classify_nodes``, ``get_basis``, ``get_quadrature``); the unit-4 discrete reference uses the assemblers of
+units 2 and 3 through their public interface, with integrands of my own.
 """
 import itertools
 import math
 import os
+import sys
 
 import meshio
 import numpy as np
@@ -129,8 +139,9 @@ def close(actual, expected, rtol=1e-10, atol=1e-10, what="", nonfinite=False):
     assert tuple(actual.shape) == tuple(expected.shape), \
         "%s: shape %s, expected %s" % (what, tuple(actual.shape), tuple(expected.shape))
     cplx = actual.is_complex() or expected.is_complex()
-    a = actual.detach().cpu().to(torch.complex128 if cplx else DT)
-    b = expected.detach().cpu().to(a.dtype)
+    # resolve_conj: a lazily conjugated tensor (x.conj(), some autograd results) cannot be viewed as real
+    a = actual.detach().cpu().to(torch.complex128 if cplx else DT).resolve_conj()
+    b = expected.detach().cpu().to(a.dtype).resolve_conj()
     if a.numel() == 0:
         return
     ra = torch.view_as_real(a.contiguous()) if cplx else a   # componentwise views for the checks
@@ -2255,3 +2266,360 @@ def boundary_facets_where(mesh, predicate, Q=None, b=None):
     if Q is not None:
         c = (c - b) @ Q
     return bf[predicate(c)]
+
+
+# ======================================================================================
+# unit 4: ready-made electromagnetic forms, wave ports, the waveguide example (em-slice design, draft 3)
+# ======================================================================================
+C0 = 299_792_458.0          # the speed of light in m/s, exactly (constraint 5)
+
+
+def _find_em():
+    """(WavePort, None), or (None, None) while the feature does not exist, or (None, error).
+
+    Section 4 of the em-slice design puts the feature in ``tensormesh/space/forms.py`` and ``ports.py``. An
+    ImportError of ``from tensormesh.space import WavePort`` while neither file exists means "not implemented
+    yet"; with one of them present it is the feature's failure, kept to fail every test that asks for the
+    feature. Any other exception propagates (collection error)."""
+    try:
+        from tensormesh.space import WavePort
+    except ImportError as error:
+        here = os.path.dirname(getattr(tm_space, "__file__", None) or "")
+        if tm_space is not None and any(os.path.exists(os.path.join(here, f)) for f in ("ports.py", "forms.py")):
+            return None, error
+        return None, None
+    return WavePort, None
+
+
+_EM_PORT, _EM_ERROR = _find_em()
+HAVE_EM = _EM_PORT is not None or _EM_ERROR is not None
+needs_em = pytest.mark.skipif(
+    not HAVE_EM, reason="feature not implemented yet: `from tensormesh.space import WavePort` raises ImportError "
+                        "and there is no tensormesh/space/ports.py")
+
+
+def em(name):
+    """An export of unit 4 from tensormesh.space (section 2: tangential, CurlCurl, VectorMass, TimeHarmonicMaxwell,
+    TangentialMass, FacetLoad, WavePort, rectangular_te). A missing export next to an existing ports.py / forms.py,
+    or a module that does not import, fails the test; it never skips."""
+    if _EM_ERROR is not None:
+        pytest.fail("tensormesh/space/ports.py or forms.py exists, but WavePort cannot be imported: %r" % (_EM_ERROR,))
+    return api(name)
+
+
+EXAMPLE_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))),
+                           "examples", "maxwell")
+EXAMPLE_FILE = os.path.join(EXAMPLE_DIR, "waveguide_sparams.py")
+HAVE_EXAMPLE = os.path.exists(EXAMPLE_FILE)
+needs_example = pytest.mark.skipif(
+    not HAVE_EXAMPLE, reason="feature not implemented yet: there is no examples/maxwell/waveguide_sparams.py")
+_EXAMPLE = {}
+
+
+def example():
+    """The example module, imported once the way tests/assemble/test_helmholtz_example.py imports its example (its
+    directory on sys.path); an import error fails the test, it never skips."""
+    if "module" not in _EXAMPLE:
+        if EXAMPLE_DIR not in sys.path:
+            sys.path.insert(0, EXAMPLE_DIR)
+        import waveguide_sparams
+        assert os.path.samefile(waveguide_sparams.__file__, EXAMPLE_FILE), \
+            "another module named waveguide_sparams was imported: %s" % waveguide_sparams.__file__
+        _EXAMPLE["module"] = waveguide_sparams
+    return _EXAMPLE["module"]
+
+
+def tan_point(n, E):
+    """The tangential trace inside an integrand (one point): n[0] E[1] - n[1] E[0] (2-D), n x E (3-D)."""
+    if E.shape[-1] == 2:
+        return n[0] * E[1] - n[1] * E[0]
+    return torch.linalg.cross(n, E)
+
+
+def tangential_components(n, E):
+    """n x E written out component by component (3-D: (n1 E2 - n2 E1, n2 E0 - n0 E2, n0 E1 - n1 E0); 2-D: the
+    third component n0 E1 - n1 E0), for tensors [..., D] of one shape; my own, without torch.linalg.cross."""
+    if E.shape[-1] == 2:
+        return n[..., 0] * E[..., 1] - n[..., 1] * E[..., 0]
+    return torch.stack([n[..., 1] * E[..., 2] - n[..., 2] * E[..., 1],
+                        n[..., 2] * E[..., 0] - n[..., 0] * E[..., 2],
+                        n[..., 0] * E[..., 1] - n[..., 1] * E[..., 0]], -1)
+
+
+# --------------------------------------------------------------------------------------
+# the TE_mn profile of a rectangle (section 2.2, item 10.8)
+# --------------------------------------------------------------------------------------
+def te_profile(m, n, corner, u, v):
+    """My own TE_mn profile of the rectangle with one corner at ``corner`` and edge vectors u, v (orthogonal):
+    with a = |u|, b = |v|, s = (x - corner) . u^, t = (x - corner) . v^,
+
+        e = (n/b) cos(m pi s/a) sin(n pi t/b) u^ - (m/a) sin(m pi s/a) cos(n pi t/b) v^
+
+    (the sign and scale of section 2.2, normative by item 10.8; re-derived: e is proportional to z^ x grad_t psi
+    for the potential psi = cos(m pi s/a) cos(n pi t/b), divided by pi), and kc = sqrt((m pi/a)^2 + (n pi/b)^2).
+    Returns (e, kc, (corner, u^, v^, a, b)); e(x [..., 3]) is computed in the dtype and on the device of x and is
+    differentiable in x."""
+    c0 = torch.as_tensor(corner, dtype=DT).reshape(3)
+    u = torch.as_tensor(u, dtype=DT).reshape(3)
+    v = torch.as_tensor(v, dtype=DT).reshape(3)
+    a, b = float(u.norm()), float(v.norm())
+    uh, vh = u / a, v / b
+
+    def e(x):
+        cc, uu, vv = c0.to(x), uh.to(x), vh.to(x)
+        s = ((x - cc) * uu).sum(-1)
+        t = ((x - cc) * vv).sum(-1)
+        fs = (n / b) * torch.cos(m * math.pi * s / a) * torch.sin(n * math.pi * t / b)
+        ft = -(m / a) * torch.sin(m * math.pi * s / a) * torch.cos(n * math.pi * t / b)
+        return fs[..., None] * uu + ft[..., None] * vv
+    kc = math.sqrt((m * math.pi / a) ** 2 + (n * math.pi / b) ** 2)
+    return e, kc, (c0, uh, vh, a, b)
+
+
+def plane_fd(e, x, uh, vh, h):
+    """Central differences of step h along u^ and v^ of a profile e at points x [N, 3], in float64: the
+    divergence in the plane d(e . u^)/ds + d(e . v^)/dt [N] and the Laplacian in the plane d2e/ds2 + d2e/dt2
+    [N, 3]."""
+    x = x.to(DT)
+    uh, vh = uh.to(DT), vh.to(DT)
+    ep_u, em_u, ep_v, em_v = (e(x + h * uh).to(DT), e(x - h * uh).to(DT), e(x + h * vh).to(DT), e(x - h * vh).to(DT))
+    div = ((ep_u - em_u) @ uh + (ep_v - em_v) @ vh) / (2 * h)
+    lap = (ep_u + em_u + ep_v + em_v - 4 * e(x).to(DT)) / h ** 2
+    return div, lap
+
+
+# --------------------------------------------------------------------------------------
+# S-parameters of a rectangular guide with a dielectric plug (section 2.4, section 3 items 3 and 4)
+# --------------------------------------------------------------------------------------
+def _eps_complex(eps_r):
+    """eps_r as a complex128 tensor: a tensor keeps its graph, a Python number keeps double precision."""
+    if isinstance(eps_r, torch.Tensor):
+        return eps_r.to(torch.complex128)
+    return torch.tensor(complex(eps_r), dtype=torch.complex128)
+
+
+def plug_sparams(a, L, freqs, eps_r=1.0, plug=None):
+    """My own S11, S21 (complex128 [n]) of the TE10 mode at the port planes z = 0 and z = L of a guide of width a,
+    empty or with a plug of relative permittivity eps_r in z1 < z < z2, time convention e^{+i omega t}.
+
+    Derived for these tests (it agrees with section 2.4 and both reviews): TE impedance omega mu / beta, so
+    Gamma = (beta1 - beta2) / (beta1 + beta2) for E; the slab between the planes gives R = Gamma (1 - P^2) /
+    (1 - Gamma^2 P^2) at z1 and T = P (1 - Gamma^2) / (1 - Gamma^2 P^2) from z1 to z2, P = e^{-i beta2 d}; the
+    planes shift by e^{-2 i beta1 z1} (reflection, there and back over z1) and e^{-i beta1 (L - d)} (the empty
+    lengths z1 and L - z2 together). beta2 on the branch Im beta2 <= 0 (a decaying or lossy wave; the formulas
+    are even in beta2, so the branch only avoids e^{+|Im beta2| d} overflowing). k0 = 2 pi f / c, c exact.
+    ``freqs``: a sequence (taken in float64) or a tensor (its values converted to float64)."""
+    f = torch.as_tensor(freqs, dtype=DT).reshape(-1)
+    k0 = 2 * math.pi * f / C0
+    kc = math.pi / a
+    beta1 = torch.sqrt(k0 ** 2 - kc ** 2).to(torch.complex128)
+    if plug is None:
+        return torch.zeros_like(beta1), torch.exp(-1j * beta1 * L)
+    z1, z2 = (float(z) for z in plug)
+    d = z2 - z1
+    eps = _eps_complex(eps_r)
+    beta2 = torch.sqrt(eps * k0.to(torch.complex128) ** 2 - kc ** 2)
+    beta2 = torch.where(beta2.imag > 0, -beta2, beta2)
+    G = (beta1 - beta2) / (beta1 + beta2)
+    P = torch.exp(-1j * beta2 * d)
+    den = 1 - G ** 2 * P ** 2
+    S11 = G * (1 - P ** 2) / den * torch.exp(-2j * beta1 * z1)
+    S21 = P * (1 - G ** 2) / den * torch.exp(-1j * beta1 * (L - d))
+    return S11, S21
+
+
+def plug_sparams_by_matching(a, L, f, eps_r, plug):
+    """S11, S21 at one frequency, independently of the closed form: the field u(z) e(x, y) is
+    e^{-i b1 z} + S11 e^{i b1 z} (z < z1), A e^{-i b2 (z - z1)} + B e^{i b2 (z - z1)} (z1 < z < z2) and
+    S21 e^{-i b1 (z - L)} (z > z2); u and u' are continuous at z1 and z2 (mu continuous); the four equations are
+    solved for (S11, A, B, S21) with numpy. Either root b2 serves (moderate plugs only)."""
+    k0 = 2 * math.pi * f / C0
+    kc = math.pi / a
+    b1 = complex(np.sqrt(k0 ** 2 - kc ** 2))
+    b2 = complex(np.sqrt(complex(eps_r) * k0 ** 2 - kc ** 2))
+    z1, z2 = plug
+    d = z2 - z1
+    ex = np.exp
+    A = np.array([[ex(1j * b1 * z1), -1, -1, 0],
+                  [1j * b1 * ex(1j * b1 * z1), 1j * b2, -1j * b2, 0],
+                  [0, ex(-1j * b2 * d), ex(1j * b2 * d), -ex(-1j * b1 * (z2 - L))],
+                  [0, -1j * b2 * ex(-1j * b2 * d), 1j * b2 * ex(1j * b2 * d), 1j * b1 * ex(-1j * b1 * (z2 - L))]],
+                 dtype=complex)
+    rhs = np.array([-ex(-1j * b1 * z1), 1j * b1 * ex(-1j * b1 * z1), 0, 0], dtype=complex)
+    s11, _, _, s21 = np.linalg.solve(A, rhs)
+    return complex(s11), complex(s21)
+
+
+def power(S11, S21):
+    """|S11|^2 + |S21|^2 (detached, float64)."""
+    return (S11.detach().abs() ** 2 + S21.detach().abs() ** 2).to(DT)
+
+
+# --------------------------------------------------------------------------------------
+# my dense reference of the wave port, and selections by coordinates
+# --------------------------------------------------------------------------------------
+def port_reference(mesh, cell_dofs, n_dofs, facets, mode, order=2, points=None):
+    """The port vector c and norm m of section 2.2 from my dense reference on facets: at the library facet rule
+    of ``order`` with my own facet geometry (points, curved measure, outward normal) of ``points`` and my own
+    Whitney basis of the cell behind each facet, c_i = sum FxW (n x e) . (n x phi_i) (2-D: the products of the
+    scalar traces), placed with ``cell_dofs`` into [n_dofs], and m = sum FxW |n x e|^2. ``mode``: a callable
+    evaluated at my facet points [F, Q, D], or a tensor [F, Q, D] (its values used as given)."""
+    D = mesh.entities.dim
+    t = facet_space_tables(mesh, "N1curl", 1, facets, library_facet_rule(D, order), points=points)
+    e = mode(t["x"]) if callable(mode) else torch.as_tensor(mode)
+    e = e.detach().cpu().to(DT)
+    assert tuple(e.shape) == tuple(t["x"].shape)
+    nrm, w = t["normal"], t["FxW"]
+    te = tangential(nrm, e)
+    tp = tangential(nrm[:, :, None, :], t["value"])
+    if D == 2:
+        local = torch.einsum("fq,fq,fqi->fi", w, te, tp)
+        m = (w * te * te).sum()
+    else:
+        local = torch.einsum("fq,fqd,fqid->fi", w, te, tp)
+        m = (w * (te * te).sum(-1)).sum()
+    return facet_place_vector(local, cell_dofs, t["cells"], n_dofs), m
+
+
+def guide_facets(mesh, L, axis, frame=None, tol=1e-9):
+    """(port1, port2, walls) of a straight guide: ascending ids of the boundary facets whose corners all lie on
+    y_axis = 0, all on y_axis = L, and the others; y = Q^T (x - b) with frame = (Q, b), else y = x. Never an exact
+    coordinate test: tolerance tol * L."""
+    ent = mesh.entities
+    bf = ent.boundary_facets.cpu()
+    y = mesh.points.detach().cpu().to(DT)[ent.facets.cpu()[bf]]                 # [F, D, D]: the corners
+    if frame is not None:
+        Q, b = frame
+        y = (y - b) @ Q
+    c = y[..., axis]
+    on1 = (c.abs() < tol * L).all(-1)
+    on2 = ((c - L).abs() < tol * L).all(-1)
+    return bf[on1], bf[on2], bf[~(on1 | on2)]
+
+
+def plug_cells(mesh, z1, z2, L, axis=2):
+    """Bool [E]: the cells whose vertices all lie in [z1, z2] (within 1e-9 L); every other cell must lie wholly on
+    one side (asserted)."""
+    et = mesh.default_element_type
+    z = mesh.points.detach().cpu().to(DT)[mesh.cells[et].cpu().long(), axis]
+    tol = 1e-9 * L
+    inside = ((z >= z1 - tol) & (z <= z2 + tol)).all(1)
+    outside = (z <= z1 + tol).all(1) | (z >= z2 - tol).all(1)
+    assert bool((inside | outside).all()), "a cell straddles a plane of the plug"
+    return inside
+
+
+# --------------------------------------------------------------------------------------
+# the two-port pipeline of section 2.3 with hand-made integrands (discrete reference)
+# --------------------------------------------------------------------------------------
+def _curlcurl(self, curlE, curlF):
+    return (curlE * curlF).sum()
+
+
+def _tangential_mass(self, E, F, n):
+    return (tan_point(n, E) * tan_point(n, F)).sum()
+
+
+def _port_readout(self, F, n, ep):
+    return (tan_point(n, ep) * tan_point(n, F)).sum()
+
+
+def two_port_hand_made(mesh, port1, port2, walls, mode, k0s, gammas, eps_cell=None, mass_scale=1.0):
+    """The two-port problem of section 2.3 written with hand-made integrands on the real assemblers of units 2
+    and 3 (tested there), lowest-order N1curl: S = int curl E . curl F; M = int eps E . F with eps per cell
+    (element_data; 1 without eps_cell) times mass_scale; T_p = int_p (n x E) . (n x F) on the tensors of S;
+    c_p = int_p (n x e) . (n x F) with e = mode at the facet assembler's points and m_p = sum FxW |n x e|^2 there;
+    tangential E zero on the walls (Condenser with zero values). For each (k0, gamma): A = S - k0^2 M +
+    gamma (T_1 + T_2), b = 2 gamma c_1 (unit incident amplitude), S11 = (E . c_1) / m_1 - 1, S21 = (E . c_2) / m_2.
+    Returns (S11, S21) complex128 [n], differentiable in eps_cell."""
+    from tensormesh.operator import Condenser
+    D = mesh.entities.dim
+    V = api("FunctionSpace")(mesh, family="N1curl", degree=1)
+    fields = [sfield("E", "F")]
+    vol = form_class(fields, forward=_curlcurl).from_spaces({"E": V})
+    S = vol()
+    if eps_cell is None:
+        M = vol(func=lambda E, F: mass_scale * (E * F).sum())
+    else:
+        M = vol(func=lambda E, F, epsc: mass_scale * epsc * (E * F).sum(), element_data={"epsc": eps_cell})
+    tm = facet_form_class(fields, forward=_tangential_mass)
+    ro = facet_form_class(fields, forward_vector=_port_readout)
+    T, c, m = [], [], []
+    for p in (port1, port2):
+        T.append(tm.from_assembler(vol, facets=p)(like=S))
+        bnd = ro.from_assembler(vol, facets=p)
+        e = mode(bnd.x).to(DT)
+        c.append(bnd.assemble_vector(quadrature_data={"ep": e}))
+        te = tangential(bnd.normal, e)
+        m.append((bnd.FxW * (te * te if D == 2 else (te * te).sum(-1))).sum())
+    cond = Condenser(vol.layout.boundary_mask("E", selector=torch.as_tensor(walls)))
+    S11, S21 = [], []
+    for k0, g in zip(k0s, gammas):
+        A = S - k0 ** 2 * M + g * T[0] + g * T[1]
+        A_, b_ = cond(A, (2 * g) * c[0].to(torch.complex128))
+        E = cond.recover(A_.solve(b_, method="lu"))
+        S11.append((E @ c[0].to(E.dtype)) / m[0] - 1)
+        S21.append((E @ c[1].to(E.dtype)) / m[1])
+    return torch.stack(S11).to(torch.complex128), torch.stack(S21).to(torch.complex128)
+
+
+def hand_made_sweep(mesh, a, b, L, freqs, eps_r=1.0, plug=None):
+    """solve_sweep of section 2.4 written by hand: the box [0, a] x [0, b] x [0, L] of ``mesh``, ports z = 0 and
+    z = L and walls selected by coordinates (guide_facets, not the side sets of the mesh), my own TE10 profile
+    (te_profile with corner 0, u = a x^, v = b y^) at both ports, gamma = i beta1 with beta1 = sqrt(k0^2 -
+    (pi/a)^2), eps_r on the cells of plug_cells (1 elsewhere; not used without a plug)."""
+    f = torch.as_tensor(freqs, dtype=DT).reshape(-1)
+    k0s = (2 * math.pi * f / C0).tolist()
+    kc = math.pi / a
+    gammas = [1j * math.sqrt(k0 ** 2 - kc ** 2) for k0 in k0s]
+    port1, port2, walls = guide_facets(mesh, L, axis=2)
+    mode = te_profile(1, 0, (0.0, 0.0, 0.0), (a, 0.0, 0.0), (0.0, b, 0.0))[0]
+    eps_cell = None
+    if plug is not None:
+        inside = plug_cells(mesh, plug[0], plug[1], L)
+        eps_cell = 1 + (_eps_complex(eps_r) - 1) * inside.to(DT)
+    return two_port_hand_made(mesh, port1, port2, walls, mode, k0s, gammas, eps_cell=eps_cell)
+
+
+def kuhn_box(xs, ys, zs, seed=None):
+    """My own tetrahedral mesh of the tensor grid xs x ys x zs (ascending coordinates): every grid cell split into
+    the six Kuhn tetrahedra along its diagonal from the lowest to the highest corner (conforming). With a seed: cells
+    shuffled, the local vertex order of every cell permuted at random (det J_K of both signs), point ids scattered."""
+    ids, coords = {}, []
+    for i, x in enumerate(xs):
+        for j, y in enumerate(ys):
+            for k, z in enumerate(zs):
+                ids[i, j, k] = len(coords)
+                coords.append((float(x), float(y), float(z)))
+    cells = []
+    for i in range(len(xs) - 1):
+        for j in range(len(ys) - 1):
+            for k in range(len(zs) - 1):
+                for axes in itertools.permutations(range(3)):
+                    v = [i, j, k]
+                    tet = [ids[tuple(v)]]
+                    for ax in axes:
+                        v[ax] += 1
+                        tet.append(ids[tuple(v)])
+                    cells.append(tet)
+    coords, cells = np.array(coords, dtype=float), np.array(cells, dtype=np.int64)
+    if seed is not None:
+        rng = np.random.default_rng(seed)
+        relabel = rng.permutation(len(coords))
+        points = np.empty_like(coords)
+        points[relabel] = coords
+        cells = relabel[cells][rng.permutation(len(cells))]
+        cells = np.stack([row[rng.permutation(4)] for row in cells])
+        coords = points
+    return Mesh(meshio.Mesh(points=coords, cells=[("tetra", cells)]))
+
+
+def box_counts(a, b, L, n, planes=()):
+    """(nx, ny, z-planes) of box_mesh by the formulas of 2.4 and item 10.6: nx = n, ny = max(1, round(b n / a)),
+    every interval of length l between consecutive planes divided into max(1, round(l n / a)) equal layers."""
+    bounds = [0.0] + sorted(float(z) for z in planes) + [float(L)]
+    zs = [0.0]
+    for lo, hi in zip(bounds, bounds[1:]):
+        k = max(1, round((hi - lo) * n / a))
+        zs += [lo + (hi - lo) * j / k for j in range(1, k)] + [hi]
+    return n, max(1, round(b * n / a)), zs

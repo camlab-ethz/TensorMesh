@@ -196,3 +196,202 @@ examples/maxwell/magnetostatic_3d.vtu
 
 Open the VTU file in ParaView to inspect the two exported point fields:
 `A` and `curl_A`.
+
+# Rectangular Waveguide S-parameters
+
+`waveguide_sparams.py` computes the scattering parameters of a WR-90
+rectangular waveguide, empty and with a dielectric plug, over a frequency
+sweep, compares them with the analytic values and differentiates them with
+respect to the permittivity of the plug through the solve. It is the first
+full-wave problem of the (experimental) function-space layer
+`tensormesh.space`: lowest-order Nédélec elements (`"N1curl"`), the
+ready-made forms `CurlCurl` and `VectorMass`, and wave ports (`WavePort`,
+`rectangular_te`).
+
+## Problem
+
+The guide occupies \(\Omega=(0,a)\times(0,b)\times(0,L)\) with
+\(a=22.86\) mm, \(b=10.16\) mm and \(L=50\) mm. The four walls are perfect
+conductors; the cross-sections \(z=0\) (port 1) and \(z=L\) (port 2) are
+wave ports. Between 8 and 10 GHz only the \(\mathrm{TE}_{10}\) mode
+propagates (cut-off \(c/(2a)=6.56\) GHz, the next mode at 13.1 GHz), with
+the transverse profile and propagation constant
+
+$$
+\mathbf e=-\frac1a\sin\frac{\pi x}{a}\,\hat{\mathbf y},
+\qquad
+\beta_1=\sqrt{k_0^2-(\pi/a)^2},
+\qquad
+k_0=\frac{2\pi f}{c}.
+$$
+
+The plug has \(\varepsilon_r=1.5\) between \(z_1=10\) mm and \(z_2=30\) mm,
+off-centre so that \(S_{11}\) depends on its position. Inside it the
+\(\mathrm{TE}_{20}\) mode stays below cut-off up to 10.7 GHz.
+
+## Weak form and ports
+
+With the time convention \(e^{+i\omega t}\) (a passive lossy material has
+\(\operatorname{Im}\varepsilon_r<0\)), find \(\mathbf E\in H(\mathrm{curl})\)
+with \(\mathbf n\times\mathbf E=0\) on the walls such that, for every test
+function \(\mathbf F\),
+
+$$
+\int_\Omega \operatorname{curl}\mathbf E\cdot\operatorname{curl}\mathbf F
+-k_0^2\int_\Omega\varepsilon_r\,\mathbf E\cdot\mathbf F
++\gamma\oint_{\Gamma_1\cup\Gamma_2}(\mathbf n\times\mathbf E)\cdot(\mathbf n\times\mathbf F)
+=2\gamma\oint_{\Gamma_1}(\mathbf n\times\mathbf e)\cdot(\mathbf n\times\mathbf F),
+\qquad \gamma=i\beta_1 .
+$$
+
+The port term is the exact boundary condition of the \(\mathrm{TE}_{10}\)
+mode: near port 1 the field \(\mathbf E=(e^{-i\beta_1 z}+r\,e^{+i\beta_1 z})\,\mathbf e\)
+satisfies \(\mathbf n\times\operatorname{curl}\mathbf E=\gamma\mathbf E_t-2\gamma\mathbf e\),
+and the right-hand side is the incident wave of amplitude 1. The modal
+amplitude on a port, \(\oint(\mathbf n\times\mathbf E)\cdot(\mathbf n\times\mathbf e)/\oint|\mathbf n\times\mathbf e|^2\),
+is \(1+r\) on port 1 and the transmitted amplitude on port 2, so
+
+$$
+S_{11}=\text{amplitude}_1(\mathbf E)-1,
+\qquad
+S_{21}=\text{amplitude}_2(\mathbf E),
+$$
+
+at the port planes. In code:
+
+```python
+vol = TimeHarmonicMaxwell.from_spaces({"E": FunctionSpace(mesh, "N1curl", 1)})
+S = vol(func=CurlCurl.forward, scalar_data={"nu": 1.0})          # assembled once per sweep
+M = vol(func=VectorMass.forward, element_data={"c": eps_cells})  # on the row and column tensors of S
+mode, kc = rectangular_te(1, 0, corner=(0, 0, 0), u=(a, 0, 0), v=(0, b, 0))
+port1, port2 = WavePort(vol, "port1", mode), WavePort(vol, "port2", mode)
+T = port1.operator(like=S) + port2.operator(like=S)
+condenser = Condenser(vol.layout.boundary_mask("E", selector="pec"))   # one for the whole sweep
+for f in freqs:
+    k0 = 2 * math.pi * f / 299_792_458.0
+    gamma = 1j * math.sqrt(k0 ** 2 - kc ** 2)
+    A_, b_ = condenser(S - k0 ** 2 * M + gamma * T, port1.source(gamma))
+    E = condenser.recover(A_.solve(b_, method="lu"))
+    S11, S21 = port1.amplitude(E) - 1, port2.amplitude(E)
+```
+
+The port condition is exact for the one mode whose \(\gamma\) it uses;
+another mode reaching the port is reflected (totally, if it is evanescent),
+so a discontinuity that converts modes must sit far enough from the ports.
+On a discrete mesh the part of the trace orthogonal to the mode is absorbed
+too, so \(|S_{11}|^2+|S_{21}|^2\le1\) without loss, tending to 1 under
+refinement.
+
+## Mesh
+
+`box_mesh(a, b, L, n, planes)` splits a grid of \(n\) cells along \(a\)
+(cell size \(h=a/n\)) into six tetrahedra per cell (Kuhn subdivision along
+the same diagonal in every cell, so the mesh is conforming), with grid
+planes at the faces of the plug, and registers the side sets `"port1"`,
+`"port2"` and `"pec"`. `solve_sweep` gives the cells between the plug planes
+the permittivity \(\varepsilon_r\) and refuses a plug whose planes cut cells.
+
+## Analytic reference
+
+`analytic(a, L, freqs, eps_r, plug)` evaluates, with
+\(\beta_2=\sqrt{\varepsilon_r k_0^2-(\pi/a)^2}\) on the branch
+\(\operatorname{Im}\beta_2\le0\), \(\Gamma=(\beta_1-\beta_2)/(\beta_1+\beta_2)\),
+\(P=e^{-i\beta_2 d}\) and \(d=z_2-z_1\),
+
+$$
+S_{11}=\frac{\Gamma(1-P^2)}{1-\Gamma^2P^2}\,e^{-2i\beta_1 z_1},
+\qquad
+S_{21}=\frac{P(1-\Gamma^2)}{1-\Gamma^2P^2}\,e^{-i\beta_1(L-d)},
+$$
+
+and \(S_{11}=0\), \(S_{21}=e^{-i\beta_1 L}\) for the empty guide. For a real
+\(\varepsilon_r\), \(|S_{11}|^2+|S_{21}|^2=1\). The code evaluates the
+algebraically equal form with \(D=(\beta_1+\beta_2)^2-(\beta_1-\beta_2)^2P^2\),
+\(S_{11}=(1-\varepsilon_r)k_0^2(1-P^2)e^{-2i\beta_1z_1}/D\) and
+\(S_{21}=4\beta_1\beta_2P\,e^{-i\beta_1(L-d)}/D\), which has no pole where
+\(\beta_2\to-\beta_1\) (a gain medium with \(\operatorname{Re}\varepsilon_r=1\)
+and a tiny \(\operatorname{Im}\varepsilon_r>0\), which the branch rule maps
+there).
+
+## Run
+
+```bash
+python examples/maxwell/waveguide_sparams.py                    # n = 10, 9 frequencies
+python examples/maxwell/waveguide_sparams.py --n 16 --n-freq 21 --plot sparams.png
+```
+
+`main(n, n_freq, plot)` prints, for both cases, the computed and analytic
+\(S_{11}\), \(S_{21}\), their differences and the power sum, writes a figure
+of \(|S_{11}|\), \(|S_{21}|\) and the errors to `plot` when one is given
+(matplotlib, Agg backend; nothing is written otherwise), and returns the
+frequencies and the computed and analytic values as tensors.
+
+## Accuracy
+
+Errors at the three frequencies 8, 9 and 10 GHz (the largest of the three),
+on the 50 mm guide, for the empty guide and the plug \(\varepsilon_r=1.5\),
+with the lost power \(1-|S_{11}|^2-|S_{21}|^2\) of the empty guide (CPU,
+float64; measured with `solve_sweep` and `analytic`):
+
+| `n` | DOFs (empty) | empty \(\lvert S_{11}\rvert\) | empty \(\lvert S_{21}-e^{-i\beta_1L}\rvert\) | plug \(\lvert\Delta S_{11}\rvert\) | plug \(\lvert\Delta S_{21}\rvert\) | lost power |
+|---:|---:|---:|---:|---:|---:|---:|
+| 6 | 2,065 | 2.5e-2 | 2.2e-2 | 5.0e-2 | 2.1e-2 | 4.1e-2 |
+| 12 | 12,469 | 7.2e-3 | 1.3e-2 | 1.3e-2 | 1.5e-2 | 1.2e-2 |
+| 24 | 102,435 | 1.7e-3 | 1.8e-3 | 2.8e-3 | 2.0e-3 | 2.8e-3 |
+
+From `n = 12` to `24` every error decreases at second order or faster
+(\(S_{21}\) of the 50 mm guide at a rate of about 2.8). Between `n = 6` and
+`12` the phase error of \(S_{21}\) changes sign, so the \(S_{21}\) error of the
+long guide barely decreases there; on a 12 mm guide, where the phase error
+is smaller, it decreases at a rate of 1.7. The magnitude error
+\(1-|S_{21}|\) of the empty guide (2.1e-2, 6.1e-3, 1.4e-3) does not depend on
+the length: it is the power the ports absorb from the part of the discrete
+trace that is not the mode, a property of the port, not of the propagation.
+With a lossy plug, \(\varepsilon_r=1.5-0.2i\), the power sum
+\(|S_{11}|^2+|S_{21}|^2\) (analytic 0.466 to 0.474) is reproduced within
+3.4e-2, 1.1e-2 and 2.4e-3 at `n = 6`, `12` and `24`.
+
+## Gradient with respect to the permittivity
+
+The S-parameters are differentiable in \(\varepsilon_r\) (real or complex)
+through assembly, condensation and the LU solve, whose adjoint is one more
+sparse solve with the conjugate transpose:
+
+```python
+eps = torch.tensor(1.5 - 0.1j, dtype=torch.complex128, requires_grad=True)
+S11, S21 = solve_sweep(mesh, a, b, L, freqs, eps_r=eps, plug=(10e-3, 30e-3))
+(S21.abs() ** 2).sum().backward()          # eps.grad = ∂/∂Re ε + i ∂/∂Im ε
+```
+
+`solve_sweep(..., device="cuda")` assembles on the GPU and moves the matrix
+values and the right-hand side to the CPU for the solve by plain tensor
+moves, which keeps the gradient.
+
+## Cost
+
+The direct solve dominates. Measured on one Grace CPU (72 cores, float64,
+the plug geometry, `n = 24` the empty guide of the same size;
+`solve(method="lu")`, which calls SciPy's sequential SuperLU):
+
+| `n` | DOFs | cells | assembly of `S`, `M`, ports (first call) | LU solve per frequency | peak memory |
+|---:|---:|---:|---|---:|---:|
+| 19 | 48,615 | 38,304 | 0.05 s, 0.01 s, 0.02 s | 16 s | 1.8 GB |
+| 24 | 102,435 | 82,368 | below 0.2 s | 96 s | |
+| 30 | 187,113 | 152,100 | 0.19 s, 0.08 s, 0.03 s | 339 s | 11.6 GB |
+| 36 | 328,522 | 269,568 | 0.39 s, 0.07 s, 0.04 s | not finished in 10 min | |
+
+The solve time grows like \(N^{2.3}\), so the direct solve stops being
+practical for a sweep between \(2\cdot10^5\) and \(3\cdot10^5\) DOFs (about
+20 minutes per frequency projected at `n = 36`). The fill-reducing ordering
+matters: on the same matrix at `n = 19`, SuperLU with
+`permc_spec="MMD_AT_PLUS_A"` factors in 6.3 s instead of 15.8 s (COLAMD, the
+default of the call above). Larger problems need a parallel direct solver
+or a preconditioned iterative solver for the indefinite Maxwell system.
+
+Assembly is cheap on either device. On one GH200 GPU the first assembly of
+`S` (index tensors and bilinearity probe included) takes 0.04 s at `n = 19`,
+0.19 s at `n = 30` and 0.63 s at `n = 48` (765,813 DOFs, 635,040 cells,
+5.0 GB of GPU memory), a repeated one 1 to 12 ms, both ports 0.02 to 0.04 s,
+and moving the values of the system matrix to the CPU 2 ms at `n = 48`.
+`solve_sweep(..., device="cuda")` agrees with the CPU to 2e-15, gradients
+included.
