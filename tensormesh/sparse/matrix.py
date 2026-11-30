@@ -30,7 +30,7 @@ class SparseMatrix(_FEMSparsityMixin, SparseTensor):
 
     Subclass of ``torch_sla.SparseTensor``. Inherits ``@`` (spmm),
     ``solve``, autograd-aware values, ``.to_dense()`` and friends from
-    the parent; adds layout hashing, block-COO assembly, scipy
+    the parent; adds the layout signature, block-COO assembly, scipy
     interoperability and type-preserving arithmetic.
 
     Parameters
@@ -46,11 +46,23 @@ class SparseMatrix(_FEMSparsityMixin, SparseTensor):
 
     Attributes
     ----------
-    layout_hash : str
-        SHA-256 of ``(row, col)`` concatenated bytes. Two matrices with
-        the same sparsity pattern share this hash; useful for caching
-        any quantity that depends only on the topology (Condenser
-        permutations, AMG hierarchies, etc.).
+    layout_signature : tuple
+        ``(row.data_ptr(), row._version, col.data_ptr(), col._version,
+        nnz, shape)``: identifies the row and column index tensors, not
+        the sparsity pattern (no hashing, no device synchronisation).
+        Matrices on the same index tensors have equal signatures, such as
+        repeated assemblies of one ``ElementAssembler`` or
+        ``MixedElementAssembler``, which reuse their index tensors; other
+        assemblers, such as ``FacetBilinearAssembler``, build fresh index
+        tensors at every call. The signature holds no strides and says
+        nothing about whether the tensors are still alive: two live views
+        that start at the same address with other strides have equal
+        signatures, and so can index tensors allocated at the addresses of
+        freed ones, with as many entries. Caches of quantities that depend
+        only on the pattern (the masks of :class:`~tensormesh.Condenser`)
+        compare it. See ``tensormesh.sparse.mixin``.
+    layout_hash
+        Deprecated alias of ``layout_signature`` (with a warning).
 
     Examples
     --------

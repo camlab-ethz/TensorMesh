@@ -192,7 +192,10 @@ class BatchPoissonSolver(nn.Module):
         Assemble the right-hand side vector from source term values at nodes.
         
         This performs the FEM integration: F_i = ∫ f(x) * φ_i(x) dx
-        where φ_i are the basis functions.
+        where φ_i are the basis functions, with f interpolated from its
+        nodal values: the rows of F = M @ f (M the mass matrix) at the
+        inner nodes, in the dtype of M @ f. This is the right-hand side
+        that ``solve`` uses.
         
         Parameters
         ----------
@@ -215,16 +218,16 @@ class BatchPoissonSolver(nn.Module):
         
         batch_size = f.shape[0]
         
-        # Assemble RHS: need to transpose for NodeAssembler
         # f: [batch_size, n_nodes] -> [n_nodes, batch_size]
         f_T = f.T  # [n_nodes, batch_size]
         
-        # Use the source term assembler
-        F = self._f_assembler(self.mesh.points, point_data={"f": f_T})
-        # F: [n_nodes, batch_size]
+        # Assemble RHS with the mass matrix: F = M @ f, as in solve
+        F_full = self.M_full @ f_T
+        # F_full: [n_nodes, batch_size]
         
-        # Condense (remove boundary DOFs)
-        _, F_condensed = self.condenser(self.K, F)
+        # Keep the rows of the inner (non-boundary) nodes, as solve does:
+        # the Dirichlet data are zero, so there is nothing to subtract.
+        F_condensed = F_full[self.is_inner]
         # F_condensed: [n_inner, batch_size]
         
         # Transpose back: [batch_size, n_inner]
