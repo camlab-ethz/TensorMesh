@@ -1762,3 +1762,224 @@ def test_reference_dense_load_is_the_transpose(name, family, degree):
         close(r, R.dense_load(tab, dofs, n_dofs, value=w_val) + R.dense_load(tab, dofs, n_dofs, derivative=w_der),
               what="value and derivative add")
         close(r[1], R.dense_load(tab, dofs, n_dofs, value=w_val[1], derivative=w_der[1]), what="batch entry")
+
+
+# --------------------------------------------------------------------------------------
+# unit 6: Nedelec (first kind) and Raviart-Thomas of degree 1 to 4 (high-order design, draft 3)
+# --------------------------------------------------------------------------------------
+HO_CASES = [(f, D, k) for f in R.HO_FAMILIES for D in (2, 3) for k in R.HO_DEGREES]
+
+
+# catches: a test basis that is not the one of 2.3 / 9.1 -- the monomial order (2-D: 1; r1, r2; r1^2, r1 r2, r2^2;
+# 3-D degree 2 exactly as listed in 2.3), the reference values of 9.1 (edge q_1 = sqrt3 (2r - 1), triangle q_1 =
+# sqrt2 (3 r1 - 1), q_2 = sqrt6 (r1 + 2 r2 - 1); the next edge ones are the shifted Legendre polynomials), q_0 = 1 in
+# every dimension, orthonormality under d! int p q (by my own quadrature, not by the Gram matrix the basis was built
+# from), lower-triangular coefficients with a positive diagonal; and an exact moment formula
+def test_reference_ho_test_bases():
+    assert R.moment_exponents(2, 2) == [(0, 0), (1, 0), (0, 1), (2, 0), (1, 1), (0, 2)]
+    assert R.moment_exponents(3, 2)[4:] == [(2, 0, 0), (1, 1, 0), (1, 0, 1), (0, 2, 0), (0, 1, 1), (0, 0, 2)]
+    assert R.moment_exponents(3, 1) == [(0, 0, 0), (1, 0, 0), (0, 1, 0), (0, 0, 1)]
+    assert R.moment_exponents(1, 3) == [(0,), (1,), (2,), (3,)]
+    assert R.moment_exponents(2, 3)[6:] == [(3, 0), (2, 1), (1, 2), (0, 3)]
+    assert R.moment_exponents(2, -1) == [] and R.moment_exponents(3, -1) == []
+    for d, n in ((1, 6), (2, 6), (3, 6)):
+        r, w = R.unit_simplex_rule(d, n)
+        for a in R.moment_exponents(d, 4):
+            got = float((w * R.power_table(r, [a])[:, 0]).sum())
+            assert abs(got - float(R.simplex_moment(a))) < 1e-15, (d, a)
+    x = torch.linspace(0, 1, 7, dtype=DT)
+    s3, s5, s7 = math.sqrt(3), math.sqrt(5), math.sqrt(7)
+    close(R.ortho_basis(1, 3)(x[:, None]),
+          torch.stack([torch.ones_like(x), s3 * (2 * x - 1), s5 * (6 * x ** 2 - 6 * x + 1),
+                       s7 * (20 * x ** 3 - 30 * x ** 2 + 12 * x - 1)], 1), rtol=1e-14, atol=1e-14, what="edge q_j")
+    t = torch.cat([R.random_ref_points(2, 9, seed=601, margin=0.0), R.ref_vertices(2)])
+    close(R.ortho_basis(2, 1)(t), torch.stack([torch.ones(t.shape[0], dtype=DT), math.sqrt(2) * (3 * t[:, 0] - 1),
+                                               math.sqrt(6) * (t[:, 0] + 2 * t[:, 1] - 1)], 1),
+          rtol=1e-14, atol=1e-14, what="triangle q_0, q_1, q_2 (9.1)")
+    for d, mmax in ((1, 3), (2, 3), (3, 2)):
+        rr, ww = R.unit_simplex_rule(d, 8)
+        for m in range(mmax + 1):
+            B = R.ortho_basis(d, m)
+            qq = B(rr)
+            gram = math.factorial(d) * torch.einsum("q,qi,qj->ij", ww, qq, qq)
+            close(gram, torch.eye(len(B), dtype=DT), rtol=1e-13, atol=1e-13, what="orthonormal (d %d, m %d)" % (d, m))
+            assert bool((torch.diagonal(B.coef) > 0).all()), "a test function with a negative leading coefficient"
+            assert float(torch.triu(B.coef, 1).abs().max()) == 0.0, "coefficients beyond the own monomial"
+            close(qq[:, 0], torch.ones(len(ww), dtype=DT), rtol=0, atol=1e-15, what="q_0 = 1 (d %d)" % d)
+
+
+# catches: dimensions and counts of 2.1 to 2.3 that do not add up (my entity list, the table of 2.2, the dimension
+# formulas), and spanning sets that do not span the space: the rank of each of my two spanning sets, sampled at many
+# points, is dim R_k / dim D_k
+@pytest.mark.parametrize("family, D, k", HO_CASES)
+def test_reference_ho_counts_and_spanning_sets(family, D, k):
+    kd = R.ho_dofs_per_entity(family, D, k)
+    N = R.ho_dimension(family, D, k)
+    assert sum(a * b for a, b in zip(kd, R.ho_local_counts(D))) == N
+    ents = R.ho_entities(family, D, k)
+    counts = [len(R.moment_exponents(d, m)) * (1 if c is None else c) for d, _, m, c in ents]
+    assert sum(counts) == N == len(R.ho_owners(family, D, k))
+    for d in range(D + 1):
+        per = [n for (dd, _, _, _), n in zip(ents, counts) if dd == d]
+        assert per == [kd[d]] * (R.ho_local_counts(D)[d] if kd[d] else 0), (d, per, kd)
+    eta = R.random_ref_points(D, 6 * N, seed=602, margin=0.0)
+    for span in (R.span_bary, R.span_monomial):
+        v, _ = span(family, D, k, eta)
+        sv = torch.linalg.svdvals(v.permute(0, 2, 1).reshape(-1, v.shape[1]))
+        assert int((sv > 1e-10 * sv[0]).sum()) == N, (span.__name__, sv.tolist())
+
+
+# catches: my construction disagreeing with the closed forms of degree 1 (3.3 of the foundation design, validated in
+# test_reference_bases_are_dual_on_the_reference_cell): at k = 1 my dual basis -- from both spanning sets -- equals
+# the Whitney forms / the RT basis, values and derivatives, also at points with zero coordinates
+@pytest.mark.parametrize("family", R.HO_FAMILIES)
+@pytest.mark.parametrize("D", [2, 3])
+def test_reference_ho_degree_one(family, D):
+    eta = torch.cat([R.random_ref_points(D, 7, seed=603), R.ho_zero_points(D)])
+    v, d = R.whitney_ref(D, eta) if family == "N1curl" else R.rt_ref(D, eta)
+    der = "curl" if family == "N1curl" else "div"
+    for spanning in ("bary", "monomial"):
+        tab = R.ho_basis(family, D, 1, spanning).tabulate(eta)
+        close(tab["value"], v, rtol=1e-13, atol=1e-13, what="%s degree-1 values (%s)" % (family, spanning))
+        close(tab[der], d, rtol=1e-13, atol=1e-13, what="%s degree-1 %s (%s)" % (family, der, spanning))
+
+
+# catches: an inaccurate dual basis of mine (an inaccurate solve, functionals of my own that are not exact): A C = I to
+# round-off (measured, job 4073221: at most 1.3e-13 with my barycentric spanning set, whose matrix has a condition
+# number of at most 1.5e3; up to 3.5e-12 with the monomial set of 2.4, condition number up to 6.5e4 at k = 4 in 3-D),
+# the duality ell_i(phi_j) = delta_ij re-checked with rules of about twice as many points, and the two spanning sets
+# (barycentric, and the monomial one of 2.4) giving the same functions, values and derivatives, at interior points and
+# at points with zero coordinates (to 1e-10: the monomial construction carries its larger condition number); the
+# condition numbers of the matrices A are printed
+@pytest.mark.parametrize("family, D, k", HO_CASES)
+def test_reference_ho_duality_and_two_constructions(family, D, k):
+    B, Bm = R.ho_basis(family, D, k), R.ho_basis(family, D, k, "monomial")
+    print("[measure] %s D=%d k=%d: nb %d, cond(A) barycentric %.3e, monomial %.3e; max |A C - I| %.1e, %.1e"
+          % (family, D, k, B.nb, B.cond, Bm.cond, B.residual, Bm.residual))
+    assert B.nb == Bm.nb == R.ho_dimension(family, D, k)
+    assert B.residual < 1e-12 and Bm.residual < 1e-10
+    fine = R.ho_dual(family, D, k, n=2 * k + 6)
+    for basis, tol in ((B, 1e-12), (Bm, 1e-10)):
+        L = R.apply_dual(family, D, fine, lambda eta: basis.tabulate(eta)["value"])
+        close(L, torch.eye(basis.nb, dtype=DT), rtol=tol, atol=tol, what="duality (%s)" % basis.spanning)
+    eta = torch.cat([R.random_ref_points(D, 11, seed=604), R.ho_zero_points(D)])
+    a, b = B.tabulate(eta), Bm.tabulate(eta)
+    assert set(a) == set(b) == {"value", B.derivative}
+    for key in a:
+        assert bool(torch.isfinite(a[key]).all())
+        close(a[key], b[key], rtol=1e-10, atol=1e-10, what="the two constructions agree: %s" % key)
+
+
+# catches: an analytic derivative of my construction that is not the derivative of its values: the curl / div from
+# the five-point stencil of the values (exact for degree <= 4 up to round-off), with a stencil that stays in the cell
+@pytest.mark.parametrize("family, D, k", HO_CASES)
+def test_reference_ho_derivatives(family, D, k):
+    B = R.ho_basis(family, D, k)
+    eta = R.random_ref_points(D, 6, seed=605, margin=0.3)
+    jac = R.fd5_jacobian(lambda e: B.tabulate(e)["value"], eta, 0.03)                  # [P, nb, D, D]
+    fd = R.curl_of(jac) if family == "N1curl" else R.div_of(jac)
+    close(B.tabulate(eta)[B.derivative], fd, rtol=1e-9, atol=1e-9, what="derivative vs the five-point stencil")
+
+
+# catches: a basis of mine that does not span the space or is not attached to its entities: my interpolation (my
+# functionals, then my basis) reproduces every function of the spanning set of 2.4 (P_{k-1}^D, rot(eta) P~_{k-1},
+# eta x P~_{k-1}^3, eta P~_{k-1}); the tangential (N1curl) / normal (RT) trace of a basis function vanishes on every
+# reference edge, face or facet whose closure does not hold its entity, and the attached ones do have a trace
+@pytest.mark.parametrize("family, D, k", HO_CASES)
+def test_reference_ho_span_and_traces(family, D, k):
+    B = R.ho_basis(family, D, k)
+    eta = R.random_ref_points(D, 9, seed=606, margin=0.0)
+    A = R.apply_dual(family, D, R.ho_dual(family, D, k), lambda e: R.span_monomial(family, D, k, e)[0])
+    rep = torch.einsum("pni,nm->pmi", B.tabulate(eta)["value"], A)
+    close(rep, R.span_monomial(family, D, k, eta)[0], rtol=1e-11, atol=1e-11, what="the space is reproduced")
+    owners = R.ho_owners(family, D, k)
+    if family == "N1curl":
+        entities = [(1, e) for e in R.local_edges(D)] + [(2, f) for f in R.local_faces(D)]
+    else:
+        entities = [(D - 1, f) for f in R.local_facets(D)]
+    for d, verts in entities:
+        origin, Je = R.entity_map(D, verts)
+        r = R.random_ref_points(d, 5, seed=607)
+        val = B.tabulate(origin + r @ Je.T)["value"]                                   # [Q, nb, D]
+        tr = val @ Je if family == "N1curl" else (val @ R.canonical_normal(Je))[..., None]
+        attached = [j for j, o in enumerate(owners) if set(o) <= set(verts)]
+        others = [j for j in range(len(owners)) if j not in attached]
+        close(tr[:, others], torch.zeros_like(tr[:, others]), rtol=1e-11, atol=1e-11,
+              what="trace of the functions not attached to %s" % (verts,))
+        assert attached and float(tr[:, attached].abs().max()) > 0.1, "control: attached functions have a trace"
+
+
+# catches: mapped bases, numbering or entity integrals of mine that disagree with each other: at k = 1 my own DOFs
+# (own_dofs) are the circulations / fluxes of the earlier units (straight and curved); on straight fixtures my own DOFs
+# of a field of P_{k-1}^D, contracted with my mapped tables through my cell_dofs, give back the field; on one curved
+# cell my own DOFs of my mapped basis functions (located by Newton) are the unit vectors (Piola invariance of my
+# functionals on curved entities, both orientations of the sorted frame)
+@pytest.mark.parametrize("family", R.HO_FAMILIES)
+@pytest.mark.parametrize("D", [2, 3])
+def test_reference_ho_mapped_bases_and_own_dofs(family, D):
+    for name in (("tri", "tri6c") if D == 2 else ("tet", "tet10c")):
+        mesh = R.fixture(name)
+        g = R.linear_field(D, seed=608)
+        r, w = R.gauss_01(5)
+        expected = R.circulations(mesh, g, r, w) if family == "N1curl" else \
+            R.fluxes(mesh, g, *((r[:, None], w) if D == 2 else R.triangle_rule(5)))
+        close(R.own_dofs(mesh, family, 1, g), expected, rtol=1e-12, atol=1e-12, what="degree 1 (%s)" % name)
+    mesh = R.fixture("tri" if D == 2 else "tet")
+    for k in (2, 3):
+        g = R.PolyField(D, k - 1, seed=609)
+        u = R.own_dofs(mesh, family, k, g)
+        t = R.tables(mesh, family, k, R.own_rule(D, 4))
+        field = R.field_tables(t["value"], u, R.ho_cell_dofs(mesh, family, k))
+        close(field, g(t["x"].reshape(-1, D)).reshape(field.shape), rtol=1e-11, atol=1e-11,
+              what="P_{k-1} reproduced, k = %d" % k)
+    for seed in (610, 611):
+        cmesh = R.single_cell_mesh(D, seed)
+        for k in (2, 3):
+            cd = R.ho_cell_dofs(cmesh, family, k)
+            nb = cd.shape[1]
+            assert sorted(cd[0].tolist()) == list(range(nb))
+            memo = {}
+
+            def g_all(x):
+                key = (tuple(x.shape), float(x.sum()))
+                if key not in memo:
+                    where = (torch.zeros(x.shape[0], dtype=torch.long), R.invert_cell(cmesh, x))
+                    memo[key] = R.field_at(cmesh, family, k, cd, torch.eye(nb, dtype=DT), x, where=where)
+                return memo[key]
+            dofs = torch.stack([R.own_dofs(cmesh, family, k, lambda x, j=j: g_all(x)[j]) for j in range(nb)], 1)
+            close(dofs, torch.eye(nb, dtype=DT), rtol=1e-11, atol=1e-11,
+                  what="own DOFs of my mapped basis on a curved cell (seed %d, k %d)" % (seed, k))
+
+
+# catches: unit-6 meshes without the properties the tests rely on: random_id_mesh covers every relative position of a
+# shared facet (all (D + 1)^2 pairs, my ranks equal to MeshEntities.facet_sorted_local) and both signs of det J~;
+# single_cell_mesh is a valid, genuinely curved cell whose sorted frame is not the mesh frame; locate finds points
+# mapped from known reference points in a cell that holds them; invert_cell inverts the curved map
+@pytest.mark.parametrize("D", [2, 3])
+def test_reference_ho_meshes(D):
+    for curved in (False, True):
+        mesh = R.random_id_mesh(D, (4, 3) if D == 2 else (2,), order=2 if curved else 1, seed=620 + D, curved=curved)
+        assert R.covers_relative_positions(mesh)
+        ranks, signs = R.relative_positions(mesh)
+        ent = mesh.entities
+        assert torch.equal(ranks, ent.facet_sorted_local.cpu()[ent.interior_facets.cpu()])
+    mesh = R.fixture("tri" if D == 2 else "tet")
+    geom = R.Geometry(mesh)
+    xi = R.random_ref_points(D, 4, seed=621)
+    x, _ = geom.map(xi)                                                    # [E, 4, D]
+    cells, xi_found = R.locate(mesh, x.reshape(-1, D))
+    y, _ = geom.map(xi_found[:, None, :], cells)
+    close(y[:, 0], x.reshape(-1, D), rtol=1e-12, atol=1e-12, what="located points map back")
+    assert bool((R.bary(xi_found) > -1e-9).all())
+    for seed in (610, 611):
+        cmesh = R.single_cell_mesh(D, seed)
+        cgeom = R.Geometry(cmesh)
+        p, _ = R.sorted_frame(cgeom.corners)
+        assert not torch.equal(p[0], torch.arange(D + 1)), "control: the sorted frame is not the mesh frame"
+        q, _ = R.simplex_rule(D, 4)
+        _, J = cgeom.map(torch.cat([q, R.ref_vertices(D)]))
+        det = torch.linalg.det(J)
+        assert bool((det > 0).all()) or bool((det < 0).all()), "a folded cell"
+        assert float((det.max() - det.min()).abs() / det.abs().max()) > 1e-2, "control: the cell is curved"
+        xq, _ = cgeom.map(q)
+        close(R.invert_cell(cmesh, xq[0]), q, rtol=1e-12, atol=1e-12, what="Newton inverse")

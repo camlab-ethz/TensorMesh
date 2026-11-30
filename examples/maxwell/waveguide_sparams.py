@@ -16,7 +16,8 @@ of a guide with a dielectric plug ``εr`` between ``z1`` and ``z2``.
 
 What this exercises:
 
-* lowest-order Nédélec elements (``FunctionSpace(mesh, "N1curl", 1)``) and the
+* Nédélec elements of the first kind (``FunctionSpace(mesh, "N1curl",
+  degree)``, the lowest order ``degree = 1`` by default, up to 4) and the
   ready-made forms ``CurlCurl`` and ``VectorMass``, assembled once per sweep
   on one pattern;
 * ``WavePort`` for the port operator, the source and the read-out, and
@@ -29,6 +30,7 @@ What this exercises:
 Run::
 
     python examples/maxwell/waveguide_sparams.py --n 10 --n-freq 9 --plot sparams.png
+    python examples/maxwell/waveguide_sparams.py --n 6 --degree 2
 """
 from __future__ import annotations
 
@@ -59,11 +61,19 @@ CUTOFF_RTOL = 1e-12
 PLANE_RTOL = 1e-12
 #: a cell lies on one side of a plug plane if all its nodes are within this distance (relative to L)
 SIDE_RTOL = 1e-9
+#: the degrees of the Nédélec elements the example accepts
+DEGREES = (1, 2, 3, 4)
 
 
 # --------------------------------------------------------------------- #
 # arguments
 # --------------------------------------------------------------------- #
+def _degree(degree) -> int:
+    if isinstance(degree, bool) or not isinstance(degree, numbers.Integral) or int(degree) not in DEGREES:
+        raise ValueError(f"degree must be an integer from 1 to 4, got {degree!r}")
+    return int(degree)
+
+
 def _positive(value, name: str) -> float:
     if isinstance(value, torch.Tensor) and value.dim() == 0 and value.is_floating_point():
         value = float(value)
@@ -240,15 +250,18 @@ def _plug_cells(mesh: Mesh, plug: Tuple[float, float], L: float) -> torch.Tensor
 # --------------------------------------------------------------------- #
 def solve_sweep(mesh: Mesh, a: float, b: float, L: float, freqs, eps_r=1.0, plug=None,
                 device: Union[str, torch.device] = "cpu",
-                batch_size: int = -1) -> Tuple[torch.Tensor, torch.Tensor]:
+                batch_size: int = -1, degree: int = 1) -> Tuple[torch.Tensor, torch.Tensor]:
     r"""``S11`` and ``S21`` of the guide over a frequency sweep, by the finite-element method.
 
     The ``TE_10`` mode is incident at the side set ``"port1"`` with
     amplitude 1 and both ports absorb it; the side set ``"pec"`` is a
-    perfect conductor. The frequency-independent matrices (curl-curl, mass,
-    port operators) are assembled once, on ``device``; for each frequency the
-    system ``S - k0² M + γ (T1 + T2)`` is condensed, solved by sparse LU
-    (``method="lu"``) on the CPU and read out at the two ports.
+    perfect conductor. The field is sought in ``FunctionSpace(mesh,
+    "N1curl", degree)``. The frequency-independent matrices (curl-curl, mass,
+    port operators) are assembled once, on ``device``, with the default
+    quadrature orders of the assembler and of ``WavePort`` (``2 · degree``);
+    for each frequency the system ``S - k0² M + γ (T1 + T2)`` is condensed,
+    solved by sparse LU (``method="lu"``) on the CPU and read out at the two
+    ports.
 
     Parameters
     ----------
@@ -281,7 +294,13 @@ def solve_sweep(mesh: Mesh, a: float, b: float, L: float, freqs, eps_r=1.0, plug
         made once per sweep, which keeps the gradient; condensation, the
         solve and the read-out are on the CPU.
     batch_size : int, optional
-        Cells per chunk of the volume assembly (``-1``: all at once).
+        Cells per chunk of the volume assembly (``-1``: all at once). Above
+        degree 1 the memory of a chunk grows with ``Q · nb²`` per cell
+        (``nb = 20, 45, 84`` at degrees 2, 3, 4): pass a ``batch_size`` on
+        large meshes.
+    degree : int, optional
+        Degree of the Nédélec elements, an integer from 1 (the lowest order,
+        default) to 4. Checked before anything else.
 
     Returns
     -------
@@ -293,14 +312,16 @@ def solve_sweep(mesh: Mesh, a: float, b: float, L: float, freqs, eps_r=1.0, plug
     Raises
     ------
     ValueError
-        For a frequency up to ``c / (2a) · (1 + 1e-12)``, ``freqs`` that is
-        not one-dimensional, an invalid ``plug``, a cell that straddles a plug
-        plane, a tensor ``eps_r`` that is not 0-d, or invalid ``a``, ``b``,
-        ``L``.
+        For a ``degree`` that is not an integer from 1 to 4 (a ``bool`` is
+        not, also with empty ``freqs``), a frequency up to ``c / (2a) · (1 +
+        1e-12)``, ``freqs`` that is not one-dimensional, an invalid ``plug``,
+        a cell that straddles a plug plane, a tensor ``eps_r`` that is not
+        0-d, or invalid ``a``, ``b``, ``L``.
     TypeError
         For complex or boolean ``freqs``, a boolean or non-numeric
         ``eps_r``.
     """
+    degree = _degree(degree)
     a, b, L = _positive(a, "a"), _positive(b, "b"), _positive(L, "L")
     freqs = _frequencies(freqs, a)
     eps_r = _permittivity(eps_r)
@@ -311,7 +332,7 @@ def solve_sweep(mesh: Mesh, a: float, b: float, L: float, freqs, eps_r=1.0, plug
         return empty, empty.clone()
 
     device = torch.device(device)
-    vol = TimeHarmonicMaxwell.from_spaces({"E": FunctionSpace(mesh, "N1curl", 1)}).to(device)
+    vol = TimeHarmonicMaxwell.from_spaces({"E": FunctionSpace(mesh, "N1curl", degree)}).to(device)
     S = vol(func=CurlCurl.forward, scalar_data={"nu": 1.0}, batch_size=batch_size)
     if plug is None:
         M = vol(func=VectorMass.forward, scalar_data={"c": 1.0}, batch_size=batch_size)
@@ -478,7 +499,7 @@ def _plot(results: dict, path) -> None:
     print(f"wrote {path}")
 
 
-def main(n: int = 10, n_freq: int = 9, plot=None) -> dict:
+def main(n: int = 10, n_freq: int = 9, plot=None, degree: int = 1) -> dict:
     r"""The WR-90 sweep from 8 to 10 GHz, empty and with an off-centre plug, against the analytic values.
 
     Parameters
@@ -490,6 +511,9 @@ def main(n: int = 10, n_freq: int = 9, plot=None) -> dict:
     plot : str or path-like, optional
         Where to write a figure (needs matplotlib); nothing is written
         without it.
+    degree : int, optional
+        Degree of the Nédélec elements, an integer from 1 (default) to 4;
+        :class:`ValueError` otherwise, before anything is computed.
 
     Returns
     -------
@@ -499,17 +523,21 @@ def main(n: int = 10, n_freq: int = 9, plot=None) -> dict:
         ``{"S11", "S21", "S11_ref", "S21_ref"}`` of CPU complex128
         ``[n_freq]`` tensors, the ``_ref`` values from :func:`analytic`.
         The plug has ``εr = 1.5`` between ``z = 10 mm`` and ``30 mm``.
+        The heading of each printed case gives the degree and the number of
+        DOFs of the space.
     """
+    degree = _degree(degree)
     a, b, L = WR90_A, WR90_B, LENGTH
     freqs = torch.linspace(8e9, 10e9, n_freq, dtype=torch.float64)
     results = {"freqs": freqs}
     for name, eps_r, plug in (("empty", 1.0, None), ("plug", PLUG_EPS, PLUG)):
         mesh = box_mesh(a, b, L, n, planes=() if plug is None else plug)
-        S11, S21 = solve_sweep(mesh, a, b, L, freqs, eps_r=eps_r, plug=plug)
+        S11, S21 = solve_sweep(mesh, a, b, L, freqs, eps_r=eps_r, plug=plug, degree=degree)
         S11_ref, S21_ref = analytic(a, L, freqs, eps_r=eps_r, plug=plug)
         results[name] = {"S11": S11.detach(), "S21": S21.detach(), "S11_ref": S11_ref, "S21_ref": S21_ref}
         what = "empty guide" if plug is None else f"plug εr = {eps_r} in z = ({plug[0]}, {plug[1]}) m"
-        _print_case(f"WR-90, {what}: n = {n}, {mesh.entities.n_edge} N1curl DOFs, "
+        n_dofs = FunctionSpace(mesh, "N1curl", degree).n_dofs
+        _print_case(f"WR-90, {what}, degree {degree}: n = {n}, {n_dofs} N1curl DOFs, "
                     f"{mesh.elements().shape[0]} tetrahedra", freqs, results[name])
     if plot is not None:
         _plot(results, plot)
@@ -522,5 +550,7 @@ if __name__ == "__main__":
     parser.add_argument("--n", type=int, default=10, help="cells along the broad side (default 10)")
     parser.add_argument("--n-freq", type=int, default=9, help="frequencies from 8 to 10 GHz (default 9)")
     parser.add_argument("--plot", type=str, default=None, help="write a figure to this path")
+    parser.add_argument("--degree", type=int, default=1,
+                        help="degree of the Nédélec elements, 1 to 4 (default 1, the lowest order)")
     args = parser.parse_args()
-    main(n=args.n, n_freq=args.n_freq, plot=args.plot)
+    main(n=args.n, n_freq=args.n_freq, plot=args.plot, degree=args.degree)

@@ -48,7 +48,18 @@ Contents
   its plane; my own S-parameters of a guide with a dielectric plug (closed form, and an independent solve
   of the interface conditions); my dense reference of the port vector and norm; my own selection of port,
   wall and plug cells by coordinates; the two-port pipeline of section 2.3 written with hand-made
-  integrands on the real assemblers of units 2 and 3 (the discrete reference of the S-parameters).
+  integrands on the real assemblers of units 2 and 3 (the discrete reference of the S-parameters), of any
+  degree of the N1curl space (unit 6).
+* Nedelec (first kind) and Raviart-Thomas elements of degree 1 to 4 (unit 6, high-order design draft 3):
+  the guard of the unit-6 tests; my own orthonormal test bases of 2.3 (Gram-Schmidt of the ordered
+  monomials in exact rational arithmetic under d! int p q); my own functionals of 2.3 on the entities of the
+  sorted reference cell (the reference entity tables, canonical parameters, the pull-backs J_e^T g, N_c . g,
+  adj(J~) g); my own dual basis from a spanning set of barycentric monomials times the Whitney 1-forms /
+  the lowest-order RT functions (and, for the self-tests, the monomial spanning set of 2.4), mapped to
+  physical cells; the numbering rule of the protocol for several DOFs per entity; my own DOFs of a field on
+  straight and curved meshes (entity integrals through the entities' own nodes); point location on straight
+  meshes, Newton inversion of a curved cell; meshes with randomly permuted global vertex ids on which every
+  relative position of a shared facet occurs; a single curved cell.
 
 Only mesh infrastructure of TensorMesh is used: ``Mesh``, ``mesh.entities`` (section 3.1, with
 its own tests in tests/mesh/test_entities.py), and the ``Element`` tables (``edge``, ``face``,
@@ -59,6 +70,7 @@ import itertools
 import math
 import os
 import sys
+from fractions import Fraction
 
 import meshio
 import numpy as np
@@ -540,12 +552,13 @@ def mapped_mesh_identity(geom, xi, basis, cells=None):
 
 def reference_tabulate(mesh, family, degree, xi, cells=None, custom=None, points=None):
     """What V.tabulate(xi, cells) must return for the families of this test suite, with the
-    geometry of ``points`` (default: mesh.points)."""
+    geometry of ``points`` (default: mesh.points). "N1curl" / "RT" of degree 1 are the closed
+    forms of 3.3 (foundation design); of degree >= 2 my own dual basis (unit 6, mapped_ho)."""
     geom = Geometry(mesh, points=points)
     if family == "N1curl":
-        return mapped_n1curl(geom, xi, cells)
+        return mapped_n1curl(geom, xi, cells) if degree == 1 else mapped_ho(geom, xi, "N1curl", degree, cells)
     if family == "RT":
-        return mapped_rt(geom, xi, cells)
+        return mapped_rt(geom, xi, cells) if degree == 1 else mapped_ho(geom, xi, "RT", degree, cells)
     if family in ("Lagrange", "DG"):
         return mapped_mesh_identity(geom, xi, lagrange_basis(geom.D, degree), cells)
     return mapped_sorted_identity(geom, xi, custom, cells)
@@ -2458,14 +2471,15 @@ def power(S11, S21):
 # --------------------------------------------------------------------------------------
 # my dense reference of the wave port, and selections by coordinates
 # --------------------------------------------------------------------------------------
-def port_reference(mesh, cell_dofs, n_dofs, facets, mode, order=2, points=None):
+def port_reference(mesh, cell_dofs, n_dofs, facets, mode, order=2, points=None, degree=1):
     """The port vector c and norm m of section 2.2 from my dense reference on facets: at the library facet rule
     of ``order`` with my own facet geometry (points, curved measure, outward normal) of ``points`` and my own
-    Whitney basis of the cell behind each facet, c_i = sum FxW (n x e) . (n x phi_i) (2-D: the products of the
-    scalar traces), placed with ``cell_dofs`` into [n_dofs], and m = sum FxW |n x e|^2. ``mode``: a callable
-    evaluated at my facet points [F, Q, D], or a tensor [F, Q, D] (its values used as given)."""
+    N1curl basis of ``degree`` (the Whitney forms at degree 1, unit 6 above) of the cell behind each facet,
+    c_i = sum FxW (n x e) . (n x phi_i) (2-D: the products of the scalar traces), placed with ``cell_dofs`` into
+    [n_dofs], and m = sum FxW |n x e|^2. ``mode``: a callable evaluated at my facet points [F, Q, D], or a tensor
+    [F, Q, D] (its values used as given)."""
     D = mesh.entities.dim
-    t = facet_space_tables(mesh, "N1curl", 1, facets, library_facet_rule(D, order), points=points)
+    t = facet_space_tables(mesh, "N1curl", degree, facets, library_facet_rule(D, order), points=points)
     e = mode(t["x"]) if callable(mode) else torch.as_tensor(mode)
     e = e.detach().cpu().to(DT)
     assert tuple(e.shape) == tuple(t["x"].shape)
@@ -2524,9 +2538,10 @@ def _port_readout(self, F, n, ep):
     return (tan_point(n, ep) * tan_point(n, F)).sum()
 
 
-def two_port_hand_made(mesh, port1, port2, walls, mode, k0s, gammas, eps_cell=None, mass_scale=1.0):
+def two_port_hand_made(mesh, port1, port2, walls, mode, k0s, gammas, eps_cell=None, mass_scale=1.0, degree=1):
     """The two-port problem of section 2.3 written with hand-made integrands on the real assemblers of units 2
-    and 3 (tested there), lowest-order N1curl: S = int curl E . curl F; M = int eps E . F with eps per cell
+    and 3 (tested there), N1curl of ``degree`` (default 1, the lowest order), every quadrature order the default
+    of its assembler (max(1, 2 degree)): S = int curl E . curl F; M = int eps E . F with eps per cell
     (element_data; 1 without eps_cell) times mass_scale; T_p = int_p (n x E) . (n x F) on the tensors of S;
     c_p = int_p (n x e) . (n x F) with e = mode at the facet assembler's points and m_p = sum FxW |n x e|^2 there;
     tangential E zero on the walls (Condenser with zero values). For each (k0, gamma): A = S - k0^2 M +
@@ -2534,7 +2549,7 @@ def two_port_hand_made(mesh, port1, port2, walls, mode, k0s, gammas, eps_cell=No
     Returns (S11, S21) complex128 [n], differentiable in eps_cell."""
     from tensormesh.operator import Condenser
     D = mesh.entities.dim
-    V = api("FunctionSpace")(mesh, family="N1curl", degree=1)
+    V = api("FunctionSpace")(mesh, family="N1curl", degree=degree)
     fields = [sfield("E", "F")]
     vol = form_class(fields, forward=_curlcurl).from_spaces({"E": V})
     S = vol()
@@ -2563,11 +2578,12 @@ def two_port_hand_made(mesh, port1, port2, walls, mode, k0s, gammas, eps_cell=No
     return torch.stack(S11).to(torch.complex128), torch.stack(S21).to(torch.complex128)
 
 
-def hand_made_sweep(mesh, a, b, L, freqs, eps_r=1.0, plug=None):
+def hand_made_sweep(mesh, a, b, L, freqs, eps_r=1.0, plug=None, degree=1):
     """solve_sweep of section 2.4 written by hand: the box [0, a] x [0, b] x [0, L] of ``mesh``, ports z = 0 and
     z = L and walls selected by coordinates (guide_facets, not the side sets of the mesh), my own TE10 profile
     (te_profile with corner 0, u = a x^, v = b y^) at both ports, gamma = i beta1 with beta1 = sqrt(k0^2 -
-    (pi/a)^2), eps_r on the cells of plug_cells (1 elsewhere; not used without a plug)."""
+    (pi/a)^2), eps_r on the cells of plug_cells (1 elsewhere; not used without a plug); N1curl of ``degree`` with
+    the default quadrature orders (unit 6, item 9.4)."""
     f = torch.as_tensor(freqs, dtype=DT).reshape(-1)
     k0s = (2 * math.pi * f / C0).tolist()
     kc = math.pi / a
@@ -2578,7 +2594,7 @@ def hand_made_sweep(mesh, a, b, L, freqs, eps_r=1.0, plug=None):
     if plug is not None:
         inside = plug_cells(mesh, plug[0], plug[1], L)
         eps_cell = 1 + (_eps_complex(eps_r) - 1) * inside.to(DT)
-    return two_port_hand_made(mesh, port1, port2, walls, mode, k0s, gammas, eps_cell=eps_cell)
+    return two_port_hand_made(mesh, port1, port2, walls, mode, k0s, gammas, eps_cell=eps_cell, degree=degree)
 
 
 def kuhn_box(xs, ys, zs, seed=None):
@@ -2673,3 +2689,723 @@ def side_full_tables(mesh, family, degree, facets, side, order, points=None):
     the library facet rule of ``order``, and the cells [F]): what the trace's load contracts with."""
     tab, cells = trace_basis(mesh, family, degree, facets, side, order, points=points)
     return {"value": tab["value"], "der": tab[derivative_name(family)]}, cells
+
+
+# ======================================================================================
+# unit 6: Nedelec (first kind) and Raviart-Thomas elements of degree 1 to 4 (high-order design, draft 3)
+# ======================================================================================
+#: the degrees of section 1 (degree 1 is the lowest order) and the two families
+HO_DEGREES = (1, 2, 3, 4)
+HO_FAMILIES = ("N1curl", "RT")
+
+
+def ho_available():
+    """The guard of the unit-6 tests: whether get_family("N1curl").supports(Triangle, 2) holds (False without
+    tensormesh.space). Any exception propagates, so that a test module that asks fails to collect instead of
+    skipping."""
+    if tm_space is None:
+        return False
+    return bool(tm_space.get_family("N1curl").supports(Triangle, 2))
+
+
+def ho_dimension(family, D, k):
+    """dim R_k ("N1curl") or dim D_k ("RT") of section 2.1."""
+    if D == 2:
+        return k * (k + 2)
+    return k * (k + 2) * (k + 3) // 2 if family == "N1curl" else k * (k + 1) * (k + 3) // 2
+
+
+def ho_dofs_per_entity(family, D, k):
+    """The table of section 2.2: DOFs per vertex, edge, (face,) cell."""
+    if family == "N1curl":
+        return (0, k, k * (k - 1)) if D == 2 else (0, k, k * (k - 1), k * (k - 1) * (k - 2) // 2)
+    return (0, k, k * (k - 1)) if D == 2 else (0, 0, k * (k + 1) // 2, k * (k - 1) * (k + 1) // 2)
+
+
+def ho_local_counts(D):
+    """Entities of each dimension of one cell: vertices, edges, (faces,) the cell itself."""
+    return (D + 1, len(local_edges(D))) + ((len(local_faces(D)),) if D == 3 else ()) + (1,)
+
+
+# --------------------------------------------------------------------------------------
+# the scalar test bases of 2.3 / 9.1
+# --------------------------------------------------------------------------------------
+def moment_exponents(d, m):
+    """The exponents (alpha_1, ..., alpha_d) of the monomials r^alpha of P_m on the unit d-simplex in the order of
+    2.3: ascending total degree, within a degree descending lexicographic order of the tuple (2-D: 1; r1, r2;
+    r1^2, r1 r2, r2^2; ...). Empty for m < 0."""
+    out = []
+    for t in range(m + 1):
+        out += sorted((a for a in itertools.product(range(t + 1), repeat=d) if sum(a) == t), reverse=True)
+    return out
+
+
+def simplex_moment(alpha):
+    """int over the unit d-simplex of r^alpha, exactly: prod(alpha_i!) / (|alpha| + d)!, a Fraction."""
+    num = 1
+    for a in alpha:
+        num *= math.factorial(a)
+    return Fraction(num, math.factorial(sum(alpha) + len(alpha)))
+
+
+def power_table(r, exps):
+    """[Q, n]: r^alpha for the exponents ``exps`` at the points r [Q, d] (integer powers: exact at zero)."""
+    r = torch.as_tensor(r).to(DT)
+    cols = []
+    for a in exps:
+        v = torch.ones(r.shape[0], dtype=DT)
+        for i, e in enumerate(a):
+            if e:
+                v = v * r[:, i] ** e
+        cols.append(v)
+    return torch.stack(cols, 1) if cols else torch.zeros(r.shape[0], 0, dtype=DT)
+
+
+class OrthoBasis:
+    """q_0, q_1, ... of P_m on the unit d-simplex (2.3, 9.1): the Gram-Schmidt orthonormalisation of the monomials of
+    moment_exponents(d, m) under <p, q> = d! int p q, each q_j with a positive coefficient on its own monomial.
+    Done in exact rational arithmetic (exact Gram matrix of the monomials, Fractions); only the final division of
+    each q_j by its norm sqrt(<p_j, p_j>) is in float64, so every coefficient is correctly rounded to a few ulp.
+    coef [n, n]: q_j = sum_t coef[j, t] r^alpha_t (lower triangular); __call__(r [Q, d]) -> [Q, n]."""
+
+    def __init__(self, d, m):
+        self.d, self.m = d, m
+        self.exps = moment_exponents(d, m)
+        n = len(self.exps)
+        fd = math.factorial(d)
+        gram = [[fd * simplex_moment(tuple(x + y for x, y in zip(a, b))) for b in self.exps] for a in self.exps]
+        polys, sq = [], []
+        for j in range(n):
+            v = [Fraction(int(t == j)) for t in range(n)]
+            for i in range(j):
+                inner = sum((gram[j][t] * polys[i][t] for t in range(n)), Fraction(0))     # <m_j, p_i>
+                c = inner / sq[i]
+                v = [v[t] - c * polys[i][t] for t in range(n)]
+            sq.append(sum((v[s] * gram[s][t] * v[t] for s in range(n) for t in range(n)), Fraction(0)))
+            polys.append(v)
+        self.gram, self.exact, self.sq_norms = gram, polys, sq
+        rows = [[float(polys[j][t]) / math.sqrt(sq[j]) for t in range(n)] for j in range(n)]
+        self.coef = torch.tensor(rows, dtype=DT).reshape(n, n)
+
+    def __len__(self):
+        return len(self.exps)
+
+    def __call__(self, r):
+        return power_table(r, self.exps) @ self.coef.T
+
+
+_ORTHO = {}
+
+
+def ortho_basis(d, m):
+    """Cached OrthoBasis(d, m)."""
+    if (d, m) not in _ORTHO:
+        _ORTHO[d, m] = OrthoBasis(d, m)
+    return _ORTHO[d, m]
+
+
+# --------------------------------------------------------------------------------------
+# my functionals of 2.3 on the sorted reference cell
+# --------------------------------------------------------------------------------------
+def ho_entities(family, D, k):
+    """The entities carrying DOFs, in the order of the protocol (entity dimension; edges in the order of
+    Element.edge, faces in the order of Tetrahedron.face, then the cell), as (d, vertices (ascending), test degree
+    m, components c): the test functions are q_s e_i, j = s c + i, with c = d (N1curl everywhere, RT on the cell),
+    and the scalar q_s on the facets of RT (c = None). Entities whose test space is {0} (m < 0) are left out."""
+    if family == "N1curl":
+        dims = [(1, k - 1)] + ([(2, k - 2)] if D == 3 else []) + [(D, k - 2 if D == 2 else k - 3)]
+    else:
+        dims = [(D - 1, k - 1), (D, k - 2)]
+    out = []
+    for d, m in dims:
+        if m < 0:
+            continue
+        ents = [tuple(range(D + 1))] if d == D else (local_edges(D) if d == 1 else local_faces(D))
+        c = None if (family == "RT" and d == D - 1) else d
+        out += [(d, verts, m, c) for verts in ents]
+    return out
+
+
+def unit_simplex_rule(d, n):
+    """(r [Q, d], w [Q]): my own rule on the unit d-simplex with n points per direction: Gauss-Legendre on [0, 1]
+    (d = 1, exact through degree 2n - 1), collapsed Gauss (d = 2 through 2n - 2, d = 3 through 2n - 3)."""
+    if d == 1:
+        r, w = gauss_01(n)
+        return r[:, None].contiguous(), w
+    return triangle_rule(n) if d == 2 else tetra_rule(n)
+
+
+def entity_map(D, verts):
+    """(origin [D], J_e [D, d]) of the canonical parametrisation eta(r) = v_{w_0} + J_e r of the reference entity
+    with the vertices ``verts`` (ascending, so canonical vertex a is verts[a]): columns v_{w_j} - v_{w_0}."""
+    V = ref_vertices(D)
+    w = list(verts)
+    return V[w[0]].clone(), (V[w[1:]] - V[w[0]]).T.contiguous()
+
+
+def canonical_normal(Je):
+    """N_c of 2.3 from J_e = dx/dr [..., D, D - 1]: (t_2, -t_1) with t = dx/dr in 2-D, dx/dr1 x dx/dr2 in 3-D."""
+    if Je.shape[-2] == 2:
+        t = Je[..., 0]
+        return torch.stack([t[..., 1], -t[..., 0]], -1)
+    return torch.linalg.cross(Je[..., 0], Je[..., 1], dim=-1)
+
+
+def adjugate_matrix(J):
+    """adj(J) = det(J) J^{-1} of a batch [..., D, D], D = 2 or 3, written out: in 3-D the rows are c1 x c2,
+    c2 x c0, c0 x c1 for the columns c_i of J."""
+    if J.shape[-1] == 2:
+        a, b, c, d = J[..., 0, 0], J[..., 0, 1], J[..., 1, 0], J[..., 1, 1]
+        return torch.stack([torch.stack([d, -b], -1), torch.stack([-c, a], -1)], -2)
+    c0, c1, c2 = J[..., :, 0], J[..., :, 1], J[..., :, 2]
+    return torch.stack([torch.linalg.cross(c1, c2, dim=-1), torch.linalg.cross(c2, c0, dim=-1),
+                        torch.linalg.cross(c0, c1, dim=-1)], -2)
+
+
+def ho_dual(family, D, k, n=None):
+    """My functionals of 2.3 in the format of the protocol's dual(): one entry per entity dimension, None or
+    (r [Q, d], W [n_d, Q, *shape]) with W[j, q, i'] = w_q q_s(r_q) delta_{i i'} for j = s c + i (the scalar
+    W[s, q] = w_q q_s(r_q) on the facets of RT); my own rules (n points per direction, default k + 3, exact for
+    the products of degree <= 2k - 1 on the reference cell) and my own test bases."""
+    n = n or (k + 3)
+    out = [None] * (D + 1)
+    for d, verts, m, c in ho_entities(family, D, k):
+        if out[d] is not None:
+            continue
+        r, w = unit_simplex_rule(d, n)
+        q = ortho_basis(d, m)(r)                                             # [Q, n_s]
+        if c is None:
+            W = (w[:, None] * q).T.contiguous()                              # [n_s, Q]
+        else:
+            W = torch.einsum("q,qs,ik->siqk", w, q, torch.eye(c, dtype=DT)).reshape(-1, len(w), c)
+        out[d] = (r, W)
+    return out
+
+
+def apply_dual(family, D, dual, fields):
+    """[N, M]: the functionals given in the format of dual() (points r [Q, d] in the canonical parameters of an
+    entity, weights W [n_d, Q, *shape]) applied on every entity of the sorted reference cell -- protocol order,
+    the reference entity tables, canonical parametrisations (entity_map), the pull-backs of 2.3 with J~ = I:
+    J_e^T g (N1curl), N_c . g (RT facets), adj(I) g = g (RT cell) -- to the M functions fields(eta [Q, D]) ->
+    [Q, M, D]."""
+    rows = []
+    for d in range(1, D + 1):
+        if dual[d] is None:
+            continue
+        r, W = (torch.as_tensor(t).to(DT) for t in dual[d])
+        ents = [tuple(range(D + 1))] if d == D else (local_edges(D) if d == 1 else local_faces(D))
+        for verts in ents:
+            origin, Je = entity_map(D, verts)
+            g = fields(origin + r @ Je.T)                                     # [Q, M, D]
+            if family == "N1curl":
+                gh = g @ Je                                                   # [Q, M, d]
+            elif d == D - 1:
+                gh = g @ canonical_normal(Je)                                 # [Q, M]
+            else:
+                gh = g @ adjugate_matrix(Je).T                                # [Q, M, D]
+            if gh.dim() == 2:
+                rows.append(torch.einsum("jq,qm->jm", W, gh))
+            else:
+                rows.append(torch.einsum("jqi,qmi->jm", W, gh))
+    return torch.cat(rows, 0)
+
+
+# --------------------------------------------------------------------------------------
+# spanning sets and my dual basis
+# --------------------------------------------------------------------------------------
+def bary_powers(eta, betas):
+    """mu^beta [P, B] and its gradient [P, B, D] at eta [P, D] for exponents beta in N^{D+1} of the barycentric
+    coordinates mu = (1 - sum eta, eta_1, ..., eta_D) (integer powers: no negative power at zero)."""
+    eta = torch.as_tensor(eta).to(DT)
+    P, D = eta.shape
+    mu, G = bary(eta), bary_grad(D)
+    vals, grads = [], []
+    for beta in betas:
+        v = torch.ones(P, dtype=DT)
+        for a, e in enumerate(beta):
+            if e:
+                v = v * mu[:, a] ** e
+        g = torch.zeros(P, D, dtype=DT)
+        for a, e in enumerate(beta):
+            if e:
+                f = torch.full((P,), float(e), dtype=DT)
+                if e > 1:
+                    f = f * mu[:, a] ** (e - 1)
+                for b, eb in enumerate(beta):
+                    if b != a and eb:
+                        f = f * mu[:, b] ** eb
+                g = g + f[:, None] * G[a]
+        vals.append(v)
+        grads.append(g)
+    return torch.stack(vals, 1), torch.stack(grads, 1)
+
+
+def span_bary(family, D, k, eta):
+    """My spanning set of 5 (test 1): mu^beta (|beta| = k - 1) times the Whitney 1-forms mu_a grad mu_b - mu_b grad
+    mu_a of the reference edges (N1curl) or times the lowest-order RT functions eta - v_m (RT). Returns the values
+    [P, M, D] and the derivative: curl(f w) = grad f x w + f 2 grad mu_a x grad mu_b ([P, M, 3]; the scalar 2-D
+    curl [P, M]), div(f (eta - v_m)) = grad f . (eta - v_m) + D f ([P, M])."""
+    eta = torch.as_tensor(eta).to(DT)
+    betas = [b for b in itertools.product(range(k), repeat=D + 1) if sum(b) == k - 1]
+    f, gf = bary_powers(eta, betas)                                              # [P, B], [P, B, D]
+    mu, G = bary(eta), bary_grad(D)
+    vals, ders = [], []
+    if family == "N1curl":
+        for a, b in local_edges(D):
+            w = mu[:, a, None] * G[b] - mu[:, b, None] * G[a]                    # [P, D]
+            vals.append(f[:, :, None] * w[:, None, :])
+            if D == 3:
+                cw = 2 * torch.linalg.cross(G[a], G[b], dim=-1)
+                ders.append(torch.linalg.cross(gf, w[:, None, :].expand_as(gf), dim=-1) + f[:, :, None] * cw)
+            else:
+                ders.append(cross2(gf, w[:, None, :]) + f * (2 * cross2(G[a], G[b])))
+    else:
+        V = ref_vertices(D)
+        for m in range(D + 1):
+            psi = eta - V[m]                                                     # [P, D]
+            vals.append(f[:, :, None] * psi[:, None, :])
+            ders.append((gf * psi[:, None, :]).sum(-1) + D * f)
+    return torch.cat(vals, 1), torch.cat(ders, 1)
+
+
+def span_monomial(family, D, k, eta):
+    """The spanning set of the intended construction of 2.4, for the self-tests: eta^alpha e_i (|alpha| <= k - 1),
+    and rot(eta) q = (-eta_2, eta_1) q (2-D N1curl), eta x (q e_i) (3-D N1curl), eta q (RT), q = eta^alpha with
+    |alpha| = k - 1. Values [P, M, D] and the derivative as in span_bary."""
+    eta = torch.as_tensor(eta).to(DT)
+    P = eta.shape[0]
+    low = [a for a in itertools.product(range(k), repeat=D) if sum(a) <= k - 1]
+    top = [a for a in low if sum(a) == k - 1]
+    f, gf = monomials(eta, low)                                                  # [P, n], [P, n, D]
+    E = torch.eye(D, dtype=DT)
+    vals, ders = [], []
+    for i in range(D):
+        vals.append(f[:, :, None] * E[i])
+        if family == "RT":
+            ders.append(gf[:, :, i])
+        elif D == 3:
+            ders.append(torch.linalg.cross(gf, E[i].expand_as(gf), dim=-1))
+        else:
+            ders.append(cross2(gf, E[i]))
+    h, gh = monomials(eta, top)
+    if family == "N1curl" and D == 2:
+        rot = torch.stack([-eta[:, 1], eta[:, 0]], -1)
+        vals.append(h[:, :, None] * rot[:, None, :])
+        ders.append(cross2(gh, rot[:, None, :]) + 2 * h)
+    elif family == "N1curl":
+        for i in range(3):
+            v = torch.linalg.cross(eta, E[i].expand(P, 3), dim=-1)              # eta x e_i, curl = -2 e_i
+            vals.append(h[:, :, None] * v[:, None, :])
+            ders.append(torch.linalg.cross(gh, v[:, None, :].expand_as(gh), dim=-1) - 2 * h[:, :, None] * E[i])
+    else:
+        vals.append(h[:, :, None] * eta[:, None, :])
+        ders.append((gh * eta[:, None, :]).sum(-1) + D * h)
+    return torch.cat(vals, 1), torch.cat(ders, 1)
+
+
+class HOBasis:
+    """My dual basis of "N1curl" / "RT" of degree k on the sorted reference cell (2.3, 2.4): the functions of my
+    spanning set (``spanning="bary"``: span_bary; ``"monomial"``: span_monomial, the construction of 2.4)
+    combined with the minimum-norm right inverse C = A^+ of the matrix A [N, M] of my functionals (apply_dual of
+    ho_dual), so that my functional i of basis function j is delta_ij. tabulate(eta [P, D]) -> {"value": [P, nb,
+    D], "curl": [P, nb] (2-D) / [P, nb, 3] (3-D) or "div": [P, nb]}, in the order of the protocol."""
+
+    def __init__(self, family, D, k, spanning="bary"):
+        assert family in HO_FAMILIES and D in (2, 3) and k in HO_DEGREES
+        self.family, self.D, self.k, self.spanning = family, D, k, spanning
+        self.derivative = "curl" if family == "N1curl" else "div"
+        self._span_fn = span_bary if spanning == "bary" else span_monomial
+        self.A = apply_dual(family, D, ho_dual(family, D, k), lambda eta: self.span(eta)[0])      # [N, M]
+        self.C = torch.linalg.pinv(self.A)                                                          # [M, N]
+        self.nb = self.A.shape[0]
+        sv = torch.linalg.svdvals(self.A)
+        self.cond = float(sv[0] / sv[-1])
+        self.residual = float((self.A @ self.C - torch.eye(self.nb, dtype=DT)).abs().max())
+
+    def span(self, eta):
+        return self._span_fn(self.family, self.D, self.k, eta)
+
+    def tabulate(self, eta):
+        v, d = self.span(eta)
+        return {"value": torch.einsum("pmi,mn->pni", v, self.C),
+                self.derivative: torch.einsum("pm...,mn->pn...", d, self.C)}
+
+
+_HO = {}
+
+
+def ho_basis(family, D, k, spanning="bary"):
+    """Cached HOBasis."""
+    key = (family, D, k, spanning)
+    if key not in _HO:
+        _HO[key] = HOBasis(family, D, k, spanning)
+    return _HO[key]
+
+
+def ho_owners(family, D, k):
+    """[nb]: the vertex tuple of the reference entity each local basis function belongs to (protocol order)."""
+    out = []
+    for d, verts, m, c in ho_entities(family, D, k):
+        out += [verts] * (len(moment_exponents(d, m)) * (1 if c is None else c))
+    return out
+
+
+def ho_zero_points(D):
+    """Points of the reference cell with zero coordinates: the vertices, the edge midpoints, points at 0.3 / 0.7 of
+    every edge, the face centroids (3-D)."""
+    V = ref_vertices(D)
+    pts = [V[a] for a in range(D + 1)] + [(V[a] + V[b]) / 2 for a, b in local_edges(D)]
+    pts += [0.3 * V[a] + 0.7 * V[b] for a, b in local_edges(D)]
+    pts += [V[list(f)].mean(0) for f in local_faces(D)]
+    return torch.stack(pts)
+
+
+def fd5_jacobian(values, eta, h):
+    """d values / d eta by the five-point central stencil (-f(x+2h) + 8 f(x+h) - 8 f(x-h) + f(x-2h)) / 12h, exact for
+    polynomials of degree <= 4 up to round-off: values(eta [P, D]) -> [P, ..., D'] gives [P, ..., D', D]."""
+    eta = torch.as_tensor(eta).to(DT)
+    cols = []
+    for j in range(eta.shape[1]):
+        e = torch.zeros_like(eta)
+        e[:, j] = h
+        cols.append((-values(eta + 2 * e) + 8 * values(eta + e) - 8 * values(eta - e) + values(eta - 2 * e)) / (12 * h))
+    return torch.stack(cols, -1)
+
+
+def ho_reference_tabulate(family, D, k, eta):
+    """My basis at reference points: the closed forms of 3.3 (foundation design: whitney_ref, rt_ref) at degree 1,
+    my HOBasis above."""
+    eta = torch.as_tensor(eta).to(DT)
+    if k == 1:
+        v, d = whitney_ref(D, eta) if family == "N1curl" else rt_ref(D, eta)
+        return {"value": v, ("curl" if family == "N1curl" else "div"): d}
+    return ho_basis(family, D, k).tabulate(eta)
+
+
+def mapped_ho(geom, xi, family, k, cells=None):
+    """Section 3.2 of the foundation design with my basis of degree k (ho_basis): covariant phi = J~^{-T} phi^,
+    curl = J~ curl^ / det J~ (3-D), curl^ / det J~ (2-D); contravariant phi = J~ phi^ / det J~, div = div^ / det J~;
+    eta = sigma^{-1}(xi), J~ = J_K D sigma, signed determinants. xi [P, D] (shared) or [C, P, D] (per cell)."""
+    D = geom.D
+    x, p, Jt = _sorted_jacobian(geom, xi, cells)
+    C, P = x.shape[:2]
+    tab = ho_basis(family, D, k).tabulate(eta_of(xi, p).reshape(-1, D))
+    nb = tab["value"].shape[1]
+    v = tab["value"].reshape(C, P, nb, D)
+    det = torch.linalg.det(Jt)
+    if family == "N1curl":
+        value = torch.einsum("cpji,cpnj->cpni", torch.linalg.inv(Jt), v)
+        if D == 3:
+            curl = torch.einsum("cpij,cpnj->cpni", Jt, tab["curl"].reshape(C, P, nb, 3)) / det[..., None, None]
+        else:
+            curl = tab["curl"].reshape(C, P, nb) / det[..., None]
+        return {"value": value, "curl": curl}
+    value = torch.einsum("cpij,cpnj->cpni", Jt, v) / det[..., None, None]
+    return {"value": value, "div": tab["div"].reshape(C, P, nb) / det[..., None]}
+
+
+# --------------------------------------------------------------------------------------
+# numbering (the rule of the protocol with several DOFs per entity) and my own DOFs of a field
+# --------------------------------------------------------------------------------------
+def ho_layout(mesh, family, k):
+    """(offsets per entity dimension, DOFs per entity, n_dofs) of the numbering rule dof = offset[d] + entity_id
+    k_d + j, the dimensions stacked vertices, edges, (faces,) cells (FunctionSpace, class notes)."""
+    ent = mesh.entities
+    D = ent.dim
+    kd = ho_dofs_per_entity(family, D, k)
+    counts = [ent.n_vertex, ent.n_edge] + ([ent.n_face] if D == 3 else []) + [ent.n_cell]
+    offsets, total = [], 0
+    for a, n in zip(kd, counts):
+        offsets.append(total)
+        total += a * n
+    return offsets, kd, total
+
+
+def ho_entity_dofs(mesh, family, k, d):
+    """[n_entity, k_d]: the DOFs of every entity of dimension d by the numbering rule (entity ids: rows of
+    mesh.entities.edges / faces, cell indices)."""
+    ent = mesh.entities
+    offsets, kd, _ = ho_layout(mesh, family, k)
+    counts = [ent.n_vertex, ent.n_edge] + ([ent.n_face] if ent.dim == 3 else []) + [ent.n_cell]
+    return offsets[d] + torch.arange(counts[d])[:, None] * kd[d] + torch.arange(kd[d])[None, :]
+
+
+def ho_cell_dofs(mesh, family, k):
+    """cell_dofs by the local order of the protocol read on the sorted reference cell: the edges of Element.edge
+    and the faces of Tetrahedron.face on the corners sorted by global id, each with its DOFs in the order of its
+    functionals, then the cell's."""
+    ent = mesh.entities
+    D = ent.dim
+    offsets, kd, _ = ho_layout(mesh, family, k)
+    eid = {tuple(e): i for i, e in enumerate(ent.edges.cpu().tolist())}
+    fid = {tuple(f): i for i, f in enumerate(ent.faces.cpu().tolist())} if D == 3 else {}
+    rows = []
+    for K, c in enumerate(_sorted_corner_lists(mesh)):
+        row = []
+        if kd[1]:
+            for a, b in local_edges(D):
+                row += [offsets[1] + kd[1] * eid[(c[a], c[b])] + j for j in range(kd[1])]
+        if D == 3 and kd[2]:
+            for f in local_faces(D):
+                row += [offsets[2] + kd[2] * fid[tuple(c[i] for i in f)] + j for j in range(kd[2])]
+        row += [offsets[D] + kd[D] * K + j for j in range(kd[D])]
+        rows.append(row)
+    nb = sum(a * b for a, b in zip(kd, ho_local_counts(D)))
+    return torch.tensor(rows, dtype=torch.long).reshape(len(rows), nb)
+
+
+def own_dofs(mesh, family, k, g, n=None, points=None):
+    """My own DOF vector of the interpolant of g (x [N, D] -> [N, D], real) on a straight or curved mesh: every
+    functional of 2.3 on its physical entity -- an edge through its own nodes (edge_curve: canonical direction,
+    t = dx/dr, N_c = (t_2, -t_1) for the 2-D facets of RT), a face through its own nodes (face_surface: canonical
+    parameters, J_f^T g for N1curl, (dx/dr1 x dx/dr2) . g for RT), a cell through my geometry map in its sorted
+    frame (J~^T g for N1curl, adj(J~) g for RT, at sigma(eta)) -- with my test bases and my own rules (n points
+    per direction, default k + 6), placed by ho_entity_dofs."""
+    ent = mesh.entities
+    D = ent.dim
+    n = n or (k + 6)
+    pts = mesh.points if points is None else points
+    _, kd, total = ho_layout(mesh, family, k)
+    u = torch.zeros(total, dtype=DT)
+
+    def put(d, vals):
+        u[ho_entity_dofs(mesh, family, k, d).reshape(-1)] = vals.reshape(-1)
+
+    if kd[1]:
+        r, w = unit_simplex_rule(1, n)
+        x, t = edge_curve(pts, edge_nodes(mesh), r.reshape(-1))                       # [n_e, Q, D]
+        gx = g(x.reshape(-1, D)).reshape(x.shape).to(DT)
+        direction = t if family == "N1curl" else torch.stack([t[..., 1], -t[..., 0]], -1)
+        put(1, torch.einsum("q,qs,eq->es", w, ortho_basis(1, k - 1)(r), (gx * direction).sum(-1)))
+    if D == 3 and kd[2]:
+        r, w = unit_simplex_rule(2, n)
+        x, d1, d2 = face_surface(pts, face_nodes(mesh), r)                             # [n_f, Q, 3]
+        gx = g(x.reshape(-1, 3)).reshape(x.shape).to(DT)
+        if family == "N1curl":
+            gh = torch.stack([(gx * d1).sum(-1), (gx * d2).sum(-1)], -1)
+            vals = torch.einsum("q,qs,fqi->fsi", w, ortho_basis(2, k - 2)(r), gh).reshape(gh.shape[0], -1)
+        else:
+            gh = (gx * torch.linalg.cross(d1, d2, dim=-1)).sum(-1)
+            vals = torch.einsum("q,qs,fq->fs", w, ortho_basis(2, k - 1)(r), gh)
+        put(2, vals)
+    if kd[D]:
+        r, w = unit_simplex_rule(D, n)
+        geom = Geometry(mesh, points=points)
+        p, Ds = sorted_frame(geom.corners)
+        x, J = geom.map(sigma_of(r[None].expand(geom.n_cell, -1, -1), p))
+        Jt = J @ Ds[:, None]                                                           # J~ = J_K D sigma
+        gx = g(x.reshape(-1, D)).reshape(x.shape).to(DT)
+        if family == "N1curl":
+            gh = torch.einsum("eqia,eqi->eqa", Jt, gx)
+        else:
+            gh = torch.einsum("eqij,eqj->eqi", adjugate_matrix(Jt), gx)
+        m = k - 3 if (family == "N1curl" and D == 3) else k - 2
+        put(D, torch.einsum("q,qs,eqi->esi", w, ortho_basis(D, m)(r), gh).reshape(geom.n_cell, -1))
+    return u
+
+
+# --------------------------------------------------------------------------------------
+# fields: discrete ones at arbitrary points, polynomial and smooth ones
+# --------------------------------------------------------------------------------------
+def locate(mesh, x, tol=1e-9, chunk=2048):
+    """(cells [N], xi [N, D]) for points x [N, D] of a straight mesh: the cell of lowest index whose closure holds
+    each point (barycentric coordinates >= -tol) and the point's mesh reference coordinates in it. Fails if a
+    point lies in no cell."""
+    geom = Geometry(mesh)
+    D = geom.D
+    X = geom.points[geom.corners]                                     # [E, D + 1, D]
+    Tinv = torch.linalg.inv((X[:, 1:] - X[:, :1]).transpose(1, 2))    # x = x_0 + T xi
+    x = torch.as_tensor(x).detach().cpu().to(DT).reshape(-1, D)
+    cells, xis = [], []
+    for s in range(0, x.shape[0], chunk):
+        y = x[s:s + chunk]
+        xi = torch.einsum("eij,nej->nei", Tinv, y[:, None, :] - X[None, :, 0])        # [n, E, D]
+        inside = (bary(xi) >= -tol).all(-1)
+        assert bool(inside.any(1).all()), "a point outside the mesh"
+        first = inside.to(torch.int8).argmax(1)
+        cells.append(first)
+        xis.append(xi[torch.arange(y.shape[0]), first])
+    if not cells:
+        return torch.zeros(0, dtype=torch.long), torch.zeros(0, D, dtype=DT)
+    return torch.cat(cells), torch.cat(xis)
+
+
+def invert_cell(mesh, x, cell=0, iters=50):
+    """xi [N, D] with F_K(xi) = x in the cell ``cell`` of a (curved) mesh, by Newton's method from the barycentre
+    with my geometry map; fails unless the residual is below 1e-13 relative."""
+    geom = Geometry(mesh)
+    D = geom.D
+    x = torch.as_tensor(x).detach().cpu().to(DT).reshape(-1, D)
+    scale = max(1.0, float(x.abs().max())) if x.numel() else 1.0
+    xi = torch.full((1, x.shape[0], D), 1.0 / (D + 1), dtype=DT)
+    for _ in range(iters):
+        y, J = geom.map(xi, [cell])
+        res = y[0] - x
+        if x.numel() == 0 or float(res.abs().max()) < 1e-15 * scale:
+            break
+        xi = xi - torch.linalg.solve(J[0], res[..., None])[..., 0][None]
+    y, _ = geom.map(xi, [cell])
+    assert x.numel() == 0 or float((y[0] - x).abs().max()) < 1e-13 * scale, "Newton did not converge"
+    return xi[0]
+
+
+def field_at(mesh, family, degree, cell_dofs, U, x, key="value", where=None):
+    """The discrete field sum_i U[cell_dofs[K, i]] phi_{K, i} (key "value", or "der": the space's derivative) at
+    physical points x [N, D], with my own mapped tables (reference_tabulate) in the cell K that holds each point:
+    ``where`` = (cells [N], xi [N, D]) given, else locate (straight meshes). U [n] or [B, n]; returns [N, ...] or
+    [B, N, ...]."""
+    cells, xi = locate(mesh, x) if where is None else where
+    tab = reference_tabulate(mesh, family, degree, xi[:, None, :], cells)
+    t = tab[derivative_name(family) if key == "der" else key][:, 0]                    # [N, nb, ...]
+    U = torch.as_tensor(U).detach().cpu()
+    coeff = U[..., torch.as_tensor(cell_dofs).cpu().long()[cells]]                     # [..., N, nb]
+    dtype = torch.promote_types(t.dtype, coeff.dtype)
+    return torch.einsum("nb...,znb->zn...", t.to(dtype), coeff.reshape((-1,) + tuple(coeff.shape[-2:])).to(dtype)) \
+        .reshape(tuple(U.shape[:-1]) + (t.shape[0],) + tuple(t.shape[2:]))
+
+
+def curl_of(jac):
+    """The curl from a Jacobian J[..., i, j] = d u_i / d x_j: the scalar J[1, 0] - J[0, 1] in 2-D, the vector
+    (J[2, 1] - J[1, 2], J[0, 2] - J[2, 0], J[1, 0] - J[0, 1]) in 3-D (0-based)."""
+    if jac.shape[-1] == 2:
+        return jac[..., 1, 0] - jac[..., 0, 1]
+    return torch.stack([jac[..., 2, 1] - jac[..., 1, 2], jac[..., 0, 2] - jac[..., 2, 0],
+                        jac[..., 1, 0] - jac[..., 0, 1]], -1)
+
+
+def div_of(jac):
+    """The divergence from a Jacobian J[..., i, j] = d u_i / d x_j."""
+    return jac.diagonal(dim1=-2, dim2=-1).sum(-1)
+
+
+class PolyField:
+    """A vector field x [N, D] -> [N, D] with independent random polynomial components of total degree ``degree``
+    (Polynomial, physical coordinates); jacobian [N, D, D] (J[n, i, j] = d u_i / d x_j), curl, div. Keeps the
+    dtype of x."""
+
+    def __init__(self, D, degree, seed):
+        self.D = D
+        self.comps = [Polynomial(D, degree, seed + 17 * i) for i in range(D)]
+
+    def __call__(self, x):
+        return torch.stack([p(x) for p in self.comps], -1)
+
+    def jacobian(self, x):
+        return torch.stack([p.grad(x) for p in self.comps], -2)
+
+    def curl(self, x):
+        return curl_of(self.jacobian(x))
+
+    def div(self, x):
+        return div_of(self.jacobian(x))
+
+
+class SmoothField:
+    """u_i(x) = sin(a_i . x + b_i) for even i, cos(a_i . x + b_i) for odd i, with random a_i (entries in
+    [-scale, scale]) and b_i: smooth, not a gradient, not divergence-free; closed-form jacobian, curl, div. Keeps
+    the dtype of x."""
+
+    def __init__(self, D, seed, scale=2.0):
+        gen = torch.Generator().manual_seed(seed)
+        self.D = D
+        self.A = scale * (2 * torch.rand(D, D, generator=gen, dtype=DT) - 1)
+        self.b = torch.rand(D, generator=gen, dtype=DT)
+
+    def _arg(self, x):
+        return x.to(DT) @ self.A.T + self.b
+
+    def __call__(self, x):
+        t = self._arg(x)
+        cols = [torch.sin(t[:, i]) if i % 2 == 0 else torch.cos(t[:, i]) for i in range(self.D)]
+        return torch.stack(cols, -1).to(x.dtype)
+
+    def jacobian(self, x):
+        t = self._arg(x)
+        rows = [(torch.cos(t[:, i]) if i % 2 == 0 else -torch.sin(t[:, i]))[:, None] * self.A[i] for i in range(self.D)]
+        return torch.stack(rows, -2)
+
+    def curl(self, x):
+        return curl_of(self.jacobian(x))
+
+    def div(self, x):
+        return div_of(self.jacobian(x))
+
+
+# --------------------------------------------------------------------------------------
+# meshes of unit 6
+# --------------------------------------------------------------------------------------
+def relative_positions(mesh):
+    """(ranks [F, 2], signs [E]): for every interior facet the rank (0 .. D), among the corners of the cell sorted
+    by global id, of the corner opposite the facet in the minus and in the plus cell -- the position of the facet
+    in each sorted cell -- read from the connectivity and facet_local; and the sign of det J~ = det(J_K D sigma_K)
+    of every cell at its reference barycentre, from my own geometry."""
+    ent = mesh.entities
+    D = ent.dim
+    corners = mesh.cells[mesh.default_element_type][:, :D + 1].cpu().long()
+    fi = ent.interior_facets.cpu()
+    cells, loc = ent.facet_cells.cpu()[fi], ent.facet_local.cpu()[fi]
+    opposite = corners[cells, loc]                                                     # [F, 2] global ids
+    ranks = (corners[cells] < opposite[..., None]).sum(-1)
+    geom = Geometry(mesh)
+    _, J = geom.map(torch.full((1, D), 1.0 / (D + 1), dtype=DT))
+    _, Ds = sorted_frame(geom.corners)
+    return ranks, torch.sign(torch.linalg.det(J[:, 0] @ Ds))
+
+
+def covers_relative_positions(mesh):
+    """Whether every pair (k_minus, k_plus) in {0 .. D}^2 occurs on the interior facets and det J~ has both signs."""
+    ranks, signs = relative_positions(mesh)
+    D = mesh.entities.dim
+    pairs = {(int(a), int(b)) for a, b in ranks.tolist()}
+    return len(pairs) == (D + 1) ** 2 and bool((signs > 0).any()) and bool((signs < 0).any())
+
+
+def random_id_mesh(D, n, order=1, seed=0, curved=False, tries=200):
+    """grid_mesh (every point id relabelled at random, cells shuffled, local vertex orders covering every
+    permutation; curved: displaced mid-edge nodes) for the first seed from ``seed`` on which every relative
+    position of a shared facet occurs and det J~ has both signs (covers_relative_positions); fails if no seed of
+    the range gives one. Deterministic."""
+    for s in range(seed, seed + tries):
+        mesh = grid_mesh(D, order, s, n=n, curved=curved)
+        if covers_relative_positions(mesh):
+            return mesh
+    raise AssertionError("no seed in [%d, %d) covers every relative position of a shared facet" % (seed, seed + tries))
+
+
+def single_cell_mesh(D, seed, curved=True, eps=None):
+    """One P2 triangle / tetrahedron: the simplex AFFINE[D] (sheared), its corners in a random local order and its
+    point ids scattered, drawn again until the corner ids are not ascending (so the sorted frame is not the mesh
+    frame), every mid-edge node displaced in a random direction by eps (default 0.06 in 2-D, 0.05 in 3-D) times the
+    smallest singular value of the affine Jacobian (curved=True)."""
+    rng = np.random.default_rng(seed)
+    A, b = AFFINE[D]
+    element = cell_class(D)
+    Xc = (ref_vertices(D).numpy() @ A.T + b)[rng.permutation(D + 1)]                # local vertex a at Xc[a]
+    slots, _ = element.classify_nodes(2)
+    ref = element.get_basis(2, DT).numpy()
+    pts = np.stack([np.concatenate([[1.0 - ref[s].sum()], ref[s]]) @ Xc for s in range(len(slots))])
+    if curved:
+        eps = (0.06 if D == 2 else 0.05) if eps is None else eps
+        smin = np.linalg.svd((Xc[1:] - Xc[0]).T, compute_uv=False)[-1]
+        for s, (kind, _, _) in enumerate(slots):
+            if kind == "edge":
+                d = rng.normal(size=D)
+                pts[s] = pts[s] + eps * smin * d / np.linalg.norm(d)
+    ids = rng.permutation(len(slots))
+    while list(np.argsort(ids[:D + 1])) == list(range(D + 1)):        # the corners are the first D + 1 slots
+        ids = rng.permutation(len(slots))
+    points = np.zeros_like(pts)
+    points[ids] = pts
+    return Mesh(meshio.Mesh(points=points, cells=[(ELEMENT_TYPE[D, 2], ids[None, :].astype(np.int64))]))
+
+
+#: the conformity meshes of unit 6 (test 3): global vertex ids randomly permuted, every relative position of a
+#: shared facet and both signs of det J~ present (random_id_mesh); "ho-tet-small" and "ho-tet10c" are the tiny meshes
+#: of item 9.7 for k = 4 in 3-D (48 tetrahedra each)
+BUILDERS.update({
+    "ho-tri": (lambda: random_id_mesh(2, (4, 3), 1, seed=700), (2, 1, False)),
+    "ho-tri6c": (lambda: random_id_mesh(2, (4, 3), 2, seed=710, curved=True), (2, 2, True)),
+    "ho-tet": (lambda: random_id_mesh(3, (3,), 1, seed=720), (3, 1, False)),
+    "ho-tet-small": (lambda: random_id_mesh(3, (2,), 1, seed=740), (3, 1, False)),
+    "ho-tet10c": (lambda: random_id_mesh(3, (2,), 2, seed=730, curved=True), (3, 2, True)),
+})
