@@ -496,7 +496,10 @@ def select_cells(index, n: int, device) -> torch.Tensor:
     if index is None:
         return torch.arange(n, device=device)
     if isinstance(index, slice):
-        return torch.arange(n, device=device)[index]
+        # only the selected positions are built, not all n of them (a chunk of a large mesh)
+        start, stop, step = index.indices(n)
+        count = len(range(start, stop, step))
+        return torch.arange(start, start + count * step, step, device=device)
     typed = isinstance(index, torch.Tensor) or hasattr(index, "dtype")
     try:
         idx = torch.as_tensor(index)

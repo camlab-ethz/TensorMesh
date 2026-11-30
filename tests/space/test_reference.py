@@ -10,6 +10,7 @@ cells, ...). A failure of a feature test can therefore be attributed to the feat
 """
 import math
 
+import numpy as np
 import pytest
 import torch
 
@@ -989,3 +990,265 @@ def test_reference_trace_helpers():
     assert len(R.shuffled(ids, seed=3, repeats=0)) == 20 and len(R.shuffled(torch.zeros(0), seed=1)) == 0
     vals, grads = R.CellPolynomials(2, 2, 3, seed=1)(torch.tensor([2, 0]), torch.rand(2, 5, 2, dtype=DT))
     assert tuple(vals.shape) == (2, 5) and tuple(grads.shape) == (2, 5, 2)
+
+
+# --------------------------------------------------------------------------------------
+# unit 2: the reference assembler of the SpaceAssembler tests (assembler design, draft 3)
+# --------------------------------------------------------------------------------------
+# catches: a dense reference placement that swaps rows (test DOFs) and columns (trial DOFs), drops
+# repeated entries, lifts components component-major instead of node-major (dof * c + k), or a dense
+# copy of a SparseMatrix that does not sum repeated triplets; block layouts in another order
+def test_reference_place_lift_dense_and_blocks():
+    from tensormesh.sparse import SparseMatrix
+    local = torch.arange(12, dtype=DT).reshape(2, 2, 3)
+    rows, cols = torch.tensor([[0, 1], [1, 2]]), torch.tensor([[0, 1, 2], [2, 3, 0]])
+    A = R.place(local, rows, cols, (3, 4))
+    expected = torch.zeros(3, 4, dtype=DT)
+    for e in range(2):
+        for i in range(2):
+            for j in range(3):
+                expected[rows[e, i], cols[e, j]] += local[e, i, j]
+    close(A, expected, what="placement")
+    assert float(A[1, 2]) == float(local[0, 1, 2] + local[1, 0, 0]), "repeated entries are summed"
+    assert torch.equal(R.lift(torch.tensor([[3, 1]]), 2), torch.tensor([[6, 7, 2, 3]]))
+    assert torch.equal(R.lift(torch.tensor([[3, 1]]), 1), torch.tensor([[3, 1]]))
+    loc5 = torch.arange(16, dtype=DT).reshape(1, 2, 2, 2, 2)
+    flat = R.flatten_local(loc5)
+    for i in range(2):
+        for j in range(2):
+            for a in range(2):
+                for b in range(2):
+                    assert float(flat[0, 2 * i + a, 2 * j + b]) == float(loc5[0, i, j, a, b])
+    K = SparseMatrix(torch.tensor([1.0, 2.0, 3.0], dtype=DT), torch.tensor([0, 0, 1]), torch.tensor([1, 1, 0]),
+                     shape=(2, 2))
+    close(R.dense(K), torch.tensor([[0.0, 3.0], [3.0, 0.0]], dtype=DT), what="dense sums repeated triplets")
+    close(R.place_vector(torch.tensor([[1.0, 2.0], [3.0, 4.0]], dtype=DT), torch.tensor([[0, 2], [2, 1]]), 3),
+          torch.tensor([1.0, 4.0, 5.0], dtype=DT), what="vector placement")
+    assert R.field_offsets(["b", "a"], {"a": 2, "b": 3}) == {"b": 0, "a": 3}
+    blk = R.block_matrix(["b", "a"], {"a": 1, "b": 2},
+                         {("a", "b"): torch.tensor([[5.0, 6.0]], dtype=DT), ("b", "b"): torch.eye(2, dtype=DT)})
+    close(blk, torch.tensor([[1.0, 0, 0], [0, 1.0, 0], [5.0, 6.0, 0]], dtype=DT), what="block matrix")
+    close(R.block_vector(["b", "a"], {"a": 1, "b": 2}, {"a": torch.tensor([7.0], dtype=DT)}),
+          torch.tensor([0.0, 0.0, 7.0], dtype=DT))
+    assert R.asymmetry(torch.tensor([[1.0, 2.0], [0.0, 1.0]], dtype=DT)) == 1.0
+    assert R.asymmetry(torch.eye(3, dtype=DT)) == 0.0
+
+
+# catches: my own rules not exact to the degree own_rule_for promises; per-cell tables whose JxW do
+# not sum to the cell measures (curved cells too) or that are not reference_evaluation at the
+# library's points (itself checked against Transformation above)
+@pytest.mark.parametrize("name", ["tri", "tri6c", "tet", "tet10c"])
+def test_reference_tables(name):
+    mesh = R.fixture(name)
+    D = mesh.entities.dim
+    for degree in (1, 3, 5, 7):
+        xi, w = R.own_rule_for(D, degree)
+        for e in R.exponents(D, degree):
+            exact = math.prod(math.factorial(k) for k in e) / math.factorial(sum(e) + D)
+            got = float((w * torch.prod(xi ** torch.tensor(e, dtype=DT), -1)).sum())
+            assert abs(got - exact) < 1e-14, (degree, e)
+    for family, degree in (("N1curl", 1), ("RT", 1), ("Lagrange", 1), ("DG", 0), ("DG", 2)):
+        t = R.tables(mesh, family, degree, R.own_rule(D, 4))
+        close(t["JxW"].sum(1), R.cell_volumes(mesh), what="sum of JxW")
+        ref = R.reference_evaluation(mesh, family, degree, order=3)
+        t3 = R.tables(mesh, family, degree, R.library_rule(D, 3))
+        close(t3["x"], ref["x"])
+        close(t3["JxW"], ref["JxW"])
+        close(t3["value"], ref["basis"]["value"])
+        close(t3["der"], ref["basis"][R.derivative_name(family)])
+
+
+# catches: point data interpolated with a basis other than the geometry basis, or its gradient with
+# the transposed Jacobian / in the wrong axis order [D, *S]: the coordinates interpolate to x with
+# gradient I (exact on P2 and P3 geometry), a linear field a + B x (B not symmetric) to its value and
+# gradient B[s, d]
+@pytest.mark.parametrize("name", ["tri", "tri6c", "tri10", "tet10c"])
+def test_reference_point_data_tables(name):
+    mesh = R.fixture(name)
+    D = mesh.entities.dim
+    rule = R.own_rule(D, 3)
+    x = R.tables(mesh, "DG", 0, rule)["x"]
+    value, grad = R.point_data_tables(mesh, mesh.points, rule)
+    close(value, x, what="interpolated coordinates")
+    close(grad, torch.eye(D, dtype=DT).expand(grad.shape), what="gradient of the coordinates")
+    gen = torch.Generator().manual_seed(5)
+    B, a = torch.randn(D, D, generator=gen, dtype=DT), torch.randn(D, generator=gen, dtype=DT)
+    value, grad = R.point_data_tables(mesh, mesh.points @ B.T + a, rule)
+    close(value, x @ B.T + a, what="a linear field")
+    close(grad, B.expand(grad.shape), what="its gradient [component, direction]")
+    s, gs = R.point_data_tables(mesh, mesh.points[:, 0] * 2.0 - 1.0, rule)
+    close(s, 2 * x[..., 0] - 1, what="scalar point data")
+    close(gs, (2 * torch.eye(D, dtype=DT)[0]).expand(gs.shape), what="its gradient")
+    t = R.tables(mesh, "N1curl", 1, rule)
+    u = torch.randn(mesh.entities.n_edge, generator=gen, dtype=DT)
+    close(R.field_tables(t["value"], u, R.sorted_cell_dofs(mesh, "N1curl")),
+          R.contract(t["value"], u, R.sorted_cell_dofs(mesh, "N1curl")), what="field_tables = contract")
+
+
+def _whitney_field(D, seed):
+    gen = torch.Generator().manual_seed(seed)
+    a = torch.randn(D, generator=gen, dtype=DT)
+    b = torch.randn(3 if D == 3 else 1, generator=gen, dtype=DT)
+
+    def g(x):
+        if D == 3:
+            return a.to(x.dtype) + torch.linalg.cross(b.to(x.dtype).expand_as(x), x)
+        return a.to(x.dtype) + b.to(x.dtype) * torch.stack([-x[:, 1], x[:, 0]], -1)
+    curl = 2 * b if D == 3 else 2 * b[0]
+    return g, curl
+
+
+# catches: a reference assembler whose Gram matrices are not those of the bases (orientation, Piola
+# maps, placement by the numbering rules of 3.3): for fields in the lowest-order spaces, with DOFs
+# from my own functionals, u^T M u = int |g|^2 and u^T K u = int |curl g|^2, int (div g)^2, and the
+# identity M_N1 G of test 7 (P1 gradients in N1curl) holds for my reference blocks
+@pytest.mark.parametrize("name", ["tri", "tet"])
+def test_reference_gram_matrices_reproduce_known_integrals(name):
+    mesh = R.fixture(name)
+    ent = mesh.entities
+    D = ent.dim
+    rule = R.own_rule(D, 4)
+    vol = float(R.cell_volumes(mesh).sum())
+    # N1curl
+    cd, n = R.sorted_cell_dofs(mesh, "N1curl"), ent.n_edge
+    t = R.tables(mesh, "N1curl", 1, rule)
+    w, P, C = t["JxW"], t["value"], t["der"]
+    M = R.place(torch.einsum("eq,eqid,eqjd->eij", w, P, P), cd, cd, (n, n))
+    K = R.place(torch.einsum("eq,eqi,eqj->eij", w, C, C) if D == 2 else torch.einsum("eq,eqid,eqjd->eij", w, C, C),
+                cd, cd, (n, n))
+    g, curl = _whitney_field(D, seed=6)
+    r, wr = R.gauss_01(3)
+    u = R.circulations(mesh, g, r, wr)
+    gx = g(t["x"].reshape(-1, D)).reshape(t["x"].shape)
+    close(u @ M @ u, ((gx * gx).sum(-1) * w).sum(), what="N1curl: u^T M u")
+    close(u @ K @ u, torch.as_tensor(float((curl * curl).sum()) * vol, dtype=DT), what="N1curl: u^T K u")
+    # the M_N1 G identity of test 7 with my own P1 tables (all points are corners here)
+    assert ent.n_vertex == mesh.n_points
+    tp = R.tables(mesh, "Lagrange", 1, rule)
+    cells = mesh.cells[mesh.default_element_type].cpu().long()
+    B = R.place(torch.einsum("eq,eqjd,eqid->eij", w, tp["der"], P), cd, cells, (n, mesh.n_points))
+    G, _ = R.incidence(ent)
+    close(B, M @ G[:, ent.vertex_g2l.cpu()], what="(grad phi_j, w_i) = (M G)_ij")
+    # RT
+    cdr, nf = R.sorted_cell_dofs(mesh, "RT"), ent.n_facet
+    t = R.tables(mesh, "RT", 1, rule)
+    w, P, Dv = t["JxW"], t["value"], t["der"]
+    M = R.place(torch.einsum("eq,eqid,eqjd->eij", w, P, P), cdr, cdr, (nf, nf))
+    Kd = R.place(torch.einsum("eq,eqi,eqj->eij", w, Dv, Dv), cdr, cdr, (nf, nf))
+    a, c = torch.tensor([0.3, -0.8, 0.5][:D], dtype=DT), 0.7
+
+    def h(x):
+        return a.to(x.dtype) + c * x
+    if D == 2:
+        fr, fw = R.gauss_01(3)
+        fr = fr[:, None]
+    else:
+        fr, fw = R.triangle_rule(3)
+    q = R.fluxes(mesh, h, fr, fw)
+    hx = h(t["x"].reshape(-1, D)).reshape(t["x"].shape)
+    close(q @ M @ q, ((hx * hx).sum(-1) * w).sum(), what="RT: u^T M u")
+    close(q @ Kd @ q, torch.as_tensor((c * D) ** 2 * vol, dtype=DT), what="RT: u^T K u")
+    # DG 1 with cell polynomials
+    polys = R.CellPolynomials(D, 1, ent.n_cell, seed=7)
+    nd = ent.n_cell * (D + 1)
+    cdd = torch.arange(nd).reshape(ent.n_cell, D + 1)
+    ud = R.dg_dofs(mesh, 1, polys, cdd, nd)
+    t = R.tables(mesh, "DG", 1, rule)
+    Md = R.place(torch.einsum("eq,eqi,eqj->eij", t["JxW"], t["value"], t["value"]), cdd, cdd, (nd, nd))
+    pv, _ = polys(torch.arange(ent.n_cell), t["x"])
+    close(ud @ Md @ ud, (pv * pv * t["JxW"]).sum(), what="DG1: u^T M u")
+
+
+# catches: wrong closed forms of the manufactured solutions (tests 4 and 6) -- curl E, curl curl E =
+# pi^2 E, u = -grad p, f = div u, p = 0 on the boundary of the mapped unit square / cube -- against
+# autograd, and a wrong cavity reference list (validation catalog G-1, G-2)
+@pytest.mark.parametrize("D", [2, 3])
+def test_reference_manufactured_solutions(D):
+    gen = torch.Generator().manual_seed(8)
+    x = torch.rand(7, D, generator=gen, dtype=DT).requires_grad_(True)
+    sol = R.MaxwellSolution(D)
+
+    def jac(fn, x):
+        y = fn(x)
+        return torch.stack([torch.autograd.grad(y[:, k].sum(), x, create_graph=True)[0] for k in range(D)], 1)
+
+    def curl_of(fn, x):
+        J = jac(fn, x)                                       # J[n, k, d] = d f_k / d x_d
+        if D == 2:
+            return J[:, 1, 0] - J[:, 0, 1]
+        return torch.stack([J[:, 2, 1] - J[:, 1, 2], J[:, 0, 2] - J[:, 2, 0], J[:, 1, 0] - J[:, 0, 1]], -1)
+    close(curl_of(sol.E, x), sol.curl(x), what="curl E")
+    if D == 2:
+        cc = jac(lambda y: sol.curl(y)[:, None].expand(-1, 2), x)
+        cc = torch.stack([cc[:, 0, 1], -cc[:, 0, 0]], -1)    # vector curl of the scalar curl
+    else:
+        cc = curl_of(sol.curl, x)
+    close(cc, math.pi ** 2 * sol.E(x), what="curl curl E = pi^2 E")
+    close(sol.f(x), (1 + math.pi ** 2) * sol.E(x), what="f")
+    for kind in ("sheared", "rotated"):
+        mp = R.MixedPoissonSolution(D, kind)
+        grad = torch.autograd.grad(mp.p(x).sum(), x, create_graph=True)[0]
+        close(mp.u(x), -grad, what="u = -grad p (%s)" % kind)
+        div = sum(torch.autograd.grad(mp.u(x)[:, d].sum(), x, create_graph=True)[0][:, d] for d in range(D))
+        close(mp.f(x), div, what="f = div u (%s)" % kind)
+        A, b = R.UNIT_MAPS[kind, D]
+        s = torch.rand(9, D, generator=gen, dtype=DT)
+        s[:, 0] = torch.tensor([0.0, 1.0] * 4 + [0.0], dtype=DT)
+        xb = s @ torch.tensor(A, dtype=DT).T + torch.tensor(b, dtype=DT)
+        close(mp.p(xb), torch.zeros(9, dtype=DT), atol=1e-14, what="p = 0 on the boundary")
+    assert R.cavity_eigenvalues(2, 12) == [1, 1, 2, 4, 4, 5, 5, 8, 9, 9, 10, 10]
+    assert R.cavity_eigenvalues(3, 17) == [2, 2, 2, 3, 3] + [5] * 6 + [6] * 6
+
+
+# catches: refinement meshes that are not the mapped unit square / cube (volume |det A|, (k - 1)^D
+# interior vertices, boundary vertices on the image of the boundary), that are not shuffled and
+# permuted, or whose "rotated" variant is sheared; error_norm that does not vanish for a field in the
+# space and does not give the norm of the exact field for u = 0; the rate helper
+@pytest.mark.parametrize("D, k", [(2, 4), (3, 2)])
+@pytest.mark.parametrize("kind", ["rotated", "sheared"])
+def test_reference_unit_grids_and_norms(D, k, kind):
+    mesh = R.unit_grid(D, k, seed=9, kind=kind)
+    A, b = R.UNIT_MAPS[kind, D]
+    close(R.cell_volumes(mesh).sum(), torch.tensor(abs(np.linalg.det(A)), dtype=DT), what="domain measure")
+    assert R.interior_vertex_count(mesh) == (k - 1) ** D
+    s = (mesh.points.double() - torch.tensor(b, dtype=DT)) @ torch.tensor(np.linalg.inv(A), dtype=DT).T
+    on = ((s.abs() < 1e-12) | ((s - 1).abs() < 1e-12)).any(1)
+    ent = mesh.entities
+    verts, _, _ = R.closure(ent, ent.boundary_facets)
+    assert torch.equal(on[ent.vertices[verts]], torch.ones(len(verts), dtype=torch.bool))
+    assert int(on.sum()) == len(verts)
+    G = torch.tensor(A.T @ A, dtype=DT)
+    assert (kind == "rotated") == bool(torch.allclose(G, torch.eye(D, dtype=DT), atol=1e-12))
+    assert len(set(ent.cell_perm.tolist())) == len(R.perms(D))
+    g, curl = _whitney_field(D, seed=10)
+    r, wr = R.gauss_01(3)
+    u = R.circulations(mesh, g, r, wr)
+    cd = R.sorted_cell_dofs(mesh, "N1curl")
+    rule = R.own_rule(D, 4)
+    assert R.error_norm(mesh, "N1curl", 1, cd, u, g, rule) < 1e-12
+    assert R.error_norm(mesh, "N1curl", 1, cd, u, lambda x: curl.expand((x.shape[0],) + curl.shape), rule,
+                        key="der") < 1e-12
+    t = R.tables(mesh, "N1curl", 1, rule)
+    gx = g(t["x"].reshape(-1, D)).reshape(t["x"].shape)
+    norm = float(torch.sqrt(((gx * gx).sum(-1) * t["JxW"]).sum()))
+    assert abs(R.error_norm(mesh, "N1curl", 1, cd, torch.zeros_like(u), g, rule) - norm) < 1e-12 * norm
+    assert abs(R.rate(4.0, 1.0) - 2.0) < 1e-14
+
+
+# catches: a warped curved family (test 4) that is not the image of the straight P2 grid under
+# R.warp, folds cells, or flips their orientation
+@pytest.mark.parametrize("D, k", [(2, 6), (3, 3)])
+def test_reference_warped_grids(D, k):
+    straight = R.unit_grid(D, k, seed=11, kind="sheared", order=2)
+    warped = R.unit_grid(D, k, seed=11, kind="sheared", order=2, curved="warp")
+    et = straight.default_element_type
+    assert warped.default_element_type == et and torch.equal(warped.cells[et], straight.cells[et])
+    close(warped.points, R.warp(straight.points), what="warped nodes")
+    xi, _ = R.own_rule(D, 3)
+    _, J0 = R.Geometry(straight).map(xi)
+    _, J1 = R.Geometry(warped).map(xi)
+    d0, d1 = torch.linalg.det(J0), torch.linalg.det(J1)
+    assert torch.equal(torch.sign(d0), torch.sign(d1)), "orientation kept"
+    ratio = d1.abs() / d0.abs()
+    assert float(ratio.min()) > 0.6 and float(ratio.max()) < 1.6, (float(ratio.min()), float(ratio.max()))
+    assert float((J1 - J0).abs().max()) > 1e-3, "control: the cells are curved"

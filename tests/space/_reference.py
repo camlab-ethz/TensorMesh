@@ -28,6 +28,13 @@ Contents
   of each side, cell-facet signs, facet measures, per-cell polynomials (fields that jump), a
   protocol family whose facet functional uses the trace's own rule, and the guard that skips
   the trace tests while V.trace raises NotImplementedError.
+* The assembler over function spaces (unit 2, assembler design draft 3): the guard that skips
+  its tests while ``from tensormesh.space import SpaceAssembler`` raises ImportError; my own
+  per-cell tables at my own or the library's quadrature points; a dense reference assembler
+  (element matrices placed with cell DOF tables, node-major lifting of fields with
+  components, block matrices in a given field order); point data interpolated with my own
+  geometry basis; L2 errors; the manufactured solutions of tests 4 and 6; the cavity
+  eigenvalues of test 5; unit-square / unit-cube grids, rotated or sheared, for convergence.
 
 Only mesh infrastructure of TensorMesh is used: ``Mesh``, ``mesh.entities`` (section 3.1, with
 its own tests in tests/mesh/test_entities.py), and the ``Element`` tables (``edge``, ``face``,
@@ -35,6 +42,7 @@ its own tests in tests/mesh/test_entities.py), and the ``Element`` tables (``edg
 """
 import itertools
 import math
+import os
 
 import meshio
 import numpy as np
@@ -1632,3 +1640,364 @@ def get_trace(V, facets, **kwargs):
     belongs to the test."""
     require_trace()
     return V.trace(facets, **kwargs)
+
+
+# ======================================================================================
+# unit 2: the assembler over function spaces (assembler design, draft 3)
+# ======================================================================================
+def _find_assembler():
+    """(SpaceAssembler, None), or (None, None) while the feature does not exist, or (None, error).
+
+    Section 4 of the assembler design puts the feature in ``tensormesh/space/assembler.py``. An
+    ImportError of ``from tensormesh.space import SpaceAssembler`` while that file does not exist
+    means "not implemented yet"; with the file present it is the feature's failure, kept to fail
+    every test that asks for the feature. Any other exception propagates (collection error)."""
+    try:
+        from tensormesh.space import SpaceAssembler
+    except ImportError as error:
+        here = os.path.dirname(getattr(tm_space, "__file__", None) or "")
+        if tm_space is not None and os.path.exists(os.path.join(here, "assembler.py")):
+            return None, error
+        return None, None
+    return SpaceAssembler, None
+
+
+_SPACE_ASSEMBLER, _ASSEMBLER_ERROR = _find_assembler()
+HAVE_ASSEMBLER = _SPACE_ASSEMBLER is not None or _ASSEMBLER_ERROR is not None
+needs_assembler = pytest.mark.skipif(
+    not HAVE_ASSEMBLER,
+    reason="feature not implemented yet: `from tensormesh.space import SpaceAssembler` raises ImportError")
+
+
+def feature(name="SpaceAssembler"):
+    """``SpaceAssembler``, ``SpaceField`` or ``SpaceLayout`` from tensormesh.space (section 2). A
+    missing export next to an existing SpaceAssembler, or an assembler module that does not import,
+    fails the test; it never skips."""
+    if _ASSEMBLER_ERROR is not None:
+        pytest.fail("tensormesh/space/assembler.py exists, but SpaceAssembler cannot be imported: %r"
+                    % (_ASSEMBLER_ERROR,))
+    return api(name)
+
+
+def form_class(fields, forward=None, forward_vector=None, name="Form", **attributes):
+    """A subclass of SpaceAssembler with the class attribute ``fields`` (section 2.1) and the given
+    integrands, plain functions whose first parameter is ``self``; ``attributes`` become class
+    attributes (``complex_basis``, ``__post_init__``, ...)."""
+    namespace = dict(attributes)
+    namespace["fields"] = list(fields)
+    if forward is not None:
+        namespace["forward"] = forward
+    if forward_vector is not None:
+        namespace["forward_vector"] = forward_vector
+    return type(name, (feature("SpaceAssembler"),), namespace)
+
+
+def sfield(trial, test, components=None):
+    """SpaceField(trial, test[, components]) (section 2.1)."""
+    F = feature("SpaceField")
+    return F(trial, test) if components is None else F(trial, test, components=components)
+
+
+# --------------------------------------------------------------------------------------
+# quadrature rules and my own per-cell tables
+# --------------------------------------------------------------------------------------
+def own_rule(D, n):
+    """(xi [Q, D], w [Q]): my collapsed Gauss rule, exact through total degree 2n - 2 on the
+    triangle and 2n - 3 on the tetrahedron (test_reference_quadrature_is_exact)."""
+    return simplex_rule(D, n)
+
+
+def own_rule_for(D, degree):
+    """My collapsed rule exact for polynomials of total ``degree`` (at least 2 points per axis)."""
+    n = max(2, math.ceil((degree + (2 if D == 2 else 3)) / 2))
+    return own_rule(D, n)
+
+
+def library_rule(D, order):
+    """(xi, w) of Element.get_quadrature(order) in float64: the rule of V.evaluator(order) (3.4 of
+    the foundation design), hence of an assembler of that quadrature order."""
+    w, xi = cell_class(D).get_quadrature(order, DT)
+    return xi.detach().clone(), w.detach().clone()
+
+
+def tables(mesh, family, degree, rule, points=None, custom=None):
+    """My own tables of a space at the points xi of ``rule = (xi, w)`` in every cell, float64 on the
+    CPU, with the geometry of ``points`` (default mesh.points): x [E, Q, D], JxW [E, Q] =
+    w_q |det J_K|, value [E, Q, nb, *value_shape] and der [E, Q, nb, *derivative_shape], the mapped
+    reference bases of section 3.2 (reference_tabulate; Whitney / RT / nodal Lagrange / DG)."""
+    xi, w = rule
+    geom = Geometry(mesh, points=points)
+    x, J = geom.map(xi)
+    tab = reference_tabulate(mesh, family, degree, xi, custom=custom, points=points)
+    return dict(x=x, JxW=w.to(DT) * torch.linalg.det(J).abs(), value=tab["value"],
+                der=tab[derivative_name(family)])
+
+
+def point_data_tables(mesh, values, rule, points=None):
+    """Point data [n_points, *S] interpolated with the geometry basis (the nodal Lagrange basis of
+    the mesh order, at the mesh nodes; section 2.2) at the points of ``rule``, with my own geometry:
+    value [E, Q, *S] and its physical gradient [E, Q, *S, D]."""
+    et = mesh.default_element_type
+    t = tables(mesh, "Lagrange", element_type2order[et], rule, points=points)
+    nodal = torch.as_tensor(values).detach().cpu()[mesh.cells[et].cpu().long()]      # [E, nb, *S]
+    dtype = torch.promote_types(nodal.dtype, DT)
+    nodal = nodal.to(dtype)
+    value = torch.einsum("eqn,en...->eq...", t["value"].to(dtype), nodal)
+    grad = torch.einsum("eqnd,en...->eq...d", t["der"].to(dtype), nodal)
+    return value, grad
+
+
+def field_tables(table, u, cell_dofs):
+    """The field sum_i u[cell_dofs[e, i]] table[e, q, i, ...] at the points of a table [E, Q, nb, ...]."""
+    u = torch.as_tensor(u).detach().cpu()
+    coeff = u[torch.as_tensor(cell_dofs).cpu().long()]                                 # [E, nb]
+    dtype = torch.promote_types(table.dtype, coeff.dtype)
+    return torch.einsum("eqn...,en->eq...", table.to(dtype), coeff.to(dtype))
+
+
+# --------------------------------------------------------------------------------------
+# the dense reference assembler
+# --------------------------------------------------------------------------------------
+def lift(cell_dofs, components):
+    """[E, nb * c]: the global DOFs of a field with c components, node-major (section 2.1:
+    dof = scalar_dof * c + k), local position i * c + k."""
+    cd = torch.as_tensor(cell_dofs).detach().cpu().long()
+    if components == 1:
+        return cd
+    k = torch.arange(components)
+    return (cd[:, :, None] * components + k).reshape(cd.shape[0], cd.shape[1] * components)
+
+
+def flatten_local(local):
+    """[E, nb_r, nb_c, c_r, c_c] -> [E, nb_r * c_r, nb_c * c_c], local position (i, a) -> i * c_r + a."""
+    E, nr, nc, cr, cc = local.shape
+    return local.permute(0, 1, 3, 2, 4).reshape(E, nr * cr, nc * cc)
+
+
+def place(local, row_dofs, col_dofs, shape):
+    """Dense [shape] matrix: the sum over cells of local[e, i, j] at (row_dofs[e, i], col_dofs[e, j])
+    (rows: test DOFs, columns: trial DOFs). ``local`` may be complex."""
+    local = torch.as_tensor(local).detach().cpu()
+    E, nr, nc = local.shape
+    rows = torch.as_tensor(row_dofs).cpu().long()[:, :, None].expand(E, nr, nc).reshape(-1)
+    cols = torch.as_tensor(col_dofs).cpu().long()[:, None, :].expand(E, nr, nc).reshape(-1)
+    A = torch.zeros(shape, dtype=local.dtype)
+    A.index_put_((rows, cols), local.reshape(-1), accumulate=True)
+    return A
+
+
+def place_vector(local, dofs, n):
+    """Dense [n] vector: the sum over cells of local[e, i] at dofs[e, i]."""
+    local = torch.as_tensor(local).detach().cpu()
+    v = torch.zeros(n, dtype=local.dtype)
+    v.index_put_((torch.as_tensor(dofs).cpu().long().reshape(-1),), local.reshape(-1), accumulate=True)
+    return v
+
+
+def dense(K):
+    """Dense CPU copy of a SparseMatrix from its (row, col, value) triplets, repeated entries summed."""
+    values = K.values.detach().cpu()
+    A = torch.zeros(tuple(K.shape), dtype=values.dtype)
+    A.index_put_((K.row_indices.detach().cpu().long(), K.col_indices.detach().cpu().long()), values,
+                 accumulate=True)
+    return A
+
+
+def field_offsets(order, sizes):
+    """{name: offset}: fields laid out one after the other in ``order`` (section 2.4)."""
+    out, total = {}, 0
+    for name in order:
+        out[name] = total
+        total += sizes[name]
+    return out
+
+
+def block_matrix(order, sizes, blocks):
+    """Dense [N, N] block matrix with the fields in ``order``, each one contiguous block of
+    sizes[name] DOFs; blocks[(test, trial)] is the dense [sizes[test], sizes[trial]] block (missing
+    blocks are zero)."""
+    off = field_offsets(order, sizes)
+    N = sum(sizes[n] for n in order)
+    dtype = DT
+    for b in blocks.values():
+        dtype = torch.promote_types(dtype, b.dtype)
+    A = torch.zeros(N, N, dtype=dtype)
+    for (test, trial), b in blocks.items():
+        A[off[test]:off[test] + sizes[test], off[trial]:off[trial] + sizes[trial]] = b
+    return A
+
+
+def block_vector(order, sizes, segments):
+    """Dense [N] vector with the segments[name] (missing: zero) in ``order``."""
+    off = field_offsets(order, sizes)
+    dtype = DT
+    for s in segments.values():
+        dtype = torch.promote_types(dtype, s.dtype)
+    v = torch.zeros(sum(sizes[n] for n in order), dtype=dtype)
+    for name, s in segments.items():
+        v[off[name]:off[name] + sizes[name]] = s
+    return v
+
+
+def asymmetry(A):
+    """||A - A^T|| / ||A|| of a dense square matrix (the controls of the orientation tests, test 21)."""
+    A = torch.as_tensor(A)
+    return float((A - A.transpose(0, 1)).abs().max() / A.abs().max())
+
+
+def error_norm(mesh, family, degree, cell_dofs, u, exact, rule, key="value", points=None):
+    """sqrt(int |u_h - exact|^2) over the mesh with my own tables at ``rule``: u_h the field of the
+    DOF vector u (table ``key``: "value" or "der"), exact(x [N, D]) -> [N, *shape]."""
+    t = tables(mesh, family, degree, rule, points=points)
+    uh = field_tables(t[key], u, cell_dofs)                              # [E, Q, *shape]
+    x = t["x"]
+    ex = exact(x.reshape(-1, x.shape[-1])).reshape(uh.shape)
+    diff = (uh - ex).abs() ** 2
+    while diff.dim() > 2:
+        diff = diff.sum(-1)
+    return float(torch.sqrt((diff * t["JxW"]).sum()))
+
+
+def rate(e_coarse, e_fine, factor=2.0):
+    """Observed order of convergence between two meshes whose sizes differ by ``factor``."""
+    return math.log(e_coarse / e_fine) / math.log(factor)
+
+
+# --------------------------------------------------------------------------------------
+# meshes of the unit square / cube for convergence and eigenvalues
+# --------------------------------------------------------------------------------------
+_ROT2 = np.array([[math.cos(0.55), -math.sin(0.55)], [math.sin(0.55), math.cos(0.55)]])
+UNIT_MAPS = {
+    # x = A s + b for s in the unit square / cube: "rotated" keeps the shape, "sheared" does not
+    ("rotated", 2): (_ROT2, np.array([-0.4, 0.3])),
+    ("rotated", 3): (_rotation((1.0, 2.0, 2.0), 0.7), np.array([0.2, -0.3, 0.1])),
+    ("sheared", 2): (_ROT2 @ np.array([[1.0, 0.45], [0.0, 1.0]]), np.array([-0.4, 0.3])),
+    ("sheared", 3): (_rotation((1.0, 2.0, 2.0), 0.7) @ np.array([[1.0, 0.35, 0.2], [0.0, 1.0, 0.3],
+                                                                  [0.0, 0.0, 1.0]]), np.array([0.2, -0.3, 0.1])),
+}
+
+
+def warp(points, amplitude=0.08):
+    """x_i + amplitude sin(2 x_{i+1} + 0.3 i): a smooth diffeomorphism close to the identity (its
+    Jacobian is I + O(2 amplitude)). Applied to every node of a P2 mesh it curves the cells and the
+    boundary while the family stays asymptotically affine (|D^2 F_K| = O(h^2)) -- unlike independent
+    random displacements of the mid-edge nodes, whose size relative to h does not shrink, so that
+    convergence studies on such meshes stall (observed: L2 rate 0.42 for lowest-order N1curl)."""
+    p = torch.as_tensor(points, dtype=DT)
+    D = p.shape[1]
+    return torch.stack([p[:, i] + amplitude * torch.sin(2.0 * p[:, (i + 1) % D] + 0.3 * i) for i in range(D)], 1)
+
+
+def unit_grid(D, k, seed, kind="sheared", order=1, curved=False):
+    """The unit square (k x k squares, two triangles each) or cube (k^3 cubes, six Kuhn tetrahedra
+    each) mapped by x = A s + b (UNIT_MAPS[kind, D]); cells shuffled, local vertex orders covering
+    every permutation, point ids scattered (grid_mesh); ``curved=True``: P2 with randomly displaced
+    mid-edge nodes; ``curved="warp"``: P2 with every node moved by ``warp`` (smoothly curved)."""
+    A, b = UNIT_MAPS[kind, D]
+    n = (k, k) if D == 2 else (k,)
+    if curved == "warp":
+        assert order == 2
+        mesh = grid_mesh(D, 2, seed, n=n, affine=(A / k, b))
+        blocks = [(key, value.cpu().numpy()) for key, value in mesh.cells.items()]
+        return Mesh(meshio.Mesh(points=warp(mesh.points).numpy(), cells=blocks))
+    return grid_mesh(D, order, seed, n=n, curved=curved, affine=(A / k, b))
+
+
+def interior_vertex_count(mesh):
+    """Number of corner vertices outside the closure of the boundary facets."""
+    ent = mesh.entities
+    verts, _, _ = closure(ent, ent.boundary_facets)
+    return ent.n_vertex - len(verts)
+
+
+def cavity_eigenvalues(D, count):
+    """The first ``count`` Maxwell eigenvalues of the unit square / cube with perfectly conducting
+    walls, in units of pi^2, with multiplicity (validation catalog G-1, G-2): m^2 + n^2 for
+    (m, n) != 0 in 2-D; m^2 + n^2 + l^2 with at least two non-zero indices in 3-D, twice when all
+    three are non-zero."""
+    values = []
+    for idx in itertools.product(range(7), repeat=D):
+        nz = sum(1 for v in idx if v)
+        level = sum(v * v for v in idx)
+        if D == 2 and nz >= 1:
+            values.append(level)
+        elif D == 3 and nz >= 2:
+            values += [level] * (2 if nz == 3 else 1)
+    return sorted(values)[:count]
+
+
+# --------------------------------------------------------------------------------------
+# manufactured solutions (tests 4 and 6)
+# --------------------------------------------------------------------------------------
+class MaxwellSolution:
+    """curl curl E + E = f with E = (sin pi y, sin pi x) in 2-D and (sin pi y, sin pi z, sin pi x)
+    in 3-D (validation catalog M-1, kappa = pi): curl curl E = pi^2 E, so f = (1 + pi^2) E; the
+    2-D curl is the scalar pi cos pi x - pi cos pi y, the 3-D one -pi (cos pi z, cos pi x, cos pi y)."""
+
+    def __init__(self, D):
+        self.D = D
+
+    def E(self, x):
+        p = math.pi
+        if self.D == 2:
+            return torch.stack([torch.sin(p * x[:, 1]), torch.sin(p * x[:, 0])], -1)
+        return torch.stack([torch.sin(p * x[:, 1]), torch.sin(p * x[:, 2]), torch.sin(p * x[:, 0])], -1)
+
+    def curl(self, x):
+        p = math.pi
+        if self.D == 2:
+            return p * torch.cos(p * x[:, 0]) - p * torch.cos(p * x[:, 1])
+        return -p * torch.stack([torch.cos(p * x[:, 2]), torch.cos(p * x[:, 0]), torch.cos(p * x[:, 1])], -1)
+
+    def f(self, x):
+        return (1 + math.pi ** 2) * self.E(x)
+
+
+class MixedPoissonSolution:
+    """u = -grad p, div u = f on the image x = A s + b of the unit square / cube, with
+    p = prod_i sin(pi s_i), which vanishes on the boundary (the natural condition of the mixed form,
+    no boundary term): grad_x p = A^{-T} grad_s p and f = -lap_x p = -sum_ij G_ij d2p/ds_i ds_j,
+    G = A^{-1} A^{-T}."""
+
+    def __init__(self, D, kind="sheared"):
+        A, b = UNIT_MAPS[kind, D]
+        self.D = D
+        self.Ainv = torch.tensor(np.linalg.inv(A), dtype=DT)
+        self.b = torch.tensor(b, dtype=DT)
+        self.G = self.Ainv @ self.Ainv.T
+
+    def _s(self, x):
+        return (x.to(DT) - self.b) @ self.Ainv.T
+
+    def p(self, x):
+        return torch.sin(math.pi * self._s(x)).prod(-1)
+
+    def _grad_s(self, s):
+        S, C = torch.sin(math.pi * s), torch.cos(math.pi * s)
+        cols = []
+        for i in range(self.D):
+            term = math.pi * C[:, i]
+            for k in range(self.D):
+                if k != i:
+                    term = term * S[:, k]
+            cols.append(term)
+        return torch.stack(cols, -1)
+
+    def u(self, x):
+        return -self._grad_s(self._s(x)) @ self.Ainv
+
+    def f(self, x):
+        s = self._s(x)
+        S, C = torch.sin(math.pi * s), torch.cos(math.pi * s)
+        lap = torch.zeros(s.shape[0], dtype=DT)
+        for i in range(self.D):
+            for j in range(self.D):
+                if i == j:
+                    h = -math.pi ** 2 * S.prod(-1)
+                else:
+                    h = math.pi ** 2 * C[:, i] * C[:, j]
+                    for k in range(self.D):
+                        if k not in (i, j):
+                            h = h * S[:, k]
+                lap = lap + self.G[i, j] * h
+        return -lap
