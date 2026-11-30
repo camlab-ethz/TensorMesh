@@ -109,9 +109,10 @@ class FunctionSpace:
         ``"RT"``, …) or an object following the protocol of
         :class:`~tensormesh.space.ElementFamily`.
     degree : int, optional
-        As in Basix / DOLFINx: the lowest-order ``"N1curl"`` and ``"RT"`` are
-        degree 1, ``"DG"`` of degree ``k >= 0`` is the full ``P_k``,
-        ``"Lagrange"`` has degree >= 1. Default 1.
+        As in Basix / DOLFINx: ``"N1curl"`` (Nédélec, first kind) and
+        ``"RT"`` exist for degrees 1 to 4, degree 1 being the lowest order;
+        ``"DG"`` of degree ``k >= 0`` is the full ``P_k``; ``"Lagrange"`` has
+        degree >= 1 (at most 2 on tetrahedra). Default 1.
 
     Attributes
     ----------
@@ -153,8 +154,9 @@ class FunctionSpace:
         malformed.
     NotImplementedError
         The family does not support the cell and degree (``"Lagrange"`` of
-        degree >= 3 on tetrahedra, ``"N1curl"`` / ``"RT"`` above degree 1,
-        …), or the mesh is not a single-type triangle or tetrahedron mesh.
+        degree >= 3 on tetrahedra, ``"N1curl"`` / ``"RT"`` of degree 0 or
+        above 4, …), or the mesh is not a single-type triangle or
+        tetrahedron mesh.
 
     Notes
     -----
@@ -183,7 +185,24 @@ class FunctionSpace:
     (covariant), ``N_c · g`` on facets and ``det(J̃) J̃^{-1} g`` on cells
     (contravariant). Edge and face functionals are evaluated on one incident
     cell (``edge_cell``, ``facet_cells[:, 0]``), whose geometry map follows
-    curved cells.
+    curved cells. Above degree 1, ``"N1curl"`` and ``"RT"`` have several
+    moments per edge, face or cell, numbered by ``j`` as above (see
+    :class:`~tensormesh.space.families.N1curlFamily` and
+    :class:`~tensormesh.space.families.RTFamily`).
+
+    *Degrees above 1.* :meth:`evaluator` and :meth:`trace` default to
+    ``quadrature_order = 2``, which under-integrates products of ``"N1curl"``
+    or ``"RT"`` functions (and of ``"Lagrange"`` / ``"DG"`` ones) of degree
+    ``k >= 2``: pass ``quadrature_order = 2 k`` or more. The assemblers and
+    ``WavePort`` default to ``max(1, 2 · max degree)``, exact for
+    constant-coefficient mass and stiffness products on straight cells; on
+    tetrahedra at ``k = 2`` that is the order-4 rule, which has one negative
+    weight, so pass a higher ``quadrature_order`` for curved cells or strongly
+    varying coefficients. The memory of an assembly grows with ``Q · nb²`` per
+    cell (``nb = 20, 45, 84`` for ``"N1curl"`` on a tetrahedron at ``k = 2,
+    3, 4``, about 35 kB, 390 kB and 7 MB per tetrahedron in double precision
+    with the default rule): on tetrahedra pass ``batch_size`` at ``k >= 2``
+    beyond small meshes.
 
     Examples
     --------
@@ -767,14 +786,20 @@ class FunctionSpace:
                                                  extra=1 + self._grad_extra)}
 
     def evaluator(self, quadrature_order: int = 2) -> SpaceEvaluator:
-        """A :class:`SpaceEvaluator` at the quadrature points of ``quadrature_order``."""
+        """A :class:`SpaceEvaluator` at the quadrature points of ``quadrature_order``.
+
+        The default 2 integrates products of degree-1 functions on straight
+        cells exactly; at degree ``k >= 2`` pass ``2 k`` or more.
+        """
         return SpaceEvaluator(self, quadrature_order)
 
     def trace(self, facets, quadrature_order: int = 2) -> TraceEvaluator:
         """A :class:`TraceEvaluator` on ``facets`` at the facet quadrature points of ``quadrature_order``.
 
         ``facets`` is a long tensor of facet ids (``mesh.entities.facets``),
-        interior and boundary ones mixed, in any order, repeats allowed.
+        interior and boundary ones mixed, in any order, repeats allowed. The
+        default order 2 suits degree 1; at degree ``k >= 2`` pass ``2 k`` or
+        more.
         """
         return TraceEvaluator(self, facets, quadrature_order)
 

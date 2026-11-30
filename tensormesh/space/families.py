@@ -8,17 +8,18 @@ live in :class:`~tensormesh.space.FunctionSpace` and the evaluators.
 
 The protocol is duck-typed: a family is any object with the attributes and
 methods of :class:`ElementFamily`; no ``isinstance`` check is made. Families
-defined elsewhere (higher-order Nédélec and Raviart–Thomas elements, test
-families) make themselves known with :func:`register_family`.
+defined elsewhere (test families, for instance) make themselves known with
+:func:`register_family`.
 
 Four families ship with the subpackage:
 
 * ``"Lagrange"`` (degree >= 1; >= 3 only on triangles), continuous nodal,
   numbered on the mesh nodes like the existing assemblers;
 * ``"DG"`` (degree >= 0), discontinuous nodal, the full ``P_k`` per cell;
-* ``"N1curl"`` (degree 1), the lowest-order Nédélec element of the first
-  kind (Whitney 1-forms), H(curl);
-* ``"RT"`` (degree 1), the lowest-order Raviart–Thomas element, H(div).
+* ``"N1curl"`` (degrees 1 to 4), Nédélec elements of the first kind,
+  H(curl); degree 1 is the lowest order (Whitney 1-forms);
+* ``"RT"`` (degrees 1 to 4), Raviart–Thomas elements, H(div); degree 1 is
+  the lowest order.
 
 **Experimental:** the interface may still change.
 """
@@ -27,6 +28,7 @@ from typing import Dict, List, Optional, Tuple
 import torch
 
 from ..element import Line, Tetrahedron, Triangle
+from . import _moments
 from .tables import CPU, FLOAT64, barycentric, reference_vertices
 
 __all__ = ["ElementFamily", "register_family", "get_family",
@@ -37,7 +39,9 @@ _SIMPLICES = (Triangle, Tetrahedron)
 #: exactness degree of the Gauss rules of the edge and face moments of the
 #: lowest-order N1curl and RT families. The functionals are exact integrals;
 #: the rule only matters for fields outside the space and on curved cells,
-#: where it integrates polynomial fields of moderate degree exactly.
+#: where it integrates polynomial fields of moderate degree exactly. At
+#: degree ``k`` the rules have the degrees ``max(9, 2k)`` (edges) and
+#: ``max(8, 2k)`` (triangles, tetrahedra).
 DUAL_EDGE_DEGREE = 9
 DUAL_FACE_DEGREE = 8
 
@@ -268,15 +272,66 @@ class DGFamily(ElementFamily):
 
 
 class N1curlFamily(ElementFamily):
-    r"""Lowest-order Nédélec elements of the first kind (``"N1curl"``, degree 1, experimental).
+    r"""Nédélec elements of the first kind (``"N1curl"``, degrees 1 to 4, experimental).
 
-    Whitney 1-forms on the sorted reference cell,
-    ``φ̂_(a,b) = λ_a ∇λ_b - λ_b ∇λ_a`` for reference edge ``(a, b)``,
-    ``a < b``, one per edge in the order of ``cell.edge``; ``curl φ̂ = 2 ∇λ_a
-    × ∇λ_b`` (the scalar ``∂_x φ_y - ∂_y φ_x`` in 2-D). The functional of an
-    edge is the circulation ``∫_0^1 g · t dr`` along its canonical
-    direction (lower to higher vertex id), by a Gauss rule on ``[0, 1]``.
-    Covariant (H(curl)) mapping.
+    H(curl), covariant mapping, on triangles and tetrahedra. Degree ``k``
+    follows Basix / DOLFINx (degree 1 is the lowest order): on the sorted
+    reference cell the space is ``R_k = P_{k-1}^D ⊕ S_k``, ``S_k = {p ∈
+    P̃_k^D : p(η) · η = 0}`` (``P̃_k`` the homogeneous polynomials), of
+    dimension ``k (k + 2)`` on a triangle and ``k (k + 2)(k + 3) / 2`` on a
+    tetrahedron (6, 20, 45, 84 for ``k = 1 … 4``). :meth:`supports` accepts
+    the integers 1 to 4 (not ``True``, not ``1.0``) on triangles and
+    tetrahedra; :meth:`dofs_per_entity`, :meth:`tabulate` and :meth:`dual`
+    raise :class:`NotImplementedError` for everything else.
+
+    *DOFs.* ``k`` per edge, ``k (k - 1)`` per face of a tetrahedron and per
+    triangle, ``k (k - 1)(k - 2) / 2`` per tetrahedron: the moments
+    ``∫ ĝ(r) · q_j(r) dr`` over the canonical parameters ``r`` of the entity
+    (the unit simplex, vertices in ascending global id) of the covariant
+    pull-back ``ĝ = J_e^T g``, ``J_e = ∂x/∂r``, against an orthonormal basis
+    of ``P_{k-1}`` (edges), ``P_{k-2}^2`` (faces, triangles) and
+    ``P_{k-3}^3`` (tetrahedra). The scalar test basis is the Gram–Schmidt
+    orthonormalisation, for ``⟨p, q⟩ = d! ∫ p q``, of the monomials ordered
+    by ascending total degree and, within a degree, by the exponent tuple in
+    descending lexicographic order, each function with a positive
+    coefficient on its own monomial (``q_0 = 1``, ``q_1 = √3 (2r − 1)`` on an
+    edge); vector test functions are ``q_s e_i``, numbered ``j = s · c + i``
+    for ``c`` components. :meth:`dual` gives them as quadrature rules,
+    ``Line.get_quadrature(max(9, 2k))`` on edges,
+    ``Triangle.get_quadrature(max(8, 2k))`` on triangles and
+    ``Tetrahedron.get_quadrature(max(8, 2k))`` on tetrahedra.
+
+    *Basis.* Dual to the DOFs on the sorted reference cell, ordered by entity
+    (edges in the order of ``cell.edge``, faces in that of ``cell.face``, then
+    the cell), within an entity by ``j``. At degree 1 it is the Whitney
+    1-forms in closed form, ``φ̂_(a,b) = λ_a ∇λ_b - λ_b ∇λ_a`` for reference
+    edge ``(a, b)``, ``a < b``, with ``curl φ̂ = 2 ∇λ_a × ∇λ_b`` (the scalar
+    ``∂_x φ_y - ∂_y φ_x`` in 2-D), and the DOF of an edge is the
+    circulation ``∫_0^1 g · t dr`` along its canonical direction (lower to
+    higher vertex id). Above degree 1 the basis is computed once per process
+    from a spanning set of the space and the DOFs (the generalised
+    Vandermonde matrix), and :meth:`tabulate` evaluates it and its curl from
+    polynomial coefficients in float64.
+
+    Notes
+    -----
+    *Quadrature above degree 1.* :meth:`FunctionSpace.evaluator` and
+    :meth:`FunctionSpace.trace` keep their default ``quadrature_order = 2``,
+    which under-integrates products of these functions at ``k >= 2``: pass
+    ``quadrature_order = 2 k`` or more. The assemblers (``SpaceAssembler``,
+    ``SpaceFacetAssembler``) and ``WavePort`` default to ``max(1, 2 · max
+    degree)``, exact for constant-coefficient mass and curl-curl products on
+    straight cells. On tetrahedra at ``k = 2`` that is the order-4 rule,
+    which has one negative weight: exact on straight cells with constant
+    coefficients; pass a higher ``quadrature_order`` for curved cells or
+    strongly varying coefficients.
+
+    *Memory of the assemblers.* A chunk of cells holds the integrand values
+    ``[E', Q, nb, nb]`` of every executed pair, so memory grows with ``Q ·
+    nb²`` per cell: on a tetrahedron ``nb = 20, 45, 84`` at ``k = 2, 3, 4``,
+    about 35 kB, 390 kB and 7 MB per tetrahedron in double precision with the
+    default rule. On tetrahedra pass ``batch_size`` at ``k >= 2`` beyond small
+    meshes.
     """
 
     name = "N1curl"
@@ -286,13 +341,15 @@ class N1curlFamily(ElementFamily):
     derivative = "curl"
 
     def supports(self, cell, degree: int) -> bool:
-        return cell in _SIMPLICES and degree == 1
+        return _moments.supported(cell, degree)
 
     def dofs_per_entity(self, cell, degree: int) -> tuple:
-        return (0, 1, 0) if cell.dim == 2 else (0, 1, 0, 0)
+        return _moments.dofs_per_entity(self.name, cell, degree)    # NotImplementedError where not supported
 
     def tabulate(self, cell, degree: int, points: torch.Tensor) -> dict:
-        pts = torch.as_tensor(points).to(dtype=FLOAT64, device=CPU)
+        if _moments.check(self.name, cell, degree) != 1:            # NotImplementedError where not supported
+            return _moments.tabulate(self.name, cell, degree, points)
+        pts = _moments.as_points(points)
         n = pts.shape[0]
         lam = barycentric(pts)                                   # [P, D + 1]
         grad = _barycentric_gradients(cell)                      # [D + 1, D]
@@ -305,6 +362,8 @@ class N1curlFamily(ElementFamily):
         return {"value": value, "curl": curl.expand((n,) + tuple(curl.shape)).clone()}
 
     def dual(self, cell, degree: int) -> list:
+        if _moments.check(self.name, cell, degree) != 1:            # NotImplementedError where not supported
+            return _moments.dual(self.name, cell, degree)
         weights, points = Line.get_quadrature(DUAL_EDGE_DEGREE, FLOAT64, CPU)
         out: list = [None] * (cell.dim + 1)
         out[1] = (points.clone(), weights.clone().reshape(1, -1, 1))
@@ -312,16 +371,57 @@ class N1curlFamily(ElementFamily):
 
 
 class RTFamily(ElementFamily):
-    r"""Lowest-order Raviart–Thomas elements (``"RT"``, degree 1, experimental).
+    r"""Raviart–Thomas elements (``"RT"``, degrees 1 to 4, experimental).
 
-    On the sorted reference cell, ``φ̂_k = (-1)^k (ξ - v̂_k)`` in 2-D and
-    ``(-1)^k · 2 (ξ - v̂_k)`` in 3-D, one per facet, ``k`` the opposite
-    vertex, in the order of ``cell.edge`` (2-D) / ``cell.face`` (3-D). The
-    sign makes the flux through each reference facet in its canonical
-    orientation (``N̂_c``, section 3.1 of the design) equal to 1; the
+    H(div), contravariant mapping, on triangles and tetrahedra. Degree ``k``
+    follows Basix / DOLFINx (degree 1 is the lowest order): on the sorted
+    reference cell the space is ``D_k = P_{k-1}^D ⊕ η P̃_{k-1}`` (``P̃`` the
+    homogeneous polynomials), of dimension ``k (k + 2)`` on a triangle and
+    ``k (k + 1)(k + 3) / 2`` on a tetrahedron (4, 15, 36, 70 for ``k = 1 …
+    4``). :meth:`supports` accepts the integers 1 to 4 (not ``True``, not
+    ``1.0``) on triangles and tetrahedra; :meth:`dofs_per_entity`,
+    :meth:`tabulate` and :meth:`dual` raise :class:`NotImplementedError` for
+    everything else.
+
+    *DOFs.* ``k`` per edge of a triangle, ``k (k + 1) / 2`` per face of a
+    tetrahedron, ``k (k - 1)`` per triangle and ``k (k - 1)(k + 1) / 2`` per
+    tetrahedron. On a facet they are the moments ``∫ ĝ(r) q_j(r) dr`` over its
+    canonical parameters ``r`` (the unit simplex, vertices in ascending global
+    id) of the flux ``ĝ = N_c · g`` through the canonical normal, ``N_c = (t_2,
+    -t_1)``, ``t = ∂x/∂r``, in 2-D and ``N_c = ∂x/∂r_1 × ∂x/∂r_2`` in 3-D
+    (unnormalised), against an orthonormal basis of ``P_{k-1}``; on the cell
+    the moments of ``ĝ = adj(J̃) g = det(J̃) J̃^{-1} g`` against an orthonormal
+    basis of ``P_{k-2}^D``. The test bases and the rules of :meth:`dual` are
+    those of :class:`N1curlFamily`.
+
+    *Basis.* Dual to the DOFs on the sorted reference cell, ordered by entity
+    (facets in the order of ``cell.edge`` (2-D) / ``cell.face`` (3-D), then
+    the cell), within an entity by ``j``. At degree 1 it is in closed form,
+    ``φ̂_k = (-1)^k (ξ - v̂_k)`` in 2-D and ``(-1)^k · 2 (ξ - v̂_k)`` in 3-D,
+    one per facet, ``k`` the opposite vertex; the sign makes the flux through
+    each reference facet in its canonical orientation equal to 1 (the
     canonical normals of the reference facets point alternately outward and
-    inward. The functional of a facet is the flux ``∫ g · N_c dr`` in its
-    canonical orientation, by a Gauss rule. Contravariant (H(div)) mapping.
+    inward). Above degree 1 the basis is computed once per process from a
+    spanning set of the space and the DOFs (the generalised Vandermonde
+    matrix), and :meth:`tabulate` evaluates it and its divergence from
+    polynomial coefficients in float64.
+
+    Notes
+    -----
+    *Quadrature above degree 1.* :meth:`FunctionSpace.evaluator` and
+    :meth:`FunctionSpace.trace` keep their default ``quadrature_order = 2``,
+    which under-integrates products of these functions at ``k >= 2``: pass
+    ``quadrature_order = 2 k`` or more. The assemblers (``SpaceAssembler``,
+    ``SpaceFacetAssembler``) default to ``max(1, 2 · max degree)``, exact for
+    constant-coefficient mass and div-div products on straight cells. On
+    tetrahedra at ``k = 2`` that is the order-4 rule, which has one negative
+    weight: exact on straight cells with constant coefficients; pass a higher
+    ``quadrature_order`` for curved cells or strongly varying coefficients.
+
+    *Memory of the assemblers.* A chunk of cells holds the integrand values
+    ``[E', Q, nb, nb]`` of every executed pair, so memory grows with ``Q ·
+    nb²`` per cell: on a tetrahedron ``nb = 15, 36, 70`` at ``k = 2, 3, 4``.
+    On tetrahedra pass ``batch_size`` at ``k >= 2`` beyond small meshes.
     """
 
     name = "RT"
@@ -331,13 +431,15 @@ class RTFamily(ElementFamily):
     derivative = "div"
 
     def supports(self, cell, degree: int) -> bool:
-        return cell in _SIMPLICES and degree == 1
+        return _moments.supported(cell, degree)
 
     def dofs_per_entity(self, cell, degree: int) -> tuple:
-        return (0, 1, 0) if cell.dim == 2 else (0, 0, 1, 0)
+        return _moments.dofs_per_entity(self.name, cell, degree)    # NotImplementedError where not supported
 
     def tabulate(self, cell, degree: int, points: torch.Tensor) -> dict:
-        pts = torch.as_tensor(points).to(dtype=FLOAT64, device=CPU)
+        if _moments.check(self.name, cell, degree) != 1:            # NotImplementedError where not supported
+            return _moments.tabulate(self.name, cell, degree, points)
+        pts = _moments.as_points(points)
         dim, n = cell.dim, pts.shape[0]
         scale = 1.0 if dim == 2 else 2.0
         sign = torch.tensor([(-1.0) ** k for k in range(dim + 1)], dtype=FLOAT64) * scale
@@ -346,6 +448,8 @@ class RTFamily(ElementFamily):
         return {"value": value, "div": div}
 
     def dual(self, cell, degree: int) -> list:
+        if _moments.check(self.name, cell, degree) != 1:            # NotImplementedError where not supported
+            return _moments.dual(self.name, cell, degree)
         if cell.dim == 2:
             weights, points = Line.get_quadrature(DUAL_EDGE_DEGREE, FLOAT64, CPU)
         else:

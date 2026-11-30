@@ -204,8 +204,9 @@ rectangular waveguide, empty and with a dielectric plug, over a frequency
 sweep, compares them with the analytic values and differentiates them with
 respect to the permittivity of the plug through the solve. It is the first
 full-wave problem of the (experimental) function-space layer
-`tensormesh.space`: lowest-order Nédélec elements (`"N1curl"`), the
-ready-made forms `CurlCurl` and `VectorMass`, and wave ports (`WavePort`,
+`tensormesh.space`: Nédélec elements of the first kind (`"N1curl"`, the
+lowest order by default, degrees 2 to 4 with `degree=`), the ready-made
+forms `CurlCurl` and `VectorMass`, and wave ports (`WavePort`,
 `rectangular_te`).
 
 ## Problem
@@ -260,7 +261,7 @@ $$
 at the port planes. In code:
 
 ```python
-vol = TimeHarmonicMaxwell.from_spaces({"E": FunctionSpace(mesh, "N1curl", 1)})
+vol = TimeHarmonicMaxwell.from_spaces({"E": FunctionSpace(mesh, "N1curl", degree)})   # degree 1 to 4
 S = vol(func=CurlCurl.forward, scalar_data={"nu": 1.0})          # assembled once per sweep
 M = vol(func=VectorMass.forward, element_data={"c": eps_cells})  # on the row and column tensors of S
 mode, kc = rectangular_te(1, 0, corner=(0, 0, 0), u=(a, 0, 0), v=(0, b, 0))
@@ -316,15 +317,19 @@ there).
 ## Run
 
 ```bash
-python examples/maxwell/waveguide_sparams.py                    # n = 10, 9 frequencies
+python examples/maxwell/waveguide_sparams.py                    # n = 10, 9 frequencies, degree 1
 python examples/maxwell/waveguide_sparams.py --n 16 --n-freq 21 --plot sparams.png
+python examples/maxwell/waveguide_sparams.py --n 6 --degree 2   # Nédélec elements of degree 2
 ```
 
-`main(n, n_freq, plot)` prints, for both cases, the computed and analytic
-\(S_{11}\), \(S_{21}\), their differences and the power sum, writes a figure
-of \(|S_{11}|\), \(|S_{21}|\) and the errors to `plot` when one is given
+`main(n, n_freq, plot, degree)` prints, for both cases, the degree, the
+number of DOFs of the space, the computed and analytic \(S_{11}\),
+\(S_{21}\), their differences and the power sum, writes a figure of
+\(|S_{11}|\), \(|S_{21}|\) and the errors to `plot` when one is given
 (matplotlib, Agg backend; nothing is written otherwise), and returns the
-frequencies and the computed and analytic values as tensors.
+frequencies and the computed and analytic values as tensors. `degree` (also
+of `solve_sweep`) is an integer from 1 to 4; the quadrature orders stay the
+defaults of the assembler and of `WavePort`, `2 · degree`.
 
 ## Accuracy
 
@@ -350,6 +355,29 @@ trace that is not the mode, a property of the port, not of the propagation.
 With a lossy plug, \(\varepsilon_r=1.5-0.2i\), the power sum
 \(|S_{11}|^2+|S_{21}|^2\) (analytic 0.466 to 0.474) is reproduced within
 3.4e-2, 1.1e-2 and 2.4e-3 at `n = 6`, `12` and `24`.
+
+### Degree 2
+
+`degree=2` (`--degree 2`) puts Nédélec elements of degree 2 on the same
+meshes; the volume assembly and the ports then use their default quadrature
+order 4. The same errors (8, 9 and 10 GHz, the largest of the three, CPU,
+float64):
+
+| `n` | DOFs (empty) | empty \(\lvert S_{11}\rvert\) | empty \(\lvert S_{21}-e^{-i\beta_1L}\rvert\) | plug \(\lvert\Delta S_{11}\rvert\) | plug \(\lvert\Delta S_{21}\rvert\) | lost power |
+|---:|---:|---:|---:|---:|---:|---:|
+| 3 | 1,130 | 1.4e-3 | 3.3e-3 | 2.0e-3 | 3.4e-3 | 4.5e-3 |
+| 6 | 10,286 | 5.2e-5 | 1.7e-3 | 6.1e-4 | 2.4e-3 | 1.2e-4 |
+| 12 | 64,386 | 4.0e-6 | 7.9e-5 | 3.2e-5 | 1.2e-4 | 8.4e-6 |
+
+From `n = 6` to `12` every error decreases at fourth order or faster (3.7
+to 4.4); from `n = 3` to `6` the \(S_{21}\) errors decrease by factors of 1.4
+and 2 only. On the same meshes degree 1 is about one to three orders of
+magnitude less accurate (at `n = 3`, 251 DOFs: 1.2e-1, 6.6e-1, 2.1e-1,
+9.1e-1 and 2.3e-1; at `n = 6` and `12` the table above), and degree 2 at `n = 3` with
+1,130 DOFs is about as accurate as degree 1 at `n = 24` with 102,435 DOFs. On
+a 30 mm guide (`a = 20` mm, `b = 10` mm, empty, 9, 11 and 13 GHz, the larger
+of the \(S_{11}\) and \(S_{21}\) errors), refining from `n = 2` to `4` reduces the
+error from 0.95 to 0.11 at degree 1 and from 7.5e-2 to 7.1e-3 at degree 2.
 
 ## Gradient with respect to the permittivity
 
@@ -395,3 +423,18 @@ Assembly is cheap on either device. On one GH200 GPU the first assembly of
 and moving the values of the system matrix to the CPU 2 ms at `n = 48`.
 `solve_sweep(..., device="cuda")` agrees with the CPU to 2e-15, gradients
 included.
+
+Above degree 1 the system is larger and denser on the same mesh: at degree 2
+and `n = 12` (64,386 DOFs) one LU solve takes about 40 s. The volume
+assembly materialises \(Q\,n_b^2\) values per tetrahedron for every executed
+pair of fields (at degree 2 \(Q = 11\) and \(n_b = 20\), about 35 kB in
+float64; at degree 3 \(Q = 24\), \(n_b = 45\), about 390 kB), so pass
+`batch_size` to `solve_sweep` on meshes beyond about \(10^5\) tetrahedra at
+degree 2 and \(10^4\) at degree 3. Curl-curl plus mass on a unit-cube mesh of
+\(10^5\) tetrahedra, on one GH200 GPU with chunks of 20,000 cells at degree 2
+and 2,000 at degree 3, takes 1.5 s and 7.6 s for the first assembly (index
+tensors and bilinearity probe included) and 0.04 s and 0.37 s for a repeated
+one, with 4.8 GB and 10.4 GB of GPU memory at the peak and 4.8 GB and 22 GB
+of host memory, which the index tensors take while they are built on the CPU;
+at degree 2 on \(10^6\) tetrahedra (6.4 million DOFs, 2.8e8 non-zeros) it
+takes 13.4 s and 0.37 s, 15 GB and 39 GB.

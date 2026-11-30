@@ -133,7 +133,7 @@ def test_shipped_reference_bases(D):
     cell = R.cell_class(D)
     eta = R.random_ref_points(D, 7, seed=1)
     n1 = get("N1curl")
-    assert n1.supports(cell, 1) and not n1.supports(cell, 2) and not n1.supports(cell, 0)
+    assert n1.supports(cell, 1) and not n1.supports(cell, 5) and not n1.supports(cell, 0)
     assert tuple(n1.dofs_per_entity(cell, 1)) == tuple([0, 1] + [0] * (D - 1))
     tab = n1.tabulate(cell, 1, eta)
     assert set(tab) == {"value", "curl"}
@@ -142,7 +142,7 @@ def test_shipped_reference_bases(D):
     close(tab["value"], v, what="N1curl reference values")
     close(tab["curl"], c, what="N1curl reference curls")
     rt = get("RT")
-    assert rt.supports(cell, 1) and not rt.supports(cell, 2) and not rt.supports(cell, 0)
+    assert rt.supports(cell, 1) and not rt.supports(cell, 5) and not rt.supports(cell, 0)
     assert tuple(rt.dofs_per_entity(cell, 1)) == tuple([0] * (D - 1) + [1, 0])
     tab = rt.tabulate(cell, 1, eta)
     assert set(tab) == {"value", "div"}
@@ -279,7 +279,7 @@ def test_constructor_errors():
             with pytest.raises(ValueError):
                 FS(tri, family=family, degree=bad)
     for mesh in (tri, tet):
-        for family, degree in (("N1curl", 0), ("N1curl", 2), ("RT", 0), ("RT", 2), ("Lagrange", 0)):
+        for family, degree in (("N1curl", 0), ("N1curl", 5), ("RT", 0), ("RT", 5), ("Lagrange", 0)):
             with pytest.raises(NotImplementedError):
                 FS(mesh, family=family, degree=degree)
     R.register_custom()
