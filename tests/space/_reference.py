@@ -35,6 +35,12 @@ Contents
   components, block matrices in a given field order); point data interpolated with my own
   geometry basis; L2 errors; the manufactured solutions of tests 4 and 6; the cavity
   eigenvalues of test 5; unit-square / unit-cube grids, rotated or sheared, for convergence.
+* The assembler of boundary-facet forms (unit 3, facet-forms design draft 3): the guard that skips
+  its tests while ``from tensormesh.space import SpaceFacetAssembler`` raises ImportError; the
+  library's facet rule and my own; my own facet geometry (points, curved surface measure, the outward
+  normal at every point) and the mapped bases, point data and fields of the cell behind each facet,
+  for a dense reference assembler on facets (facet_place); the tangential trace; parallelotopes with
+  known faces and rotated boxes for the identities and the waveguide problems.
 
 Only mesh infrastructure of TensorMesh is used: ``Mesh``, ``mesh.entities`` (section 3.1, with
 its own tests in tests/mesh/test_entities.py), and the ``Element`` tables (``edge``, ``face``,
@@ -2001,3 +2007,251 @@ class MixedPoissonSolution:
                             h = h * S[:, k]
                 lap = lap + self.G[i, j] * h
         return -lap
+
+
+# ======================================================================================
+# unit 3: the assembler of boundary-facet forms (facet-forms design, draft 3)
+# ======================================================================================
+def _find_facet_assembler():
+    """(SpaceFacetAssembler, None), or (None, None) while the feature does not exist, or (None, error).
+
+    Section 4 of the facet design puts the feature in ``tensormesh/space/facet_assembler.py``. An
+    ImportError of ``from tensormesh.space import SpaceFacetAssembler`` while that file does not exist
+    means "not implemented yet"; with the file present it is the feature's failure, kept to fail every
+    test that asks for the feature. Any other exception propagates (collection error)."""
+    try:
+        from tensormesh.space import SpaceFacetAssembler
+    except ImportError as error:
+        here = os.path.dirname(getattr(tm_space, "__file__", None) or "")
+        if tm_space is not None and os.path.exists(os.path.join(here, "facet_assembler.py")):
+            return None, error
+        return None, None
+    return SpaceFacetAssembler, None
+
+
+_FACET_ASSEMBLER, _FACET_ERROR = _find_facet_assembler()
+HAVE_FACET = _FACET_ASSEMBLER is not None or _FACET_ERROR is not None
+needs_facet = pytest.mark.skipif(
+    not HAVE_FACET,
+    reason="feature not implemented yet: `from tensormesh.space import SpaceFacetAssembler` raises ImportError")
+
+
+def facet_feature():
+    """``SpaceFacetAssembler`` from tensormesh.space (section 2 of the facet design). A facet assembler
+    module that exists but does not import fails the test; it never skips."""
+    if _FACET_ERROR is not None:
+        pytest.fail("tensormesh/space/facet_assembler.py exists, but SpaceFacetAssembler cannot be imported: %r"
+                    % (_FACET_ERROR,))
+    return api("SpaceFacetAssembler")
+
+
+def facet_form_class(fields, forward=None, forward_vector=None, name="FacetForm", **attributes):
+    """A subclass of SpaceFacetAssembler with the class attribute ``fields`` and the given integrands
+    (plain functions whose first parameter is ``self``); ``attributes`` become class attributes."""
+    namespace = dict(attributes)
+    namespace["fields"] = list(fields)
+    if forward is not None:
+        namespace["forward"] = forward
+    if forward_vector is not None:
+        namespace["forward_vector"] = forward_vector
+    return type(name, (facet_feature(),), namespace)
+
+
+# --------------------------------------------------------------------------------------
+# facet rules: the library's (the points a facet assembler of a given order must use) and my own
+# --------------------------------------------------------------------------------------
+def library_facet_rule(D, order):
+    """(r [Q, D - 1], w [Q]): the points and weights of Line / Triangle .get_quadrature(order) in the
+    facet's canonical parameters (facet_rule), i.e. the rule of a facet assembler of that order."""
+    w, r = facet_rule(D, order)
+    return r, w
+
+
+def own_facet_rule(D, degree):
+    """(r [Q, D - 1], w [Q]): my own rule on the reference facet, exact for polynomials of total
+    ``degree``: n-point Gauss-Legendre on [0, 1] (exact through 2n - 1) in 2-D, the collapsed rule on
+    the reference triangle (exact through 2n - 2) in 3-D; weights sum to 1 and 1/2."""
+    if D == 2:
+        r, w = gauss_01(max(1, math.ceil((degree + 1) / 2)))
+        return r[:, None].contiguous(), w
+    return triangle_rule(max(2, math.ceil((degree + 2) / 2)))
+
+
+# --------------------------------------------------------------------------------------
+# my own facet geometry and tables of the cell behind a facet
+# --------------------------------------------------------------------------------------
+def facet_geometry(mesh, facets, rule, points=None):
+    """What a facet assembler must use on the given facets (boundary facets: the cell behind is the
+    minus side) for the rule ``rule = (r [Q, D - 1], w [Q])`` in the facets' canonical parameters, with
+    my own geometry of ``points`` (default mesh.points), float64 on the CPU:
+
+    * cells [F]: the cell behind each facet (facet_cells[:, 0]); xi [F, Q, D]: its matching mesh
+      reference points (facet_xi of facet_embed[:, 0], section 3.4 of the foundation design);
+      x [F, Q, D] = F_K(xi) and J [F, Q, D, D] = DF_K(xi) from my own geometry map;
+    * N [F, Q, D]: the canonical normal from the facet's own nodes at r_q (the curved edge / face);
+      FxW [F, Q] = w_q |N_c| (the surface measure of the curved facet);
+    * normal [F, Q, D] = N_c / |N_c| oriented out of the cell behind the facet (the sign read from my
+      own J_K^{-T} N_out of its local facet), i.e. outward on the boundary, at every point."""
+    ent = mesh.entities
+    D = ent.dim
+    facets = torch.as_tensor(facets, dtype=torch.long).cpu().reshape(-1)
+    r, w = rule
+    r = torch.as_tensor(r, dtype=DT).reshape(-1, D - 1)
+    w = torch.as_tensor(w, dtype=DT).reshape(-1)
+    F, Q = len(facets), len(w)
+    cells = ent.facet_cells.cpu()[facets, 0]
+    m = ent.facet_local.cpu()[facets, 0]
+    assert bool((cells >= 0).all())
+    xi = facet_xi(D, ent.facet_embed.cpu()[facets, 0], r)
+    if F == 0:
+        z = torch.zeros(0, Q, D, dtype=DT)
+        return dict(facets=facets, cells=cells, xi=z, x=z, J=torch.zeros(0, Q, D, D, dtype=DT), N=z,
+                    FxW=torch.zeros(0, Q, dtype=DT), normal=z, r=r, w=w)
+    x, J = Geometry(mesh, points=points).map(xi, cells)
+    _, _, N = facet_frames(mesh, facets, r, points)
+    size = N.norm(dim=-1)
+    out_dir = torch.einsum("fqji,fj->fqi", torch.linalg.inv(J), ref_outward_normals(D)[m])
+    s = torch.sign((out_dir * N).sum(-1))
+    assert bool((s != 0).all()), "the outward side is not defined"
+    return dict(facets=facets, cells=cells, xi=xi, x=x, J=J, N=N, FxW=w * size,
+                normal=s[..., None] * N / size[..., None], r=r, w=w)
+
+
+def facet_space_tables(mesh, family, degree, facets, rule, points=None, custom=None, geometry=None):
+    """facet_geometry plus my own mapped basis (section 3.2 of the foundation design) of the cell behind
+    each facet at its matching points: value [F, Q, nb, *value_shape], der [F, Q, nb, *derivative_shape]
+    (reference_tabulate: Whitney / RT in the sorted frame, nodal Lagrange / DG in the mesh frame)."""
+    geo = facet_geometry(mesh, facets, rule, points) if geometry is None else geometry
+    tab = reference_tabulate(mesh, family, degree, geo["xi"], geo["cells"], custom=custom, points=points)
+    out = dict(geo)
+    out["value"], out["der"] = tab["value"], tab[derivative_name(family)]
+    return out
+
+
+def facet_point_data(mesh, values, facets, rule, points=None):
+    """Point data [n_points, *S] at the facet points (section 2.2 of the facet design): interpolated
+    with the geometry basis (nodal Lagrange of the mesh order at the mesh nodes) of the cell behind each
+    facet, value [F, Q, *S]; its gradient with that cell's mesh-frame Jacobian, [F, Q, *S, D]."""
+    et = mesh.default_element_type
+    t = facet_space_tables(mesh, "Lagrange", element_type2order[et], facets, rule, points=points)
+    nodal = torch.as_tensor(values).detach().cpu()[mesh.cells[et].cpu().long()[t["cells"]]]     # [F, nb, *S]
+    dtype = torch.promote_types(nodal.dtype, DT)
+    nodal = nodal.to(dtype)
+    value = torch.einsum("fqn,fn...->fq...", t["value"].to(dtype), nodal)
+    grad = torch.einsum("fqnd,fn...->fq...d", t["der"].to(dtype), nodal)
+    return value, grad
+
+
+def facet_field(table, u, cell_dofs, cells):
+    """The field sum_i u[cell_dofs[K, i]] table[f, q, i, ...] of the cell K = cells[f] behind each facet
+    from a table [F, Q, nb, ...]. With components, u [n, c]: [F, Q, c] from a value table [F, Q, nb],
+    [F, Q, c, D] (component, then direction) from a gradient table [F, Q, nb, D]."""
+    u = torch.as_tensor(u).detach().cpu()
+    coeff = u[torch.as_tensor(cell_dofs).cpu().long()[torch.as_tensor(cells).cpu().long()]]
+    dtype = torch.promote_types(table.dtype, coeff.dtype)
+    table, coeff = table.to(dtype), coeff.to(dtype)
+    if coeff.dim() == 2:
+        return torch.einsum("fqn...,fn->fq...", table, coeff)
+    if table.dim() == 3:
+        return torch.einsum("fqn,fnc->fqc", table, coeff)
+    return torch.einsum("fqnd,fnc->fqcd", table, coeff)
+
+
+def tangential(n, E):
+    """The tangential trace of section 1 of the facet design over the last axis: n[0] E[1] - n[1] E[0]
+    in 2-D (scalar), n x E in 3-D; n broadcasts against E."""
+    n = n.to(torch.promote_types(n.dtype, E.dtype))
+    E = E.to(n.dtype)
+    if E.shape[-1] == 2:
+        return n[..., 0] * E[..., 1] - n[..., 1] * E[..., 0]
+    shape = torch.broadcast_shapes(n.shape, E.shape)
+    return torch.linalg.cross(n.expand(shape), E.expand(shape))
+
+
+def facet_place(local, row_dofs, col_dofs, cells, shape):
+    """Dense [shape]: the sum over facets of local[f, i, j] at (row_dofs[K, i], col_dofs[K, j]),
+    K = cells[f] the cell behind facet f (rows: test DOFs, columns: trial DOFs)."""
+    cells = torch.as_tensor(cells).cpu().long()
+    return place(local, torch.as_tensor(row_dofs).cpu().long()[cells], torch.as_tensor(col_dofs).cpu().long()[cells],
+                 shape)
+
+
+def facet_place_vector(local, dofs, cells, n):
+    """Dense [n]: the sum over facets of local[f, i] at dofs[K, i], K = cells[f]."""
+    cells = torch.as_tensor(cells).cpu().long()
+    return place_vector(local, torch.as_tensor(dofs).cpu().long()[cells], n)
+
+
+def facet_and_cell_measures(mesh, facets):
+    """(|f|, |K_f|) of the given facets: my own facet measures (curved facets included) and the measure
+    of the cell behind each facet (cell_volumes) -- the ingredients of the Nitsche penalty of section 9.6."""
+    facets = torch.as_tensor(facets).cpu().long()
+    cells = mesh.entities.facet_cells.cpu()[facets, 0]
+    return facet_measures(mesh)[facets], cell_volumes(mesh)[cells]
+
+
+# --------------------------------------------------------------------------------------
+# domains with known boundaries: parallelotopes (test 6) and rotated boxes (tests 9, 10)
+# --------------------------------------------------------------------------------------
+def parallelotope_faces(A, sizes):
+    """The faces of the parallelotope {A s : 0 <= s_i <= sizes_i} (in 2-D its edges), as a list of
+    (measure, unit outward normal [D], unit tangents [list of [D]]): the face s_i = const is spanned by
+    the columns A e_j sizes_j, j != i; measure |A e_j sizes_j| (2-D) or |A e_j sizes_j x A e_k sizes_k|."""
+    A = torch.as_tensor(np.asarray(A, dtype=float), dtype=DT)
+    D = A.shape[0]
+    sizes = torch.as_tensor(sizes, dtype=DT)
+    centre = A @ (sizes / 2)
+    faces = []
+    for i in range(D):
+        span = [A[:, j] * sizes[j] for j in range(D) if j != i]
+        if D == 2:
+            t = span[0]
+            measure = t.norm()
+            nrm = torch.stack([t[1], -t[0]]) / measure
+        else:
+            c = torch.linalg.cross(span[0], span[1])
+            measure = c.norm()
+            nrm = c / measure
+        for side in (0.0, 1.0):
+            mid = A[:, i] * sizes[i] * side + sum(span) / 2
+            outward = nrm if float((mid - centre) @ nrm) > 0 else -nrm
+            faces.append((measure, outward, [s / s.norm() for s in span]))
+    return faces
+
+
+def box_grid(D, n, lengths, seed, rotate=True, order=1):
+    """The box Y = [0, L_0] x ... x [0, L_{D-1}] as a structured mesh (grid_mesh: cells shuffled, local
+    vertex orders covering every permutation, point ids scattered): n = (nx, ny) squares in 2-D, an
+    m^3 grid of cubes (n = (m,)) in 3-D, scaled to the lengths, at x = Q y + b with a rotation Q (or the
+    identity). Returns (mesh, Q, b), so that y = Q^T (x - b)."""
+    lengths = [float(v) for v in lengths]
+    if D == 2:
+        Q = _ROT2 if rotate else np.eye(2)
+        h = np.diag([lengths[0] / n[0], lengths[1] / n[1]])
+        b = np.array([-0.4, 0.3])
+    else:
+        (m,) = n
+        Q = _rotation((1.0, 2.0, 2.0), 0.7) if rotate else np.eye(3)
+        h = np.diag([v / m for v in lengths])
+        b = np.array([0.2, -0.3, 0.1])
+    mesh = grid_mesh(D, order, seed, n=tuple(n), affine=(Q @ h, b))
+    return mesh, torch.tensor(Q, dtype=DT), torch.tensor(b, dtype=DT)
+
+
+def facet_centroids(mesh, facets=None):
+    """[F, D]: the mean of the corner points of the given facets (all facets by default)."""
+    ent = mesh.entities
+    f = torch.arange(ent.n_facet) if facets is None else torch.as_tensor(facets).cpu().long()
+    pts = mesh.points.detach().cpu().to(DT)
+    return pts[ent.facets.cpu()[f]].mean(1)
+
+
+def boundary_facets_where(mesh, predicate, Q=None, b=None):
+    """Ascending ids of the boundary facets whose corner centroid y satisfies predicate(y [F, D]) -> bool
+    [F]; y = Q^T (x - b) when a frame (Q, b) is given, else y = x. Never an exact coordinate test: the
+    predicates compare with a tolerance."""
+    bf = mesh.entities.boundary_facets.cpu()
+    c = facet_centroids(mesh, bf)
+    if Q is not None:
+        c = (c - b) @ Q
+    return bf[predicate(c)]

@@ -32,6 +32,18 @@ def _version_counter(tensor: torch.Tensor):
         return None
 
 
+def _drop_after_load(module, incompatible_keys):
+    # load_state_dict(assign=True) replaces the points buffer by another tensor, whose version
+    # counter can equal the recorded one: the cache is dropped whatever the load did
+    module._drop_geometry()
+    points = module._buffers.get("points")
+    if points is not None:
+        if not points.is_contiguous():
+            with torch.inference_mode(points.is_inference()):
+                points = module._buffers["points"] = points.contiguous()
+        module._points_version = _version_counter(points)
+
+
 class EvaluatorBase(nn.Module):
     r"""Machinery shared by the evaluators of :mod:`tensormesh.space` (experimental).
 
@@ -55,7 +67,10 @@ class EvaluatorBase(nn.Module):
       in-place modification of the points, and by every cast or move of the
       module (``.float()``, ``.double()``, ``.to(...)``, ``.cuda()``, …),
       which also drops the working tables: derived state is recomputed from
-      the cast points, never converted.
+      the cast points, never converted. ``load_state_dict`` drops the cache
+      as well; with the default ``assign=False`` it copies into the points
+      tensor held, which is ``mesh.points`` itself until ``update_points``, a
+      cast or a move.
     * Under :func:`torch.inference_mode`, the tensors an evaluator keeps stay
       usable by autograd afterwards: index buffers are built outside inference
       mode, and a copy of the points (contiguous, moved or cast) keeps the
@@ -75,6 +90,7 @@ class EvaluatorBase(nn.Module):
         self._work: Dict[Tuple[torch.dtype, torch.device], Dict[str, torch.Tensor]] = {}
         self._plans: Dict[str, Tuple[str, List[Tuple[int, int, int]], bool]] = {}
         self._points_version = None
+        self.register_load_state_dict_post_hook(_drop_after_load)
 
     # ------------------------------------------------------------------ #
     # points, casts and moves

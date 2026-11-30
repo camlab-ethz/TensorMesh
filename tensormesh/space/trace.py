@@ -20,7 +20,8 @@ from typing import Callable, Dict, Tuple
 import torch
 
 from .evaluate import EvaluatorBase
-from .tables import CPU, Geometry, embeds, geometry, jacobian, matvec, push_derivative, push_value, select_cells
+from .tables import (CPU, Geometry, adjugate, embeds, geometry, jacobian, matvec, push_derivative, push_value,
+                     select_cells)
 
 __all__ = ["TraceEvaluator", "SIDES"]
 
@@ -368,12 +369,27 @@ class TraceEvaluator(EvaluatorBase):
         names = ("_geo_FxW", "_geo_normal", "_geo_orientation")
         if self._is_cached(names[2]):
             return tuple(self._buffers[name] for name in names)
+        frame = self._frame_of(self._map_geometry("minus"))
+        for name, value in zip(names, frame):
+            self._store(name, value)
+        return frame
+
+    def _frame_of(self, geo: Geometry, positions=None) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+        r"""``(FxW, normal, orientation)`` of the facets at ``positions`` (all if ``None``).
+
+        ``geo`` is the minus-side map geometry of those facets (see
+        :meth:`_frame` for the formulas); nothing is cached here.
+        """
         work, dim = self._working(), self.space.dim
-        geo = self._map_geometry("minus")
-        k = self._minus_sorted
+
+        def rows(name: str) -> torch.Tensor:
+            t = self._buffers[name]
+            return t if positions is None else t[positions]
+
+        k = rows("_minus_sorted")
         if self.space.frame == "mesh":
-            jac, reference_normal = work["jac"][self._minus_embed], work["normal"][self._minus_local]
-            parity = work["parity"][k] * work["perm_det"][self._minus_perm]     # det J̃ = det J_K det Dσ
+            jac, reference_normal = work["jac"][rows("_minus_embed")], work["normal"][rows("_minus_local")]
+            parity = work["parity"][k] * work["perm_det"][rows("_minus_perm")]   # det J̃ = det J_K det Dσ
         else:
             jac, reference_normal = work["eta_jac"][k], work["normal"][k]
             parity = work["parity"][k]
@@ -388,13 +404,110 @@ class TraceEvaluator(EvaluatorBase):
         normal = matvec(geo.K, reference_normal.unsqueeze(1))             # J^{-T} N̂_out, outward
         normal = normal / torch.linalg.vector_norm(normal, dim=-1, keepdim=True)
         if normal.shape[1] != self.n_quadrature:                           # affine: one normal per facet
-            normal = normal.expand(self._n_facet, self.n_quadrature, dim).contiguous()
+            normal = normal.expand(k.shape[0], self.n_quadrature, dim).contiguous()
         # (-1)^k sign(det J̃), the sign of the determinant summed over the facet points
         handed = 1 - 2 * (geo.det.sum(-1) < 0).to(geo.det.dtype)
-        orientation = parity * handed
-        for name, value in zip(names, (fxw, normal, orientation)):
-            self._store(name, value)
-        return fxw, normal, orientation
+        return fxw, normal, parity * handed
+
+    # ------------------------------------------------------------------ #
+    # geometry of selected facets (chunked assembly)
+    # ------------------------------------------------------------------ #
+    # These helpers take positions 0 .. F-1 within the trace. They read the cache
+    # when it is warm and never write a partial result into it, so an assembler
+    # that works through the facets in chunks forms nothing of the size of the
+    # whole trace, also when the points require grad.
+    def _x_at(self, positions: torch.Tensor) -> torch.Tensor:
+        """``[n, Qf, D]``: :attr:`x` of the facets at ``positions``."""
+        if self._is_cached("_geo_x"):
+            return self._geo_x[positions]
+        rows = self._rows("nodes_minus", positions)
+        N = self._working()["N"][self._minus_embed[positions]]              # [n, Qf, n_geom]
+        return torch.einsum("nqb,nbd->nqd", N, self.points[rows])
+
+    def _frame_at(self, positions: torch.Tensor) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+        """``(FxW [n, Qf], normal [n, Qf, D], orientation [n])`` of the facets at ``positions``."""
+        names = ("_geo_FxW", "_geo_normal", "_geo_orientation")
+        if self._is_cached(names[2]):
+            return tuple(self._buffers[name][positions] for name in names)
+        return self._frame_of(self._map_geometry("minus", positions), positions)
+
+    def _mesh_geometry(self, side: str, positions=None) -> Geometry:
+        r"""The mesh-frame geometry ``J_K`` of the cells on ``side`` at the facet points.
+
+        What the gradient of data given at the mesh nodes needs, whatever the
+        frame of the family. For a ``frame = "mesh"`` family it is the map
+        geometry (:meth:`_map_geometry`). A sorted-frame family maps with
+        ``J̃ = J_K Dσ``, whose inverse must not be combined with the mesh-frame
+        shape gradients; ``J_K`` is derived from that map geometry instead,
+        exactly and per cell, with no Jacobian recomputed:
+        ``J_K^{-T} = J̃^{-T} Dσ^T``, ``J_K^T = Dσ^{-T} J̃^T`` and ``det J_K =
+        det J̃ det Dσ`` (``Dσ`` has entries 0 and ±1 and ``det Dσ = ±1``).
+        Either way the cache of :meth:`_map_geometry` serves: filled for all
+        facets (``positions`` ``None``), read for a subset.
+        """
+        side = self._check_side(side)
+        geo = self._map_geometry(side, positions)
+        if self.space.frame == "mesh":
+            return geo
+        perm = self._buffers[f"_{side}_perm"]
+        if positions is not None:
+            perm = perm[positions]
+        dsigma_t = self._working()["perm_jac_t"][perm].unsqueeze(1)          # Dσ^T, [n, 1, D, D]
+        adj, det = adjugate(dsigma_t)                                         # Dσ^{-T} = adj / det
+        Jt = torch.matmul(adj / det[..., None, None], geo.Jt)
+        return Geometry(Jt, torch.matmul(geo.K, dsigma_t), geo.det * det)
+
+    def _point_tables(self, positions=None, gradient: bool = False, side: str = "minus"):
+        r"""Node rows and geometry shape functions of the cells on ``side`` at the facet points.
+
+        What interpolating data given at the mesh nodes takes: values
+        ``einsum("nqb,nb...->nq...", N, data[rows])`` and gradients
+        ``einsum("nqbd,nb...->nq...d", grad, data[rows])``.
+
+        Parameters
+        ----------
+        positions : torch.Tensor, optional
+            Positions ``0 .. F-1`` within the trace; ``None``: all facets.
+        gradient : bool, optional
+            Also the physical gradients of the shape functions.
+        side : str, optional
+            ``"minus"`` (default) or ``"plus"``.
+
+        Returns
+        -------
+        rows : torch.Tensor
+            ``[n, n_geom]`` long, the mesh nodes of the cell on ``side`` of
+            each facet.
+        N : torch.Tensor
+            ``[n, Qf, n_geom]``, the geometry shape functions at the facet
+            points as each facet sits in that cell (its embedding).
+        grad : torch.Tensor or None
+            ``[n, Qf', n_geom, D]``, ``∂N_b/∂x = J_K^{-T} ∂N_b/∂ξ`` with the
+            mesh-frame Jacobian (:meth:`_mesh_geometry`); ``Qf' = 1`` on
+            meshes of order 1.
+        """
+        side = self._check_side(side)
+        work = self._working()
+        prefix = f"nodes_{side}"
+        if positions is None:                         # all facets, in their order
+            embed = self._buffers[f"_{side}_embed"]
+            name, _, reorder = self._plans[prefix]
+            rows = self._buffers[name]
+            if reorder:
+                rows = rows.index_select(0, self._buffers[f"_{prefix}_inverse"])
+        else:
+            embed = self._buffers[f"_{side}_embed"][positions]
+            rows = self._rows(prefix, positions)
+        N = work["N"][embed]
+        grad = None
+        if gradient:
+            # positions None stays None, so the geometry of all facets is the cached one
+            K = self._mesh_geometry(side, positions).K                         # [n, Qf', D, D]
+            if self._affine:                                                   # one constant table [1, D, n_geom]
+                grad = torch.einsum("nqij,qjb->nqbi", K, work["dN"])
+            else:
+                grad = torch.einsum("nqij,nqjb->nqbi", K, work["dN"][embed])
+        return rows, N, grad
 
     @property
     def FxW(self) -> torch.Tensor:

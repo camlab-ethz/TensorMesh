@@ -1252,3 +1252,213 @@ def test_reference_warped_grids(D, k):
     ratio = d1.abs() / d0.abs()
     assert float(ratio.min()) > 0.6 and float(ratio.max()) < 1.6, (float(ratio.min()), float(ratio.max()))
     assert float((J1 - J0).abs().max()) > 1e-3, "control: the cells are curved"
+
+
+# ======================================================================================
+# unit 3: the references of the facet assembler (facet-forms design, draft 3)
+# ======================================================================================
+# catches: my own facet rules not exact to the degree they promise (every own-rule comparison of the
+# facet tests relies on them), a library facet rule that is not facet_rule with points and weights
+# in the documented roles
+@pytest.mark.parametrize("D", [2, 3])
+def test_reference_own_and_library_facet_rules(D):
+    for degree in range(0, 9):
+        r, w = R.own_facet_rule(D, degree)
+        assert r.dtype == DT and tuple(r.shape) == (len(w), D - 1)
+        for e in R.exponents(D - 1, degree):
+            got = float((w * torch.prod(r ** torch.tensor(e, dtype=DT), -1)).sum())
+            exact = 1.0 / (e[0] + 1) if D == 2 else \
+                math.factorial(e[0]) * math.factorial(e[1]) / math.factorial(e[0] + e[1] + 2)
+            assert abs(got - exact) < 1e-14, (degree, e)
+    for order in (1, 2, 3, 4, 6):
+        r, w = R.library_facet_rule(D, order)
+        w2, r2 = R.facet_rule(D, order)
+        assert torch.equal(r, r2) and torch.equal(w, w2) and tuple(r.shape) == (len(w), D - 1)
+
+
+# catches: a facet geometry for an explicit rule that differs from the trace reference of the
+# foundation tests (trace_geometry, self-tested above) at the library's points -- points, the curved
+# surface measure, the outward normal at every point -- with facets in a shuffled order; x = F_K(xi) of
+# the cell behind not the facet's own curve / surface; the sum of FxW over my own rule not the facet
+# measure; a normal that does not point away from the cell behind the facet, or that is constant
+# along a curved facet (control: it varies on the curved fixtures)
+@pytest.mark.parametrize("name", R.MAIN)
+def test_reference_facet_geometry(name):
+    mesh = R.fixture(name)
+    ent = mesh.entities
+    D = ent.dim
+    bf = R.shuffled(ent.boundary_facets, seed=5, repeats=0)
+    for order in (1, 2, 4):
+        geo = R.facet_geometry(mesh, bf, R.library_facet_rule(D, order))
+        ref = R.trace_geometry(mesh, bf, order)
+        for key in ("x", "N", "FxW", "normal"):
+            close(geo[key], ref[key], what="%s at order %d" % (key, order))
+        assert torch.equal(geo["cells"], ent.facet_cells.cpu()[bf, 0])
+    # a rule as fine as the one of facet_measures: the measure of a curved facet is not a polynomial
+    # integral, and how curved the generated fixtures are depends on the platform (gmsh)
+    geo = R.facet_geometry(mesh, bf, R.own_facet_rule(D, 23))
+    xf, _, _ = R.facet_frames(mesh, bf, geo["r"])
+    close(geo["x"], xf, what="F_K(xi) = the facet's own point")
+    close(geo["FxW"].sum(1), R.facet_measures(mesh)[bf], rtol=1e-7, atol=1e-9, what="sum FxW = |f|")
+    centre = torch.full((1, D), 1.0 / (D + 1), dtype=DT)
+    c, _ = R.Geometry(mesh).map(centre, geo["cells"])
+    assert bool((((geo["x"] - c) * geo["normal"]).sum(-1) > 0).all()), "normal not out of the cell behind"
+    spread = float((geo["normal"] - geo["normal"][:, :1]).norm(dim=-1).max())
+    assert (spread > 1e-3) == R.is_curved(name), "control: the normal varies along curved facets only (%.2e)" % spread
+    empty = R.facet_geometry(mesh, torch.zeros(0, dtype=torch.long), R.library_facet_rule(D, 2))
+    assert tuple(empty["x"].shape) == (0, len(R.library_facet_rule(D, 2)[1]), D)
+
+
+# catches: facet tables that are not the per-cell tables at the matching points of the cell behind
+# (facet_space_tables against trace_basis, minus side, every family); the geometry basis that does not
+# interpolate the points; point data x[0] whose gradient is not e_0 and a . x whose gradient is not a,
+# on straight and curved cells (the exact values test 13 relies on); facet_field that is not the
+# contraction of the table with the DOFs of the cell behind (with components: [c] and [c, D])
+@pytest.mark.parametrize("name", R.MAIN)
+def test_reference_facet_tables_and_point_data(name):
+    mesh = R.fixture(name)
+    ent = mesh.entities
+    D = ent.dim
+    bf = R.shuffled(ent.boundary_facets, seed=6, repeats=0)
+    rule = R.library_facet_rule(D, 2)
+    for family, degree in (("Lagrange", R.facts(name)[1]), ("DG", 2), ("N1curl", 1), ("RT", 1)):
+        t = R.facet_space_tables(mesh, family, degree, bf, rule)
+        ref, cells = R.trace_basis(mesh, family, degree, bf, "minus", 2)
+        assert torch.equal(t["cells"], cells)
+        close(t["value"], ref["value"], what="%s value" % family)
+        close(t["der"], ref[R.derivative_name(family)], what="%s derivative" % family)
+    geo = R.facet_geometry(mesh, bf, rule)
+    value, grad = R.facet_point_data(mesh, mesh.points, bf, rule)
+    close(value, geo["x"], what="the geometry basis interpolates the points")
+    close(grad, torch.eye(D, dtype=DT).expand_as(grad), what="grad x = I")
+    a = torch.randn(D, generator=torch.Generator().manual_seed(7), dtype=DT)
+    v, g = R.facet_point_data(mesh, mesh.points.detach().to(DT) @ a, bf, rule)
+    close(v, geo["x"] @ a, what="a . x")
+    close(g, a.expand_as(g), what="grad (a . x) = a")
+    cd = mesh.cells[mesh.default_element_type].cpu()
+    t = R.facet_space_tables(mesh, "Lagrange", R.facts(name)[1], bf, rule)
+    u = torch.randn(mesh.n_points, generator=torch.Generator().manual_seed(8), dtype=DT)
+    loop = torch.stack([(t["value"][f] * u[cd[t["cells"][f]]]).sum(-1) for f in range(len(bf))])
+    close(R.facet_field(t["value"], u, cd, t["cells"]), loop, what="facet_field")
+    U = torch.randn(mesh.n_points, 3, generator=torch.Generator().manual_seed(9), dtype=DT)
+    close(R.facet_field(t["value"], U, cd, t["cells"]),
+          torch.stack([R.facet_field(t["value"], U[:, k], cd, t["cells"]) for k in range(3)], -1), what="[c]")
+    close(R.facet_field(t["der"], U, cd, t["cells"]),
+          torch.stack([R.facet_field(t["der"], U[:, k], cd, t["cells"]) for k in range(3)], -2), what="[c, D]")
+
+
+# catches: a tangential trace with the wrong sign or rotation (2-D: n[0] E[1] - n[1] E[0] equals E . t
+# for the tangent t = (-n[1], n[0]); 3-D: n x E, orthogonal to n, with |n x E|^2 = |E|^2 - (n . E)^2),
+# and placements that put rows / columns of the wrong cell
+def test_reference_tangential_and_facet_placement():
+    gen = torch.Generator().manual_seed(10)
+    for D in (2, 3):
+        n = torch.randn(5, D, generator=gen, dtype=DT)
+        n = n / n.norm(dim=-1, keepdim=True)
+        E = torch.randn(5, D, generator=gen, dtype=DT)
+        t = R.tangential(n, E)
+        if D == 2:
+            close(t, (E * torch.stack([-n[:, 1], n[:, 0]], -1)).sum(-1), what="2-D tangential = E . t")
+        else:
+            close((t * n).sum(-1), torch.zeros(5, dtype=DT), atol=1e-14)
+            close((t * t).sum(-1), (E * E).sum(-1) - (n * E).sum(-1) ** 2, what="|n x E|^2")
+        Ec = E + 1j * torch.randn(5, D, generator=gen, dtype=DT)
+        assert R.tangential(n, Ec).dtype == torch.complex128
+    local = torch.randn(3, 2, 4, generator=gen, dtype=DT)
+    rd = torch.tensor([[0, 1], [2, 3], [4, 0]])
+    cd = torch.tensor([[0, 1, 2, 3], [1, 2, 3, 4], [0, 2, 4, 1]])
+    cells = torch.tensor([2, 0])
+    close(R.facet_place(local[:2], rd, cd, cells, (5, 5)), R.place(local[:2], rd[cells], cd[cells], (5, 5)))
+    close(R.facet_place_vector(local[:2, :, 0], rd, cells, 5), R.place_vector(local[:2, :, 0], rd[cells], 5))
+
+
+# catches: wrong parallelotope faces for test 6: on the grid fixtures (x = A s + b) the faces' measures
+# sum to my own measure of the mesh boundary, sum_f |f| n_f = 0, and the boundary facets whose normal is
+# a face's outward normal add up to that face's measure
+@pytest.mark.parametrize("name, sizes", [("tri", (4, 3)), ("tet", (2, 2, 2)), ("dyadic-tri", (3, 2))])
+def test_reference_parallelotope_faces(name, sizes):
+    mesh = R.fixture(name)
+    ent = mesh.entities
+    D = ent.dim
+    A = R.DYADIC[D][0] if name.startswith("dyadic") else R.AFFINE[D][0]
+    faces = R.parallelotope_faces(A, sizes)
+    assert len(faces) == 2 * D
+    bf = ent.boundary_facets.cpu()
+    measures = R.facet_measures(mesh)[bf]
+    close(sum(f[0] for f in faces), measures.sum(), what="boundary measure")
+    close(sum(f[0] * f[1] for f in faces), torch.zeros(D, dtype=DT), atol=1e-12, what="sum |f| n_f")
+    normals = R.facet_geometry(mesh, bf, R.library_facet_rule(D, 1))["normal"][:, 0]
+    for measure, nrm, tangents in faces:
+        on = (normals - nrm).norm(dim=-1) < 1e-9
+        assert bool(on.any())
+        close(measures[on].sum(), measure, what="measure of a face")
+        for t in tangents:
+            assert abs(float(t @ nrm)) < 1e-12
+
+
+# catches: rotated boxes that are not the box [0, L_0] x ... : every boundary facet centroid lies on one
+# of the planes y_i in {0, L_i}; the faces y_0 = 0 and y_0 = L_0 have the measures L_1 (2-D), L_1 L_2
+# (3-D); Q orthogonal with det 1; local vertex orders cover every permutation (det J_K of both signs)
+@pytest.mark.parametrize("D", [2, 3])
+def test_reference_box_grids(D):
+    lengths = (1.5, 0.6) if D == 2 else (1.2, 0.8, 0.5)
+    n = (6, 3) if D == 2 else (2,)
+    mesh, Q, b = R.box_grid(D, n, lengths, seed=12)
+    close(Q.T @ Q, torch.eye(D, dtype=DT), atol=1e-14)
+    assert abs(float(torch.linalg.det(Q)) - 1.0) < 1e-14
+    y = (R.facet_centroids(mesh, mesh.entities.boundary_facets) - b) @ Q
+    L = torch.tensor(lengths, dtype=DT)
+    on = ((y.abs() < 1e-9) | ((y - L).abs() < 1e-9)).any(-1)
+    assert bool(on.all()), "a boundary facet off the box"
+    measures = R.facet_measures(mesh)
+    for side in (0.0, lengths[0]):
+        f = R.boundary_facets_where(mesh, lambda c, s=side: (c[:, 0] - s).abs() < 1e-9, Q, b)
+        port = lengths[1] if D == 2 else lengths[1] * lengths[2]
+        close(measures[f].sum(), torch.tensor(port, dtype=DT), what="port measure")
+    xi, _ = R.own_rule(D, 2)
+    _, J = R.Geometry(mesh).map(xi)
+    assert set(torch.sign(torch.linalg.det(J[:, 0])).tolist()) == {-1.0, 1.0}
+
+
+def _fba_conventions_form(self, u, v, gradv, n, rho, gradrho):
+    # FacetBilinearAssembler's arguments: u (rows, by the control below), v (columns)
+    return rho * u * v + (gradv @ n) * u + 0.5 * (gradrho @ gradv) * u
+
+
+# catches: references of test 1 that cannot be established: that FacetBilinearAssembler's u indexes the
+# rows (a non-symmetric form against my reference with the row index on u; the transpose is far), that
+# its default quadrature order is 2, that it integrates with the curved surface measure, the outward
+# normal at every point and point data from the geometry basis (curved fixtures, at the library's
+# points of the same order), on the whole boundary and on a side set; and that FacetAssembler's vector
+# equals my reference likewise
+@pytest.mark.parametrize("name", ["tri", "tri6c", "tet", "tet10c", "gen-tri6c"])
+def test_reference_facet_bilinear_assembler_conventions(name):
+    from tensormesh.assemble import FacetAssembler, FacetBilinearAssembler
+    fba_cls = type("FBAControl", (FacetBilinearAssembler,), {"forward": _fba_conventions_form})
+    fa_cls = type("FAControl", (FacetAssembler,), {
+        "forward": lambda self, v, gradv, n, x, rho: rho * v + x[0] * (gradv @ n)})
+    mesh = R.fixture(name)
+    ent = mesh.entities
+    D = ent.dim
+    order_m = R.facts(name)[1]
+    cd = mesh.cells[mesh.default_element_type].cpu()
+    N = mesh.n_points
+    rho = torch.randn(N, generator=torch.Generator().manual_seed(13), dtype=DT)
+    for selector, facets in ((None, ent.boundary_facets), ("boundary_part", ent.side_set_facets("boundary_part"))):
+        for order in (None, 3):
+            q = 2 if order is None else order
+            kw = {} if order is None else {"quadrature_order": order}
+            t = R.facet_space_tables(mesh, "Lagrange", order_m, facets, R.library_facet_rule(D, q))
+            rv, rg = R.facet_point_data(mesh, rho, facets, R.library_facet_rule(D, q))
+            w, P, G, nrm = t["FxW"], t["value"], t["der"], t["normal"]
+            local = (torch.einsum("fq,fq,fqi,fqj->fij", w, rv, P, P)
+                     + torch.einsum("fq,fqjd,fqd,fqi->fij", w, G, nrm, P)
+                     + 0.5 * torch.einsum("fq,fqd,fqjd,fqi->fij", w, rg, G, P))          # i: u (row), j: v
+            A_ref = R.facet_place(local, cd, cd, t["cells"], (N, N))
+            assert R.asymmetry(A_ref) > 1e-3
+            A = R.dense(fba_cls.from_mesh(mesh, boundary_mask=selector, **kw)(point_data={"rho": rho}))
+            close(A, A_ref, rtol=1e-12, atol=1e-12, what="FacetBilinearAssembler, %s, order %s" % (selector, order))
+            b_local = torch.einsum("fq,fq,fqi->fi", w, rv, P) + torch.einsum("fq,fq,fqid,fqd->fi", w, t["x"][..., 0], G, nrm)
+            b = fa_cls.from_mesh(mesh, boundary_mask=selector, **kw)(point_data={"rho": rho})
+            close(b, R.facet_place_vector(b_local, cd, t["cells"], N), rtol=1e-12, atol=1e-12,
+                  what="FacetAssembler, %s, order %s" % (selector, order))
