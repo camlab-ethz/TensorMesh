@@ -1,7 +1,7 @@
-r"""Linear advection ``∂_t u + ∇·(a u) = 0`` (experimental)."""
+r"""Linear advection(–diffusion) ``∂_t u + ∇·(a u) = ∇·(ν ∇u)`` (experimental)."""
 import torch
 
-from .law import ConservationLaw
+from .law import ConservationLaw, _scalar_constant
 
 __all__ = ["LinearAdvection"]
 
@@ -22,31 +22,59 @@ def _shape_of(value, name: str) -> tuple:
 
 
 class LinearAdvection(ConservationLaw):
-    r"""Linear advection of a scalar, ``∂_t u + ∇·(a u) = 0`` (experimental).
+    r"""Linear advection of a scalar, ``∂_t u + ∇·(a u) = ∇·(ν ∇u)``, with optional diffusion (experimental).
 
     ``flux = a u``, ``max_speed = |a · n|``, ``cell_speed = |a|``, the
     default (Rusanov) numerical flux, which is the upwind flux here, and the
     exterior state ``inflow`` on every boundary group (it matters only where
-    ``a · n < 0``). ``components = 1``.
+    ``a · n < 0``). ``components = 1``. With a ``diffusion`` ``ν``: the
+    viscous flux ``G = ν ∇u``, ``diffusivity = ν``, and the exterior state
+    ``inflow`` is also the viscous boundary state (a Dirichlet condition on
+    the whole boundary), discretised by BR2 (see
+    :class:`~tensormesh.dg.ConservationLaw`).
 
     Build with ``LinearAdvection.from_space(V, velocity, inflow=None,
-    boundary=None, quadrature_order=None, facet_quadrature_order=None)``.
+    diffusion=None, boundary=None, quadrature_order=None,
+    facet_quadrature_order=None, viscous_penalty=None)``.
 
     Parameters
     ----------
     velocity : array_like, torch.Tensor, nn.Parameter or callable
         A constant vector ``[D]``, or ``a(x, t) → [..., D]`` with ``x``
         ``[*points, D]`` and ``t`` a 0-d tensor (any result that broadcasts
-        to ``[*points, D]``).
+        to ``[*points, D]``). It may be zero (the heat equation).
     inflow : number, torch.Tensor, nn.Parameter or callable, optional
         The exterior state: a constant (a number or a tensor of shape ``()``
         or ``[1]``), or ``g(x, t) → [...]`` or ``[..., 1]``. Default ``None``:
         zero.
+    diffusion : number, torch.Tensor or nn.Parameter, optional
+        A constant ``ν >= 0`` (a finite number, or a 0-d tensor whose value is
+        not checked). ``None`` (default) keeps the law inviscid, with the
+        behaviour and the cost of a law without viscous terms (and ``p = 0``
+        allowed); ``0.0`` is viscous, so that derivatives with respect to
+        ``ν`` can be taken at ``ν = 0``.
 
     Attributes
     ----------
-    velocity, inflow
-        The current values; assignable, with the same rule.
+    velocity, inflow, diffusion
+        The current values; assignable, with the same rule. Assigning
+        ``None`` to ``diffusion`` makes the law inviscid again; assigning a
+        value on a space of degree 0 raises :class:`NotImplementedError` and
+        changes nothing.
+    has_viscous : bool
+        ``diffusion is not None``.
+
+    Raises
+    ------
+    ValueError
+        For a constant velocity of another shape than ``[D]``, a constant
+        inflow of another shape than ``()`` or ``[1]``, a numeric diffusion
+        that is negative, NaN or infinite, and a tensor diffusion that is
+        not 0-d.
+    TypeError
+        For boolean constants and a callable diffusion.
+    NotImplementedError
+        For a diffusion on a space of degree 0.
 
     Notes
     -----
@@ -75,14 +103,28 @@ class LinearAdvection(ConservationLaw):
         u = law.project(lambda x: torch.sin(x[..., 0]))
         stepper = SSPRK3(lambda t, u: law.rhs(u, t))
         u = stepper.step(0.0, u, law.time_step(u, 0.0, cfl=0.3))
+
+    The heat equation ``∂_t u = ν Δu`` with ``u = 0`` on the boundary:
+
+    .. code-block:: python
+
+        heat = LinearAdvection.from_space(FunctionSpace(mesh, "DG", 2), velocity=[0.0, 0.0],
+                                          inflow=0.0, diffusion=0.1)
+        u = heat.project(lambda x: torch.sin(torch.pi * x[..., 0]) * torch.sin(torch.pi * x[..., 1]))
+        u = stepper.step(0.0, u, heat.time_step(u))           # with stepper = SSPRK3(... heat.rhs ...)
     """
 
     components = 1
-    _CONSTANTS = ("velocity", "inflow")
+    _CONSTANTS = ("velocity", "inflow", "diffusion")
 
-    def __post_init__(self, velocity, inflow=None):
+    def __post_init__(self, velocity, inflow=None, diffusion=None):
         self.velocity = velocity
         self.inflow = inflow
+        self.diffusion = diffusion
+
+    def _has_physical_viscous(self) -> bool:
+        r"""``diffusion is not None`` (:attr:`has_viscous` reads it)."""
+        return getattr(self, "diffusion", None) is not None
 
     def _check_constant(self, name, value):
         if name == "velocity":
@@ -96,6 +138,12 @@ class LinearAdvection(ConservationLaw):
             if shape not in ((), (1,)):
                 raise ValueError(f"a constant inflow must be a number or a tensor of shape () or [1], got "
                                  f"{list(shape)}")
+        elif name == "diffusion" and value is not None:
+            _scalar_constant(f"{type(self).__name__}.diffusion", value, 0.0, strict=False)
+            if self.degree == 0:
+                raise NotImplementedError(f"{type(self).__name__}: a diffusion needs a space of degree p >= 1 (BR2 "
+                                          f"on piecewise constants is not a consistent diffusion scheme); the space "
+                                          f"has degree 0")
         return value
 
     def _velocity(self, x, t):
@@ -129,3 +177,11 @@ class LinearAdvection(ConservationLaw):
                 r = r[..., None]                                    # [...] -> [..., 1]
             return self._broadcast("inflow", r, points + (1,))
         return g
+
+    def viscous_flux(self, u, grad_u, x, t):
+        r"""``ν ∇u``."""
+        return self.diffusion * grad_u
+
+    def diffusivity(self, u, x, t):
+        r"""``ν``."""
+        return self.diffusion
