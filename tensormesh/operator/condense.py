@@ -219,6 +219,52 @@ class Condenser(nn.Module):
         self.n_dof         = n_dof
         self.layout_signature = matrix.layout_signature
 
+    def _condense_complex(self, K_ou2in:SparseMatrix, rhs:torch.Tensor):
+        """Cast ``rhs`` and form :math:`K_{io}\\, u_o` when an operand is complex.
+
+        Shared by :meth:`__call__` and :meth:`condense_rhs` when
+        ``K_ou2in``, ``rhs`` or the Dirichlet values are complex. The
+        target dtype is the complex dtype with the precision of
+        ``K_ou2in``. The stored ``dirichlet_value`` is moved to the device
+        of ``K_ou2in`` and cast to its precision without changing whether
+        it is real or complex. No sparse product mixes real and complex
+        operands: a real ``K_ou2in`` is applied to the real and imaginary
+        parts of complex :math:`u_o` separately.
+
+        Parameters
+        ----------
+        K_ou2in : SparseMatrix
+            Coupling block :math:`K_{io}`.
+        rhs : torch.Tensor
+            Global right-hand side of shape
+            :math:`[n_{\\text{dof}}, \\ldots]`.
+
+        Returns
+        -------
+        rhs : torch.Tensor
+            ``rhs`` in the target dtype, on the device of ``K_ou2in``.
+        minus_term : torch.Tensor
+            :math:`K_{io}\\, u_o` of shape :math:`[n_{\\text{inner\\_dof}}]`,
+            in the target dtype, or real with the precision of ``K_ou2in``
+            when ``K_ou2in`` and :math:`u_o` are both real.
+        """
+        values = K_ou2in.edata
+        dtype  = torch.promote_types(values.dtype, torch.complex64)  # float64 -> complex128
+        if self.dirichlet_value.is_complex():
+            self.dirichlet_value = self.dirichlet_value.type(dtype).to(values.device)
+        else:
+            # values.real.dtype: float64 for complex128 and for float64 values
+            self.dirichlet_value = self.dirichlet_value.type(values.real.dtype).to(values.device)
+
+        u_o = self.dirichlet_value
+        if values.is_complex():
+            minus_term = K_ou2in @ u_o.type(dtype)
+        elif u_o.is_complex():
+            minus_term = torch.complex(K_ou2in @ u_o.real, K_ou2in @ u_o.imag)
+        else:
+            minus_term = K_ou2in @ u_o
+        return rhs.type(dtype).to(values.device), minus_term
+
     def update_dirichlet(self, dirichlet_value:torch.Tensor):
         """Replace the cached prescribed boundary values.
 
@@ -231,7 +277,10 @@ class Condenser(nn.Module):
         dirichlet_value : torch.Tensor
             1D tensor of shape :math:`[n_{\\text{dof}}]` or
             :math:`[n_{\\text{outer\\_dof}}]`, with the same conventions
-            as the ``dirichlet_value`` argument to :meth:`__init__`.
+            as the ``dirichlet_value`` argument to :meth:`__init__`. The
+            values may be complex even if the matrix and the earlier data
+            were real; :meth:`condense_rhs` and :meth:`recover` then return
+            complex results.
         """
         self.dirichlet_value = self._normalize_value(dirichlet_value)
 
@@ -256,16 +305,28 @@ class Condenser(nn.Module):
         -------
         K_inner : SparseMatrix
             Condensed matrix of shape
-            :math:`[n_{\\text{inner\\_dof}}, n_{\\text{inner\\_dof}}]`.
+            :math:`[n_{\\text{inner\\_dof}}, n_{\\text{inner\\_dof}}]`, with
+            the dtype of ``matrix``.
         f_inner : torch.Tensor
             Condensed right-hand side of shape
-            :math:`[n_{\\text{inner\\_dof}}, \\ldots]`.
+            :math:`[n_{\\text{inner\\_dof}}, \\ldots]`. It has the dtype of
+            ``matrix``, except that a real ``matrix`` with a complex ``rhs``
+            or complex Dirichlet values gives the complex dtype of the same
+            precision (``float32`` → ``complex64``, ``float64`` →
+            ``complex128``).
 
         Notes
         -----
         Caches the matrix sparsity layout on the first call. If you later
         condense a matrix with a different sparsity pattern, instantiate a
         new :class:`Condenser`.
+
+        Precision follows the matrix and complexness is the union of the
+        operands, so no imaginary part is discarded. A real matrix is
+        applied to the real and imaginary parts of complex Dirichlet
+        values separately. The stored ``dirichlet_value`` is moved to the
+        device of ``matrix`` and cast to its precision, but stays complex
+        if it is complex and real if it is real.
         """
         # ---- DSparseMatrix dispatch ---------------------------------- #
         # The single-device condensation logic indexes ``matrix.edata``
@@ -299,10 +360,13 @@ class Condenser(nn.Module):
         )
         self.K_ou2in = K_ou2in
 
-        self.dirichlet_value = self.dirichlet_value.type(K_inner.edata.dtype).to(K_inner.edata.device)
-        rhs = rhs.type(K_inner.edata.dtype).to(K_inner.edata.device)
+        if any(t.is_complex() for t in (K_inner.edata, self.dirichlet_value, rhs)):
+            rhs, minus_term = self._condense_complex(K_ou2in, rhs)
+        else:
+            self.dirichlet_value = self.dirichlet_value.type(K_inner.edata.dtype).to(K_inner.edata.device)
+            rhs = rhs.type(K_inner.edata.dtype).to(K_inner.edata.device)
+            minus_term = K_ou2in @ self.dirichlet_value
 
-        minus_term = K_ou2in @ self.dirichlet_value
         for _ in range(rhs.dim() - 1):
             minus_term = minus_term.unsqueeze(-1)
 
@@ -406,21 +470,36 @@ class Condenser(nn.Module):
         -------
         torch.Tensor
             Condensed right-hand side of shape
-            :math:`[n_{\\text{inner\\_dof}}, \\ldots]`.
+            :math:`[n_{\\text{inner\\_dof}}, \\ldots]`. It is complex if the
+            cached :math:`K_{io}`, ``rhs`` or the Dirichlet values are
+            complex, and then has the precision of :math:`K_{io}`
+            (``float32`` → ``complex64``, ``float64`` → ``complex128``).
 
         Raises
         ------
         AssertionError
             If ``__call__`` has not been invoked yet: the operator has no
             cached :math:`K_{io}` block to apply.
+
+        Notes
+        -----
+        With a complex operand, a real :math:`K_{io}` is applied to the
+        real and imaginary parts of complex Dirichlet values separately,
+        and the stored ``dirichlet_value`` is moved to the device of
+        :math:`K_{io}` and cast to its precision, staying complex if it is
+        complex and real if it is real. With real operands the behaviour
+        is the same as before.
         """
         assert self.K_ou2in is not None, \
             "call the Condenser on a matrix first; condense_rhs reuses the cached K_io block"
 
-        self.dirichlet_value = self.dirichlet_value.type(rhs.dtype).to(rhs.device)
-        rhs = rhs.type(self.K_ou2in.edata.dtype).to(self.K_ou2in.edata.device)
+        if any(t.is_complex() for t in (self.K_ou2in.edata, self.dirichlet_value, rhs)):
+            rhs, minus_term = self._condense_complex(self.K_ou2in, rhs)
+        else:
+            self.dirichlet_value = self.dirichlet_value.type(rhs.dtype).to(rhs.device)
+            rhs = rhs.type(self.K_ou2in.edata.dtype).to(self.K_ou2in.edata.device)
+            minus_term = self.K_ou2in @ self.dirichlet_value
 
-        minus_term = self.K_ou2in @ self.dirichlet_value
         for _ in range(rhs.dim() - 1):
             minus_term = minus_term.unsqueeze(-1)
 
@@ -443,12 +522,17 @@ class Condenser(nn.Module):
         -------
         torch.Tensor
             Full-system solution of shape
-            :math:`[n_{\\text{dof}}, \\ldots]`.
+            :math:`[n_{\\text{dof}}, \\ldots]`, with the dtype of ``u``, or
+            the complex dtype of the same precision if ``u`` is real and the
+            Dirichlet values are complex.
         """
         assert u.shape[0] == self.n_inner_dof, f"the shape of u must be [{self.n_inner_dof}, ...], but got {u.shape}"
         shape    = list(u.shape)
         shape[0] = self.n_dof
-        u_full   = torch.zeros(shape, dtype=u.dtype, device=u.device)
+        dtype    = u.dtype
+        if self.dirichlet_value.is_complex() and not u.is_complex():
+            dtype = torch.promote_types(dtype, torch.complex64)  # float64 -> complex128
+        u_full   = torch.zeros(shape, dtype=dtype, device=u.device)
         u_full[self.is_inner_dof] += u
         boundary_value = self.dirichlet_value
         for _ in range(u.dim() - 1):
