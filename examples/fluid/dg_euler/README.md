@@ -146,31 +146,14 @@ $p = 1$ with larger velocity oscillations (0.29 and 0.42 aligned, 0.22 and
 limiter: from a jump that lies on facets, or from the `L2` projection of the
 sharp step, $p = 1$ fails within a few steps with or without it.
 
-# Forward-Facing Step (Mach 3, DG, shock capturing)
-
-## Problem Setup
-
-- **PDE:** compressible Euler equations, $\gamma = 1.4$
-- **Geometry:** the wind tunnel $[0, 3] \times [0, 1]$ with a step of height
-  0.2 at $x = 0.6$ (Emery 1968; Woodward and Colella 1984), squares of side
-  $1/n$ split into two triangles each, minus the step, built from
-  connectivity
-- **Initial and inflow state:** $(\rho, v_1, v_2, p) = (1.4, 3, 0, 1)$ (Mach
-  3); supersonic outflow at $x = 3$ (the exterior state is the interior
-  one); slip walls elsewhere
-- **Discretization:** `"DG"`, HLLC, `ArtificialViscosity()` with its
-  defaults; nothing special at the corner of the step (a singular expansion
-  point: Woodward and Colella reset the entropy there, which is not
-  differentiable)
-- **Time stepping:** `SSPRK3` with `law.time_step(u, t, cfl=0.5)` to $t = 4$
-
-## Usage
-
-```bash
-python forward_step.py --n 40 --degree 1                                   # CPU, coarse
-python forward_step.py --n 80 --degree 1 --device cuda --plot forward_step.png
-```
-
-## Output
-
-STEP_RESULT
+Stronger problems need a positivity limiter, which `tensormesh.dg` does not
+have. The Mach 3 forward-facing step of Woodward and Colella, for one, breaks
+down within $t = 0.05$ of $t = 4$ at $p = 1$ ($h = 1/80$) and $p = 2$
+($h = 1/40$). The impulsive start fails at the step face, in the first stage
+at $p = 1$ and after three steps at $p = 2$. Starts with the velocity slowed
+near the face over 3 or 10 cells fail at the stagnation corner, where the
+bottom wall meets the face: the pressure turns negative at facet points of
+compressed cells while it stays positive at the cell points. At $p = 1$ these
+failures come at the same time with half the time step, nearly the same time
+without shock capturing, and a little later with twice the strength or the
+pressure sensor.

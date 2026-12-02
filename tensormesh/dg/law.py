@@ -63,23 +63,37 @@ _VISCOUS_CALLS = contextvars.ContextVar("tensormesh_dg_viscous_calls", default=M
 _PENDING = object()                                      # the context of a call that has not been computed yet
 
 
-class _Call:
-    """A viscous call in progress: its law, state and time, context, memo (the inverse mass factors) and cells.
+def _autograd_mode() -> Tuple[bool, bool]:
+    """``(grad mode, inference mode)`` now: an entry of a viscous call is joined, and its cell values reused, only in
+    the mode it was made in."""
+    return torch.is_grad_enabled(), torch.is_inference_mode_enabled()
 
-    ``cells`` is the state at the cell quadrature points of a law with shock
-    capturing (``None`` until evaluated), kept per entry: the memo is shared
-    with the entries of other states. Closed, every field released, when the
-    method that made it returns: a context copied during the call
+
+class _Call:
+    """A viscous call in progress: its law, state and time, autograd mode, context, memo and cells.
+
+    ``memo`` holds the inverse mass factors (keyed by mode, shared with the
+    entries of other states and modes); ``cells`` is the state at the cell
+    quadrature points of a law with shock capturing (``None`` until
+    evaluated), kept per entry like the context. ``mode`` is
+    :func:`_autograd_mode` when the entry was made: a call in another grad or
+    inference mode (``time_step`` under :func:`torch.no_grad`, a context that
+    computes under :func:`torch.inference_mode`) neither joins the entry nor
+    fills or reads its context and cells, so no detached or inference values
+    reach the terms of a grad-enabled call. Closed, every field released,
+    when the method that made it returns: a context copied during the call
     (``contextvars.copy_context``, ``asyncio.create_task``) then holds a dead
     entry, which no law matches.
     """
-    __slots__ = ("law", "u", "t", "context", "memo", "cells")
+    __slots__ = ("law", "u", "t", "mode", "context", "memo", "cells")
 
-    def __init__(self, law, u, t, memo: dict, cells=None):
-        self.law, self.u, self.t, self.context, self.memo, self.cells = law, u, t, _PENDING, memo, cells
+    def __init__(self, law, u, t, memo: dict, cells=None, mode=None):
+        self.law, self.u, self.t, self.memo, self.cells = law, u, t, memo, cells
+        self.mode = _autograd_mode() if mode is None else mode
+        self.context = _PENDING
 
     def close(self) -> None:
-        self.law = self.u = self.t = self.context = self.memo = self.cells = None
+        self.law = self.u = self.t = self.mode = self.context = self.memo = self.cells = None
 
 
 # ---------------------------------------------------------------------------
@@ -504,7 +518,9 @@ class ConservationLaw(nn.Module):
     caller has it (else it is evaluated once per call; without shock
     capturing ``uq`` is never passed, so overrides with two arguments keep
     working); a split method called from another one with the same state and
-    time receives the context of the outer call. ``_viscous_context`` may
+    time, in the same grad and inference mode, receives the context of the
+    outer call (a call in another mode computes its own: no detached or
+    inference values reach a grad-enabled call). ``_viscous_context`` may
     call :meth:`lifted_gradient` but not the residual methods or
     :meth:`time_step`. The base context is ``None`` without shock capturing
     and the artificial viscosity ``ε`` ``[*batch, E]`` with it (a subclass
@@ -647,9 +663,11 @@ class ConservationLaw(nn.Module):
         self._aux: Dict[int, SpaceEvaluator] = {}
         self._reference: Dict[tuple, Tuple[torch.Tensor, torch.Tensor, torch.Tensor]] = {}
         self._derived: Dict[str, tuple] = {}
-        # the tables of shock capturing that depend on the space (modal projection per dtype and device,
-        # neighbour table per device): derived state, dropped by casts, moves and copies
-        self._shock_tables: Dict[tuple, object] = {}
+        # tables that depend on the space and the rules, not on the points (the modal projection of shock capturing
+        # per dtype and device; per device the neighbour table, the layout of the boundary liftings and the table
+        # plan of their cells), built once with any host synchronisation they need: derived state, dropped by
+        # casts, moves and copies
+        self._space_tables: Dict[tuple, object] = {}
         self._share_points()                             # one points tensor, also for non-contiguous mesh points
         self._register_load_state_dict_pre_hook(_own_loaded_points, with_module=True)
         self.register_load_state_dict_post_hook(_share_loaded_points)
@@ -905,13 +923,12 @@ class ConservationLaw(nn.Module):
             evaluator.update_points(first.points)
 
     def _apply(self, fn, recurse: bool = True):
-        # Derived state (the evaluator of the mass rule, the mass factors, h, the reference mass, the tables of
-        # shock capturing) is dropped, never converted. A converted tensor keeps the kind of its source and
-        # stays real.
+        # Derived state (the evaluator of the mass rule, the mass factors, h, the reference mass, the tables of the
+        # space) is dropped, never converted. A converted tensor keeps the kind of its source and stays real.
         self._aux = {}
         self._reference = {}
         self._derived = {}
-        self._shock_tables = {}
+        self._space_tables = {}
 
         def keep_kind(t):
             with torch.inference_mode(t.is_inference()):
@@ -946,7 +963,7 @@ class ConservationLaw(nn.Module):
         state = super().__getstate__()
         state["_aux"] = {}                               # derived; rebuilt at the copy's points
         state["_reference"] = {}
-        state["_shock_tables"] = {}
+        state["_space_tables"] = {}
         state["_derived"] = {}                           # (holds weak references, which do not pickle)
         state.pop("_loading_state", None)
         return state
@@ -1428,13 +1445,15 @@ class ConservationLaw(nn.Module):
         (``_Call.cells``, not in the memo, which the entries of other states
         share) until the call returns, so the artificial viscosity, the
         inviscid and the viscous cell terms and the time step share one
-        evaluation; otherwise (no call in progress with the state ``u``, or no
-        shock capturing) they are evaluated.
+        evaluation; otherwise (no call in progress with the state ``u``, a
+        call in progress in another grad or inference mode, such as a context
+        that computes under :func:`torch.no_grad`, or no shock capturing) they
+        are evaluated and not kept.
         """
         if self.shock_capturing is None:
             return self._at_cells(u)
         active = _VISCOUS_CALLS.get().get(id(self))
-        if active is None or active.law is not self or active.u is not u:
+        if active is None or active.law is not self or active.u is not u or active.mode != _autograd_mode():
             return self._at_cells(u)
         if active.cells is None:
             active.cells = self._at_cells(u)
@@ -1767,13 +1786,15 @@ class ConservationLaw(nn.Module):
         r"""The call in progress: its context (:meth:`_viscous_context`, computed once) and its memo.
 
         A method called from another one with the same state and time tensors
-        (the objects the outer call checked and converted) joins the call of
-        the outer method: it receives the context of the outer call instead of
-        a second evaluation, and shares one inverse mass factor
-        (:meth:`_inverse_mass_factor`). A method with another state or time
-        makes its own entry, which shares the memo, until it returns. With
-        ``context=False`` (:meth:`lifted_gradient`, :meth:`rhs`) the entry is
-        joined or made without computing the context; a method of the call
+        (the objects the outer call checked and converted) in the same grad
+        and inference mode joins the call of the outer method: it receives the
+        context of the outer call instead of a second evaluation, and shares
+        one inverse mass factor (:meth:`_inverse_mass_factor`). A method with
+        another state or time, or in another mode (:meth:`time_step`, which
+        runs under :func:`torch.no_grad`, inside a grad-enabled call), makes its
+        own entry, which shares the memo (keyed by mode), until it returns.
+        With ``context=False`` (:meth:`lifted_gradient`, :meth:`rhs`) the entry
+        is joined or made without computing the context; a method of the call
         that needs it computes it later. ``uq`` (the state at the cell points
         of a law with shock capturing, when the caller has it) is kept in the
         entry for :meth:`_cell_state` and passed on to
@@ -1787,14 +1808,15 @@ class ConservationLaw(nn.Module):
         active = calls.get(id(self))
         if active is not None and active.law is not self:
             active = None                                              # dead (from a context copied earlier)
-        if active is not None and active.u is u and active.t is t:
+        mode = _autograd_mode()
+        if active is not None and active.u is u and active.t is t and active.mode == mode:
             if uq is not None and active.cells is None:
                 active.cells = uq
             if context and active.context is _PENDING:
                 active.context = self._entry_context(active)
             yield active.context if context else None
             return
-        entry = _Call(self, u, t, {} if active is None else active.memo, uq)
+        entry = _Call(self, u, t, {} if active is None else active.memo, uq, mode)
         token = _VISCOUS_CALLS.set({**calls, id(self): entry})
         try:
             if context:
@@ -1958,9 +1980,7 @@ class ConservationLaw(nn.Module):
                 if reorder:
                     out = out.index_select(axis, ev._buffers["_cells_inverse"])
         else:                                                              # a subset in a sorted frame
-            codes = ev.cell_perm[cells]
-            order = torch.argsort(codes, stable=True)
-            counts = torch.bincount(codes, minlength=table.shape[0]).tolist()
+            order, counts, inverse = self._subset_plan(cells, table.shape[0])
             data = data.index_select(axis, order)
             pieces, start = [], 0
             for code, count in enumerate(counts):
@@ -1968,10 +1988,29 @@ class ConservationLaw(nn.Module):
                     pieces.append(_left_multiply(table[code], data.narrow(axis, start, count)))
                     start += count
             out = torch.cat(pieces, dim=axis) if pieces else _left_multiply(table[0], data)
-            inverse = torch.empty_like(order)
-            inverse[order] = torch.arange(order.shape[0], device=order.device)
             out = out.index_select(axis, inverse)
         return out.unflatten(-1, tuple(coefficients.shape[-2:]))
+
+    def _subset_plan(self, cells: torch.Tensor, rows: int):
+        r"""``(order, counts, inverse)``: the cells ``cells`` grouped by table row (``rows`` rows), and back.
+
+        ``counts`` is a list (the sizes of the groups), so building the plan
+        synchronises with the host once; it is kept for the last ``cells``
+        tensor seen (the boundary-lifting cells of :meth:`_boundary_layout`,
+        one cached tensor), so the residual does not synchronise per call.
+        """
+        key = ("subset plan", self.device)
+        entry = self._space_tables.get(key)
+        if entry is not None and entry[0] is cells:
+            return entry[1:]
+        with torch.inference_mode(False):                                  # indices autograd may save later
+            codes = self.evaluator.cell_perm[cells]
+            order = torch.argsort(codes, stable=True)
+            counts = torch.bincount(codes, minlength=rows).tolist()
+            inverse = torch.empty_like(order)
+            inverse[order] = torch.arange(order.shape[0], device=order.device)
+        self._space_tables[key] = (cells, order, counts, inverse)
+        return order, counts, inverse
 
     def _global_lifting(self, interior, groups, lead: Tuple[int, ...]):
         r"""The global lifting ``L = L_int + L_bnd`` in two parts: ``(L_int, L_bnd, cells)``.
@@ -2015,12 +2054,12 @@ class ConservationLaw(nn.Module):
             if scale is not None:
                 L_int = L_int * scale[:, None, None]
             L_int = L_int.reshape(lead + (E, nb, C, D))
-        parts = [(trb, a) for _, trb, _, _, _, a in groups if a is not None]
+        parts = [(name, trb, a) for name, trb, _, _, _, a in groups if a is not None]
         if not parts:
             return L_int, None, None
-        cells, slot = torch.unique(torch.cat([trb.cells("minus") for trb, _ in parts]), return_inverse=True)
+        cells, slot = self._boundary_layout(tuple((name, trb) for name, trb, _ in parts))
         rhs, start = None, 0
-        for trb, a in parts:
+        for _, trb, a in parts:
             count = trb.facets.shape[0]
             source = projected(trb, "minus", a, 1.0)
             rhs = (source.new_zeros(lead + (cells.shape[0], nb, C, D)) if rhs is None else rhs).index_add(
@@ -2034,6 +2073,23 @@ class ConservationLaw(nn.Module):
         else:
             L_bnd = torch.matmul(factor[cells], blocks)
         return L_int, L_bnd.reshape(lead + (cells.shape[0], nb, C, D)), cells
+
+    def _boundary_layout(self, groups) -> Tuple[torch.Tensor, torch.Tensor]:
+        r"""``(cells, slot)`` of the boundary liftings of ``groups`` (``(name, trace)`` pairs, in this order).
+
+        ``cells`` are the cells with a facet in these groups, ascending, and
+        ``slot`` the position in ``cells`` of the minus cell of every facet
+        (the groups' facets concatenated). They depend on the topology only:
+        built once per device and set of groups (``torch.unique``
+        synchronises with the host), dropped by casts, moves and copies.
+        """
+        key = ("boundary layout", tuple(name for name, _ in groups), self.device)
+        entry = self._space_tables.get(key)
+        if entry is None:
+            with torch.inference_mode(False):                              # indices autograd may save later
+                entry = torch.unique(torch.cat([trb.cells("minus") for _, trb in groups]), return_inverse=True)
+            self._space_tables[key] = entry
+        return entry
 
     def _lifted_cell_gradient(self, ut: torch.Tensor, lifting, boundary: bool = True) -> torch.Tensor:
         r"""``∇_h u + L_int`` (``+ L_bnd`` with ``boundary``) at the cell quadrature points: ``[*batch, E, Q, C, D]``.
@@ -2313,6 +2369,10 @@ class ConservationLaw(nn.Module):
     def _indicator(self, uq: torch.Tensor) -> torch.Tensor:
         r"""The indicator ``g(u)`` of the sensor at the cell points: ``[*batch, E, Q]`` from ``uq [*batch, E, Q, C]``.
 
+        In the law's precision: the results of named sensors (which use the
+        law's ``gamma``, possibly in another precision) and of callables are
+        cast to it, as the modal table is.
+
         Raises
         ------
         ValueError
@@ -2323,7 +2383,8 @@ class ConservationLaw(nn.Module):
         if sensor is None:
             sensor = self._DEFAULT_SENSOR
         if isinstance(sensor, str):
-            return self._named_indicator(sensor, uq)
+            g = self._named_indicator(sensor, uq)
+            return g if g.dtype == self.dtype else g.to(self.dtype)
         if isinstance(sensor, int):
             return uq[..., sensor]
         g = sensor(uq)
@@ -2347,13 +2408,13 @@ class ConservationLaw(nn.Module):
         casts, moves and copies, never in the ``state_dict``.
         """
         key = ("modes", self.dtype, self.device)
-        entry = self._shock_tables.get(key)
+        entry = self._space_tables.get(key)
         if entry is None:
             with torch.inference_mode(False):
                 canonical = self.evaluator._canonical                          # float64 CPU: weights, points
                 table, n_low = modal_table(self.space.dim, self.degree, canonical["w"], canonical["xi"])
                 entry = (table.to(dtype=self.dtype, device=self.device, copy=True), n_low)
-            self._shock_tables[key] = entry
+            self._space_tables[key] = entry
         return entry
 
     def _neighbour_table(self) -> torch.Tensor:
@@ -2363,7 +2424,7 @@ class ConservationLaw(nn.Module):
         ones included), on the CPU; derived state as :meth:`_modal_table`.
         """
         key = ("neighbours", self.device)
-        table = self._shock_tables.get(key)
+        table = self._space_tables.get(key)
         if table is None:
             with torch.inference_mode(False):
                 E, D = self._n_cells, self.space.dim
@@ -2380,7 +2441,7 @@ class ConservationLaw(nn.Module):
                         raise RuntimeError(f"{type(self).__name__}: a cell has more than {D + 1} interior facets")
                     table[cells, rank] = other
                 table = table.to(self.device)
-            self._shock_tables[key] = table
+            self._space_tables[key] = table
         return table
 
     # ------------------------------------------------------------------ #

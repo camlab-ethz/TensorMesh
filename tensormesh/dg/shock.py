@@ -192,7 +192,8 @@ class ArtificialViscosity(nn.Module):
         the law's own ``gamma``); or a batched callable ``g(u [..., C]) →
         [...]`` (pure tensor code, returning exactly the leading shape of its
         argument). Default ``None``: ``"density"`` for ``CompressibleEuler``
-        and its subclasses, component 0 for other laws. Read-only.
+        and its subclasses, component 0 for other laws. Read-only. The
+        indicator should not sit at zero (see the notes).
     strength : float, torch.Tensor or nn.Parameter, optional
         ``c_ε >= 0`` (zero allowed, so that a derivative at zero can be
         taken). Default 0.25 (see the notes).
@@ -277,14 +278,31 @@ class ArtificialViscosity(nn.Module):
     ``v = 0``; a user law whose ``cell_speed`` uses a norm that is not
     differentiable at zero gets NaN gradients there.
 
-    *Blind spots* of the modal sensor: at ``p = 1`` it is a relative
-    first-derivative indicator (a smooth indicator that crosses zero in a
-    cell gives ``s_K = 0``: use an indicator that stays away from zero, such
-    as the density); a step at particular positions in a cell can have no
-    top-degree content (at ``p = 2`` a step at ``ξ_1 = 0.4`` on the
-    reference triangle). The neighbour sweep mitigates both. Positivity is
-    not enforced: strong problems (Sedov, Leblanc) can still produce
-    negative density or pressure.
+    *Zero background.* The sensor is relative: around an indicator that sits
+    at zero (a 0/1 square wave, a perturbation field) round-off noise has as
+    large a share of top-degree energy as a shock, so the viscosity switches
+    on where the solution should be zero (measured: a 0/1 square wave of
+    :class:`~tensormesh.dg.LinearAdvection` with the default sensor spread
+    viscosity ahead of the wave and let ``2.2e-8`` of the mass leave
+    through the outflow early). The indicator should not sit at zero: use
+    the density, or offset the field, e.g.
+    ``sensor=lambda u: u[..., 0] + 1``.
+
+    *Blind spots* of the modal sensor, measured: a step at particular
+    positions in a cell has almost no top-degree content, ``E_top / E_all =
+    1e-30`` at ``p = 2`` for a step at ``ξ_1 = 0.4`` on the reference
+    triangle and ``9e-7`` at ``p = 3`` near ``ξ_1 ≈ 0.227``; the neighbour
+    sweep mitigates them. Conversely, at ``p = 1`` the sensor is a relative
+    first-derivative indicator: a linear indicator with zero mean in a cell
+    gives ``s_K = 0`` (full viscosity), and a smooth indicator that crosses
+    zero in a cell switches the viscosity on (see the zero background
+    above). Positivity is not enforced: strong problems (Sedov, Leblanc) can
+    still produce negative density or pressure. Measured on the Mach 3
+    forward-facing step: it breaks down within ``t = 0.05`` at ``p = 1`` and
+    ``2``, with the pressure negative at facet points of compressed cells at
+    the stagnation corner. Halving the time step does not help, and without
+    shock capturing it fails at nearly the same time; such problems need a
+    positivity limiter.
 
     *Discontinuous initial data.* The sensor works inside cells: a jump that
     lies on facets (cells constant at ``t = 0``) is invisible to it until the

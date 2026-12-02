@@ -15,13 +15,17 @@
   artificial operator is linear, symmetric and negative semi-definite on straight meshes.
 * Conservation: closed boxes of slip walls; the integral of ``rhs`` unchanged by shock capturing with exterior states.
 * The call state: ``_viscous_context`` once per call with the cell values of the call, ``_at_cells`` once per call;
-  ``lifted_gradient`` computes no context; ``time_step`` with ``ν + ε̃``.
+  ``lifted_gradient`` computes no context; ``time_step`` with ``ν + ε̃``. A call in another autograd mode (a context
+  that computes under no_grad or inference_mode, ``time_step`` inside a residual) keeps the gradients of the call.
 * ``ArtificialViscosity`` as a module (parameter rules, read-only sensor, sweeps, ``state_dict``, ``assign=True``,
   copies, sharing, casts, inference mode) and the law's attribute (validation, failed assignments, ``p = 0``, a law
   without a wave speed, an empty mesh).
 * Derivatives against central differences (strength at zero, threshold offset, width, points) and finite second
   derivatives at a gas at rest and at a zero advection velocity.
-* CUDA (guarded): equality with the CPU and no host synchronisation in ``rhs`` with a tensor time.
+* Precision: a float32 velocity parameter on a float64 law (``τ`` of float32); named sensors of a float32 law with a
+  float64 ``gamma``.
+* CUDA (guarded): equality with the CPU and no host synchronisation in ``rhs`` with a tensor time, also with the
+  physical terms of Navier–Stokes and advection–diffusion on a sorted-frame space with boundaries.
 """
 import copy
 import itertools
@@ -281,6 +285,52 @@ def test_zero_advection_velocity_parameter():
         tau = 1e-12 if dtype == torch.float64 else 1e-6
         eps = law.viscosity(u)                                                           # at most h τ / p (θ <= 1)
         assert 0 < float(eps.max()) <= float((law.h * tau).max()) / 2 * (1 + 1e-5)
+
+
+def test_single_precision_velocity_on_a_double_law():
+    """Review finding 5: τ follows the precision the wave speed is computed in: a float32 velocity parameter on a
+    float64 law gives τ = 1e-6 (not 1e-12 in float32), and moderate, finite derivatives at a = 0."""
+    V = FunctionSpace(_mesh(2, n=2, seed=34), "DG", 2)
+    a = nn.Parameter(torch.zeros(2, dtype=torch.float32))
+    law = LinearAdvection.from_space(V, a, inflow=1.0, shock_capturing=ArtificialViscosity(threshold=-3.0))
+    assert law.dtype == torch.float64
+    u = law.project(lambda x: (x[..., 0] > 0.47).to(x.dtype) + 1.0)                     # offset from zero
+    t = torch.tensor(0.0, dtype=DT)
+    speed = law._call_av_wave_speed(law._at_cells(u), law.evaluator.x, t)
+    assert abs(float(speed.max()) / 1e-6 - 1) < 1e-3 and abs(float(speed.min()) / 1e-6 - 1) < 1e-3
+    eps = law.viscosity(u, t)
+    assert bool((eps > 0).any())
+    g, = torch.autograd.grad(eps.sum(), a, create_graph=True)
+    gg, = torch.autograd.grad(g.sum(), a)
+    assert bool(torch.isfinite(g).all()) and bool(torch.isfinite(gg).all())
+    assert 0 < float(gg.abs().max()) < 1e9                       # Σ c θ h / (p τ): about 1e5 here, 1e11 with τ = 1e-12
+
+
+@pytest.mark.parametrize("route", ["points", "parameter"])
+@pytest.mark.parametrize("sensor", ["density", "pressure", "density_pressure"])
+def test_named_sensors_in_the_law_precision(sensor, route):
+    """Review finding 4: a named indicator is cast to the law's precision, as a callable's result is: a float32 law
+    with a float64 gamma (float32 points with the gamma buffer left in float64, or a float64 gamma parameter on a
+    law cast to float32) evaluates its sensor and viscosity in float32, close to the float64 law."""
+    V = FunctionSpace(_mesh(2, n=2, seed=33), "DG", 2)
+    av = dict(sensor=sensor, threshold=-3.0)
+    law = E_.from_space(V, riemann="hllc", conditions={"boundary": "wall"}, shock_capturing=ArtificialViscosity(**av))
+    u64 = _euler_jump(law)
+    s64, eps64 = law.sensor(u64), law.viscosity(u64)
+    if route == "points":
+        law.update_points(V.mesh.points.detach().float())
+    else:
+        law = law.float()
+        law.gamma = nn.Parameter(torch.tensor(1.4, dtype=torch.float64))
+    assert law.dtype == torch.float32 and law.gamma.dtype == torch.float64
+    u = u64.float()
+    s, eps = law.sensor(u), law.viscosity(u)
+    assert s.dtype == torch.float32 and eps.dtype == torch.float32
+    assert bool(torch.isfinite(s).all()) and bool(torch.isfinite(eps).all())
+    rough = s64 > -3.5                                                                  # away from the clamps
+    assert bool(rough.any())
+    assert float((s.double() - s64)[rough].abs().max()) < 1e-3
+    _close(eps.double(), eps64, 1e-4)
 
 
 # ----------------------------------------------------------------------------
@@ -594,6 +644,62 @@ def test_call_state():
     assert not plain.has_viscous and law.has_viscous
 
 
+@pytest.mark.parametrize("mode", ["no_grad", "inference_mode"])
+def test_context_in_another_mode_keeps_the_gradients(mode):
+    """Review finding 2: a context that computes under no_grad or inference_mode (a frozen ε, the review's FrozenAV)
+    leaves no detached or inference cell values in the call: the split residual has the gradient of the fused one,
+    and at strength 0 the volume residual has the gradient of the law without shock capturing."""
+
+    class Frozen(CompressibleEuler):
+        def _viscous_context(self, u, t, uq=None):
+            with torch.no_grad() if mode == "no_grad" else torch.inference_mode():
+                eps = super()._viscous_context(u, t, uq=uq)
+            return eps.clone()                                                          # (outside inference mode)
+
+    V = FunctionSpace(_mesh(2, n=2, seed=31), "DG", 2)
+    kwargs = dict(riemann="hllc", conditions={"boundary": "wall"})
+    plain = E_.from_space(V, **kwargs)
+    for strength in (0.25, 0.0):
+        law = Frozen.from_space(V, shock_capturing=ArtificialViscosity(threshold=-3.0, strength=strength), **kwargs)
+        u = _euler_jump(law).requires_grad_(True)
+        w = torch.randn(u.shape, generator=torch.Generator().manual_seed(11), dtype=DT)
+        fused = law.residual(u)
+        split = law.volume_residual(u) + law.facet_residual(u)
+        _close(split, fused, 1e-12)
+        g_fused, = torch.autograd.grad((w * fused).sum(), u)
+        g_split, = torch.autograd.grad((w * split).sum(), u)
+        _close(g_split, g_fused, 1e-11)
+        if strength == 0.0:                                                             # the review's example
+            g_volume, = torch.autograd.grad((w * law.volume_residual(u)).sum(), u)
+            g_plain, = torch.autograd.grad((w * plain.volume_residual(u)).sum(), u)
+            assert float(g_plain.abs().max()) > 0
+            _close(g_volume, g_plain, 1e-12)
+        assert id(law) not in law_module._VISCOUS_CALLS.get()
+
+
+def test_time_step_inside_a_residual_keeps_the_gradients():
+    """Review finding 2: time_step (under no_grad) called inside an overridden residual with the state and time of the
+    enclosing rhs makes its own call instead of joining it: rhs keeps the gradient of the law without the override."""
+
+    class Stepping(CompressibleEuler):
+        def residual(self, u, t=0.0):
+            self.time_step(u, t)
+            return super().residual(u, t)
+
+    V = FunctionSpace(_mesh(2, n=2, seed=32), "DG", 2)
+    kwargs = dict(riemann="hllc", conditions={"boundary": "wall"})
+    law = Stepping.from_space(V, shock_capturing=ArtificialViscosity(threshold=-3.0), **kwargs)
+    plain = E_.from_space(V, shock_capturing=ArtificialViscosity(threshold=-3.0), **kwargs)
+    u = _euler_jump(law).requires_grad_(True)
+    t = torch.tensor(0.1, dtype=DT)                                                     # one tensor, as SSPRK3 passes
+    assert bool((plain.viscosity(u, t) > 0).any())
+    w = torch.randn(u.shape, generator=torch.Generator().manual_seed(12), dtype=DT)
+    g, = torch.autograd.grad((w * law.rhs(u, t)).sum(), u)
+    g_plain, = torch.autograd.grad((w * plain.rhs(u, t)).sum(), u)
+    _close(g, g_plain, 1e-12)
+    assert id(law) not in law_module._VISCOUS_CALLS.get()
+
+
 def test_time_step_formula():
     mesh = _mesh(2, n=3, seed=16)
     V = FunctionSpace(mesh, "DG", 2)
@@ -706,7 +812,7 @@ def test_module_state_and_sharing():
     fresh = E_.from_space(V, riemann="hllc", conditions={"boundary": "wall"}, shock_capturing=ArtificialViscosity())
     with torch.inference_mode():
         fresh.rhs(u), fresh.time_step(u)
-    assert all(not t.is_inference() for entry in fresh._shock_tables.values()
+    assert all(not t.is_inference() for entry in fresh._space_tables.values()
                for t in (entry if isinstance(entry, tuple) else (entry,)) if isinstance(t, torch.Tensor))
     w = u.clone().requires_grad_(True)
     fresh.rhs(w).sum().backward()
@@ -874,13 +980,33 @@ def test_derivatives_against_differences():
 # ----------------------------------------------------------------------------
 # CUDA
 # ----------------------------------------------------------------------------
+def _cuda_case(kind, V):
+    """A law with shock capturing and boundaries, and a batch of two states with jumps inside cells."""
+    av = ArtificialViscosity(threshold=-3.0)
+    if kind == "euler":
+        law = E_.from_space(V, riemann="hllc", conditions={"boundary": "wall"}, shock_capturing=av)
+    elif kind == "navier_stokes":                                     # physical terms: boundary liftings and fluxes
+        b = V.mesh.entities.boundary_facets
+        far = NS.conservative(torch.tensor(1.0, dtype=DT), torch.tensor([0.2, 0.0], dtype=DT),
+                              torch.tensor(1.0, dtype=DT)).tolist()  # numbers: buffers, moved with the law
+        law = NS.from_space(V, mu=0.05, boundary={"walls": b[:5], "far": b[5:]},
+                            conditions={"walls": NS.wall(velocity=[0.1, 0.0]), "far": far}, shock_capturing=av)
+    else:
+        law = LinearAdvection.from_space(V, [0.6, -0.3], inflow=1.3, diffusion=0.05, shock_capturing=av)
+        return law, torch.stack([law.project(lambda x: (x[..., 0] > x0).to(x.dtype) + 1.0) for x0 in (0.47, 0.61)])
+    return law, torch.stack([_euler_jump(law), _euler_jump(law, x0=0.61)])
+
+
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="needs CUDA")
 @pytest.mark.parametrize("family", ["DG", "sorted"])
-def test_cuda_matches_cpu_without_host_synchronisation(family):
+@pytest.mark.parametrize("kind", ["euler", "navier_stokes", "advection_diffusion"])
+def test_cuda_matches_cpu_without_host_synchronisation(kind, family):
+    """CUDA equals the CPU, and rhs with a tensor time synchronises with the host never after its first call (the
+    tables of the space are built once): Euler, and Navier-Stokes and advection-diffusion, whose physical terms add
+    the boundary liftings to the artificial ones (review finding 3), on the "DG" family and on a sorted-frame one
+    (several table rows)."""
     V = FunctionSpace(_mesh(2, n=3, seed=22), _SortedDG() if family == "sorted" else "DG", 2)
-    law = E_.from_space(V, riemann="hllc", conditions={"boundary": "wall"},
-                        shock_capturing=ArtificialViscosity(threshold=-3.0))
-    u = torch.stack([_euler_jump(law), _euler_jump(law, x0=0.61)])
+    law, u = _cuda_case(kind, V)
     reference = (law.rhs(u, 0.1), law.time_step(u), law.viscosity(u), law.sensor(u))
     law.cuda()
     uc = u.cuda()

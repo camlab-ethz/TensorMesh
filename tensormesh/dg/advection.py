@@ -98,7 +98,10 @@ class LinearAdvection(ConservationLaw):
     ``1e-6`` in ``float32``), smooth at ``a = 0`` where ``cell_speed = |a|``
     is not differentiable; it needs no diffusion and passes no flux through
     the boundary, so the integral of the solution changes only by the inflow
-    and outflow fluxes.
+    and outflow fluxes. The sensor is relative, so a solution that sits at
+    zero (a 0/1 square wave) switches the viscosity on in its round-off
+    noise ahead of the wave: offset the indicator, as in the example below
+    (see :class:`~tensormesh.dg.ArtificialViscosity`).
 
     Examples
     --------
@@ -123,14 +126,15 @@ class LinearAdvection(ConservationLaw):
         u = heat.project(lambda x: torch.sin(torch.pi * x[..., 0]) * torch.sin(torch.pi * x[..., 1]))
         u = stepper.step(0.0, u, heat.time_step(u))           # with stepper = SSPRK3(... heat.rhs ...)
 
-    A square wave advected with shock capturing:
+    A square wave advected with shock capturing, its indicator offset from
+    zero:
 
     .. code-block:: python
 
         from tensormesh.dg import ArtificialViscosity
 
         law = LinearAdvection.from_space(FunctionSpace(mesh, "DG", 2), velocity=[1.0, 0.0],
-                                         shock_capturing=ArtificialViscosity())
+                                         shock_capturing=ArtificialViscosity(sensor=lambda u: u[..., 0] + 1))
         u = law.project(lambda x: ((x[..., 0] > 0.25) & (x[..., 0] < 0.5)).double())
     """
 
@@ -183,11 +187,17 @@ class LinearAdvection(ConservationLaw):
         return torch.linalg.vector_norm(self._velocity(x, t), dim=-1)
 
     def _av_wave_speed(self, u, x, t):
-        r"""``sqrt(|a|² + τ²)``, ``τ = 1e-12`` in ``float64`` and ``1e-6`` otherwise: the wave speed of shock
-        capturing, smooth at ``a = 0``."""
+        r"""``sqrt(|a|² + τ²)``: the wave speed of shock capturing, smooth at ``a = 0``.
+
+        ``τ = 1e-12`` when the speed is computed in ``float64`` and ``1e-6``
+        otherwise: the precision of the velocity decides (a ``float32``
+        velocity parameter on a ``float64`` law is evaluated in ``float32``),
+        not that of the law.
+        """
         a = self._velocity(x, t)
-        tau = 1e-12 if self.dtype == torch.float64 else 1e-6
-        return torch.sqrt((a * a).sum(-1) + tau * tau)
+        square = (a * a).sum(-1)
+        tau = 1e-12 if square.dtype == torch.float64 else 1e-6
+        return torch.sqrt(square + tau * tau)
 
     def boundary_state(self, name, u, n, x, t):
         g = self.inflow
