@@ -22,7 +22,7 @@ class Projector(nn.Module):
 
 
 class ReduceProjector(Projector):
-    """Element-to-global scatter backed by :meth:`torch.Tensor.index_add_`.
+    r"""Element-to-global scatter backed by :meth:`torch.Tensor.index_add_`.
 
     More widely compatible than ``SparseProjector`` because it only relies
     on the dense ``index_add_`` kernel that PyTorch ships for every backend.
@@ -51,7 +51,7 @@ class ReduceProjector(Projector):
                  from_shape:Shape,
                  to_shape:Shape,
                  use_fp64:bool = False):
-        """Wire up the scatter indices and the input/output shapes.
+        r"""Wire up the scatter indices and the input/output shapes.
 
         Parameters
         ----------
@@ -136,7 +136,7 @@ class ReduceProjector(Projector):
         return str(self)
 
 class SparseProjector(Projector):
-    """Element-to-global scatter backed by a CSR sparse mat-vec product.
+    r"""Element-to-global scatter backed by a CSR sparse mat-vec product.
 
     Faster than ``ReduceProjector`` for large meshes on backends that
     optimize sparse mat-vec, at the cost of materializing the projection

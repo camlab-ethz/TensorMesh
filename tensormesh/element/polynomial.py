@@ -925,7 +925,7 @@ class Polynomials(nn.Module):
     def __init__(self, 
                  exp:torch.Tensor, 
                  coef:Optional[torch.Tensor]=None):
-        """Initialize multiple polynomials with exponents and coefficients.
+        r"""Initialize multiple polynomials with exponents and coefficients.
 
         Parameters
         ----------

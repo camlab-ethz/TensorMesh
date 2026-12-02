@@ -1518,7 +1518,7 @@ class Element:
                          elements:torch.Tensor,
                          order:int,
                          )->Union[Tensorx1,Tensorx2]:
-        """
+        r"""
         Maps element basis functions to facet basis functions.
 
         For each facet of an element, extracts the subset of element basis functions that are active on that facet.
