@@ -5,7 +5,10 @@ tetrahedron mesh and records which cells touch each of them, at which local
 position and in which orientation. It is the topology layer of function
 spaces whose degrees of freedom sit on edges, faces and cell interiors
 (Nédélec, Raviart–Thomas, discontinuous Galerkin). Everything is derived
-from the corner vertices of the connectivity; no coordinate is read.
+from the corner vertices of the connectivity; no coordinate is read. On a
+mesh whose points are identified (``Mesh.identify_points``,
+``Mesh.make_periodic``) the entities are those of the quotient: every corner
+is replaced by the representative of its class before anything is numbered.
 
 The class is **experimental**: it is not part of the API reference yet, and
 its interface may still change.
@@ -27,6 +30,9 @@ if TYPE_CHECKING:  # mesh.py imports this module
 __all__ = ["MeshEntities"]
 
 _INT64_MAX = 2 ** 63 - 1
+
+#: default of the internal ``_image`` argument of :class:`MeshEntities`: read ``mesh.periodic_image``
+_MESH_IMAGE = object()
 
 
 @lru_cache()
@@ -177,6 +183,226 @@ def _edges_3d(corners: torch.Tensor, vertex_g2l: torch.Tensor, local_edge: torch
     return edges, inverse.reshape(n_cell, n_le), cells, local
 
 
+def _raw_edges(corners: torch.Tensor, local_edge: torch.Tensor,
+               n_points: int) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    """The edges of the cells as pairs of mesh point ids, deduplicated.
+
+    Returns ``lo``, ``hi`` (``[n]``, ``lo < hi``, rows in lexicographic order)
+    and ``cell_raw_edges`` (``[n_cell, n_local_edge]``, the row of each local
+    edge, columns in the order of ``Element.edge``).
+    """
+    n_cell, n_le = corners.shape[0], local_edge.shape[0]
+    order, starts, counts, inverse = _group(_edge_keys(corners, local_edge, max(n_points, 1)))
+    first = order[starts]
+    del order, starts, counts
+    cells = torch.div(first, n_le, rounding_mode="floor")
+    local = first - cells * n_le
+    a = corners[cells, local_edge[local, 0]]
+    b = corners[cells, local_edge[local, 1]]
+    return torch.minimum(a, b), torch.maximum(a, b), inverse.reshape(n_cell, n_le)
+
+
+def _scatter_amin_(target: torch.Tensor, index: torch.Tensor, value: torch.Tensor) -> None:
+    """``target[index[i]] = min(target[index[i]], value[i])`` for every ``i``, in place."""
+    target.scatter_reduce_(0, index, value, reduce="amin")
+
+
+def _components(n: int, src: torch.Tensor, dst: torch.Tensor) -> torch.Tensor:
+    r"""Connected components of the graph on the nodes ``0 .. n-1`` with the edges ``src[i] — dst[i]``.
+
+    Root hooking with pointer jumping, on the device of the edges: every round
+    hooks the larger of the parents ``u = parent[src]``, ``v = parent[dst]``
+    of each edge to the smaller of their parents, ``parent[max(u, v)] ←
+    min(parent[max(u, v)], parent[u], parent[v])`` (extended connect), then
+    shortcuts ``parent ← parent[parent]``, until a round changes nothing and
+    every edge has equal labels; ``O(log n)`` rounds. Labels only decrease and
+    stay inside their component, so every node ends up labelled with the
+    smallest node of its component.
+
+    Returns
+    -------
+    torch.Tensor
+        ``[n]`` long, the smallest node of the component of every node.
+    """
+    device = src.device
+    parent = torch.arange(n, dtype=torch.long, device=device)
+    if src.numel() == 0:
+        return parent
+    src, dst = src.reshape(-1).long(), dst.reshape(-1).long()
+    while True:
+        prev = parent.clone()                     # a copy: the hook below works in place
+        u, v = parent[src], parent[dst]
+        _scatter_amin_(parent, torch.maximum(u, v), torch.minimum(parent[u], parent[v]))
+        parent = parent[parent]
+        if torch.equal(parent, prev) and torch.equal(parent[src], parent[dst]):
+            return parent
+
+
+# ---------------------------------------------------------------------------
+# the checks of a point identification (none of them runs without one)
+# ---------------------------------------------------------------------------
+_INVALID = "invalid point identification: "
+
+
+def _check_image(image: torch.Tensor, n_points: int, device) -> torch.Tensor:
+    """The identification as a long tensor on ``device``; it must map every point to the smallest point of its class."""
+    image = torch.as_tensor(image).to(device=device, dtype=torch.long)
+    ids = torch.arange(n_points, dtype=torch.long, device=device)
+    if (tuple(image.shape) != (n_points,)
+            or (n_points and (int(image.min()) < 0 or not bool((image <= ids).all())
+                              or not torch.equal(image[image], image)))):
+        raise RuntimeError("internal: a point identification must map every point to the smallest point id "
+                           "of its class (Mesh.periodic_image)")
+    return image
+
+
+def _check_classes(image: torch.Tensor, used: torch.Tensor) -> None:
+    """No class holds both a corner point and a point that is not a corner of any cell."""
+    with_corner = torch.zeros_like(used)
+    with_corner[image[used]] = True
+    mixed = with_corner[image] & ~used
+    if bool(mixed.any()):
+        p = int(torch.nonzero(mixed)[0, 0])
+        q = int(torch.nonzero(used & (image == image[p]))[0, 0])
+        raise ValueError(
+            f"{_INVALID}point {p}, which is not a corner of any cell (a higher-order node or a point no cell "
+            f"uses), is in one class with the corner point {q}; corner points can only be identified with "
+            f"corner points"
+        )
+
+
+def _check_cells(raw: torch.Tensor, corners: torch.Tensor, sorted_corners: torch.Tensor) -> None:
+    """No cell has two corners in one class."""
+    repeated = (sorted_corners[:, 1:] == sorted_corners[:, :-1]).any(dim=1)
+    if bool(repeated.any()):
+        e = int(torch.nonzero(repeated)[0, 0])
+        row, rep = raw[e].tolist(), corners[e].tolist()
+        a, b = next((row[i], row[j]) for i in range(len(row)) for j in range(i + 1, len(row))
+                    if rep[i] == rep[j])
+        raise ValueError(
+            f"{_INVALID}cell {e} has two corners in one class, the points {a} and {b}: a periodic "
+            f"direction is one cell wide (it needs at least three cells across)"
+        )
+
+
+def _check_stars(lo: torch.Tensor, hi: torch.Tensor, image: torch.Tensor, n_points: int) -> None:
+    """The points that share a cell with a corner point lie in pairwise different classes.
+
+    ``lo``, ``hi``: the deduplicated edges of the cells. The pairs ``(a, class
+    of b)`` of both directions of every edge ``{a, b}`` must be distinct; two
+    neighbours ``b``, ``b'`` of ``a`` in one class give one pair twice (a
+    neighbour in the class of ``a`` itself was excluded by the previous check).
+    """
+    if lo.numel() == 0:
+        return
+    points, neighbours = torch.cat([lo, hi]), torch.cat([hi, lo])
+    order, starts, counts, _ = _group(_pack([points, image[neighbours]], n_points))
+    twice = counts > 1
+    if bool(twice.any()):
+        s = int(starts[int(torch.nonzero(twice)[0, 0])])
+        i, j = int(order[s]), int(order[s + 1])
+        raise ValueError(
+            f"{_INVALID}the points {int(neighbours[i])} and {int(neighbours[j])}, which both share a cell "
+            f"with the point {int(points[i])}, are in one class: the cells around a point overlap their own "
+            f"periodic image (a periodic direction needs at least three cells across)"
+        )
+
+
+def _check_distinct_cells(local_sorted: torch.Tensor, vertices: torch.Tensor) -> None:
+    """No two cells have the same set of classes of corners."""
+    if local_sorted.shape[0] < 2:
+        return
+    columns = [local_sorted[:, j] for j in range(local_sorted.shape[1])]
+    order, starts, counts, _ = _group(_pack(columns, max(vertices.shape[0], 1)))
+    twice = counts > 1
+    if bool(twice.any()):
+        s = int(starts[int(torch.nonzero(twice)[0, 0])])
+        e, f = int(order[s]), int(order[s + 1])
+        raise ValueError(
+            f"{_INVALID}the cells {e} and {f} have the same classes of corners (representatives "
+            f"{vertices[local_sorted[e]].tolist()}): two cells are identified with each other"
+        )
+
+
+def _glue(raw, perm, keep, facet_cells, facet_sorted_local, interior, vertex_g2l, vertices,
+          edge_data) -> torch.Tensor:
+    r"""The periodic facets, after checking that the identification is the one their gluing generates.
+
+    For every interior facet the corner points of the minus and of the plus
+    cell are read in the canonical frame (ascending representatives); the
+    facets where they differ in some position are glued, and each gives ``D``
+    pairs of corner points and, in 3-D, the 3 pairs of edges of the cells
+    that the gluing aligns.
+    """
+    device = raw.device
+    keep_t = torch.tensor(keep, dtype=torch.long, device=device)
+    ids = torch.nonzero(interior).reshape(-1)
+    cm, cp = facet_cells[ids, 0], facet_cells[ids, 1]
+    lm = perm[cm[:, None], keep_t[facet_sorted_local[ids, 0]]]   # local vertex of canonical vertex a
+    lp = perm[cp[:, None], keep_t[facet_sorted_local[ids, 1]]]
+    raw_m, raw_p = raw[cm[:, None], lm], raw[cp[:, None], lp]
+    glued = (raw_m != raw_p).any(dim=1)
+    periodic = ids[glued]
+    cm, cp, lm, lp, raw_m, raw_p = (t[glued] for t in (cm, cp, lm, lp, raw_m, raw_p))
+    _check_vertex_gluing(raw_m, raw_p, vertex_g2l, vertices)                  # T4a
+    if edge_data is not None:
+        _check_edge_gluing(cm, cp, lm, lp, *edge_data)                       # T4b
+    return periodic
+
+
+def _check_vertex_gluing(raw_m, raw_p, vertex_g2l, vertices) -> None:
+    """The classes are the connected components of the corner points under the glued pairs."""
+    device = vertex_g2l.device
+    corner_ids = torch.nonzero(vertex_g2l >= 0).reshape(-1)                  # every corner point
+    n_raw, n_vertex = corner_ids.shape[0], vertices.shape[0]
+    compact = torch.full_like(vertex_g2l, -1)
+    compact[corner_ids] = torch.arange(n_raw, dtype=torch.long, device=device)
+    labels = _components(n_raw, compact[raw_m.reshape(-1)], compact[raw_p.reshape(-1)])
+    if int((labels == torch.arange(n_raw, device=device)).sum()) == n_vertex:
+        return
+    classes = vertex_g2l[corner_ids]
+    lo = torch.full((n_vertex,), n_raw, dtype=torch.long, device=device)
+    hi = torch.full((n_vertex,), -1, dtype=torch.long, device=device)
+    lo.scatter_reduce_(0, classes, labels, reduce="amin")
+    hi.scatter_reduce_(0, classes, labels, reduce="amax")
+    v = int(torch.nonzero(lo != hi)[0, 0])
+    p, q = int(corner_ids[lo[v]]), int(corner_ids[hi[v]])
+    raise ValueError(
+        f"{_INVALID}the corner points {p} and {q} are in one class, but no chain of glued facets relates "
+        f"them (a facet is glued when its two copies are the facets of two cells): identify whole sides of "
+        f"the mesh, every facet of a side with its image, not single points"
+    )
+
+
+def _check_edge_gluing(cm, cp, lm, lp, raw_lo, raw_hi, cell_raw_edges, local_edge, cell_edges,
+                       edges) -> None:
+    """In 3-D, the edges of the quotient are the connected components of the edges of the cells under the glued pairs."""
+    device = cell_edges.device
+    nv = 4                                                                   # tetrahedra
+    pair_edge = torch.full((nv, nv), -1, dtype=torch.long, device=device)
+    ids = torch.arange(local_edge.shape[0], dtype=torch.long, device=device)
+    pair_edge[local_edge[:, 0], local_edge[:, 1]] = ids
+    pair_edge[local_edge[:, 1], local_edge[:, 0]] = ids
+    src = torch.cat([cell_raw_edges[cm, pair_edge[lm[:, i], lm[:, j]]] for i, j in ((1, 2), (0, 2), (0, 1))])
+    dst = torch.cat([cell_raw_edges[cp, pair_edge[lp[:, i], lp[:, j]]] for i, j in ((1, 2), (0, 2), (0, 1))])
+    n_raw, n_edge = raw_lo.shape[0], edges.shape[0]
+    labels = _components(n_raw, src, dst)
+    if int((labels == torch.arange(n_raw, device=device)).sum()) == n_edge:
+        return
+    quotient = torch.empty(n_raw, dtype=torch.long, device=device)
+    quotient[cell_raw_edges.reshape(-1)] = cell_edges.reshape(-1)
+    lo = torch.full((n_edge,), n_raw, dtype=torch.long, device=device)
+    hi = torch.full((n_edge,), -1, dtype=torch.long, device=device)
+    lo.scatter_reduce_(0, quotient, labels, reduce="amin")
+    hi.scatter_reduce_(0, quotient, labels, reduce="amax")
+    e = int(torch.nonzero(lo != hi)[0, 0])
+    a, b = int(lo[e]), int(hi[e])
+    raise ValueError(
+        f"{_INVALID}the edges ({int(raw_lo[a])}, {int(raw_hi[a])}) and ({int(raw_lo[b])}, {int(raw_hi[b])}) of "
+        f"the cells become one edge of the quotient, but no chain of glued facets relates them"
+    )
+
+
 def _embed_codes(perm: torch.Tensor, keep: List[List[int]], dim: int) -> torch.Tensor:
     """``[E, D + 1]``: ``EMBEDS.index(loc)`` of the facet opposite the vertex of rank ``k``."""
     table = _index_table(_embeds(dim), dim + 1, perm.device)
@@ -227,15 +453,22 @@ class MeshEntities(nn.Module):
         connectivity, the corner vertices, are read; lower-dimensional cell
         blocks (the boundary ``line`` blocks of gmsh meshes, say) are
         ignored. The arrays are built on the device of the connectivity.
+        If the mesh has a point identification (``mesh.periodic_image``, see
+        ``Mesh.identify_points`` and ``Mesh.make_periodic``), the entities
+        are those of the quotient (see the notes).
 
     Attributes
     ----------
     vertices : torch.Tensor
-        ``[n_vertex]``, the mesh point ids of the corner vertices, ascending.
+        ``[n_vertex]``, the mesh point ids of the corner vertices, ascending;
+        with an identification, the representatives of the classes of the
+        corner points.
     vertex_g2l : torch.Tensor
         ``[n_points]``, the position of each mesh point in ``vertices``;
         ``-1`` for points that are not corners (mid-edge and other
-        higher-order nodes, points no cell uses).
+        higher-order nodes, points no cell uses). With an identification,
+        the position of the class of every corner point, identified ones
+        included.
     edges : torch.Tensor
         ``[n_edge, 2]``, the unique edges as pairs of vertex ids, ascending
         within a row, rows in lexicographic order.
@@ -280,10 +513,15 @@ class MeshEntities(nn.Module):
         no cell.
     interior_facets, boundary_facets : torch.Tensor
         The ids of the facets with two cells and with one cell, ascending.
+    periodic_facets : torch.Tensor
+        The ids of the interior facets whose two copies are glued by the
+        identification, ascending: those whose corner points, read in the
+        canonical order from the minus and from the plus cell, differ in at
+        least one position. Empty without identification.
     dim, n_vertex, n_edge, n_face, n_facet, n_cell : int
-        The cell dimension ``D``, the numbers of corner vertices, edges and
-        faces (``0`` in 2-D), of facets (edges in 2-D, faces in 3-D) and of
-        cells.
+        The cell dimension ``D``, the numbers of corner vertices (classes of
+        corner points), edges and faces (``0`` in 2-D), of facets (edges in
+        2-D, faces in 3-D) and of cells.
 
     Raises
     ------
@@ -296,7 +534,9 @@ class MeshEntities(nn.Module):
         point outside the mesh or has fewer columns than the cell has
         corners, or a facet is shared by more than two cells. A mesh with
         zero cells is valid: its arrays are empty, with the documented
-        number of columns, and its counts are zero.
+        number of columns, and its counts are zero. With an identification,
+        also if it is not a valid gluing (the checks below, in this order;
+        the message names the first offending point, cell, edge or facet).
 
     Notes
     -----
@@ -333,6 +573,40 @@ class MeshEntities(nn.Module):
       must build a new :class:`~tensormesh.Mesh`. The entities are never
       rebuilt or invalidated.
 
+    *Identified points (periodic meshes).* With ``mesh.periodic_image``
+    (``periodic_image[p]`` the smallest point id of the class of ``p``),
+    every corner point is replaced by its representative after the range
+    check of the connectivity, and the arrays above are those of the
+    quotient, with "vertex id" read as "representative": ``vertices``,
+    ``edges``, ``faces`` and ``facets`` hold representatives, the canonical
+    frame of an entity is its vertices in ascending representative id, and
+    ``cell_perm``, ``facet_embed``, ``facet_sorted_local`` sort the corners
+    of a cell by representative. A facet whose two copies are glued has two
+    cells and is an interior facet (minus side: the cell with the lower
+    index); ``boundary_facets`` holds the facets left on the boundary, and
+    ``side_set_facets`` maps a side set on a glued side to interior facets.
+    The identification must be a gluing of facets, which is checked, on the
+    device of the connectivity and in ``O(E log E)``, in this order (none of
+    these checks runs without identification):
+
+    1. no class holds both a corner point and a point that is not a corner of
+       any cell;
+    2. no cell has two corners in one class (a periodic direction one cell
+       wide);
+    3. the points that share a cell with a corner point lie in pairwise
+       different classes (a periodic direction needs at least three cells);
+    4. no facet has more than two cells;
+    5. no two cells have the same classes of corners;
+    6. the classes are exactly the connected components of the corner points
+       under the pairs of corners that the glued facets align (identified
+       points must be related by a chain of glued facets);
+    7. in 3-D, the edges of the quotient are exactly the connected
+       components of the edges of the cells under the pairs of edges that the
+       glued facets align.
+
+    Whether the glued facets are geometric images of each other is not
+    checked here: no coordinate is read (``Mesh.make_periodic`` checks it).
+
     Examples
     --------
     .. code-block:: python
@@ -363,9 +637,14 @@ class MeshEntities(nn.Module):
     facet_sorted_local: torch.Tensor
     interior_facets: torch.Tensor
     boundary_facets: torch.Tensor
+    periodic_facets: torch.Tensor
 
-    def __init__(self, mesh: "Mesh"):
+    def __init__(self, mesh: "Mesh", *, _image=_MESH_IMAGE):
+        # ``_image`` (internal): the point identification to build the entities for instead of
+        # ``mesh.periodic_image``, so that ``Mesh.identify_points`` and ``Mesh.make_periodic`` can
+        # build and check the quotient of a candidate map without attaching it to the mesh.
         super().__init__()
+        image = getattr(mesh, "periodic_image", None) if _image is _MESH_IMAGE else _image
         elements = mesh.elements()
         element_type = mesh.default_element_type
         if not isinstance(elements, torch.Tensor):
@@ -391,12 +670,12 @@ class MeshEntities(nn.Module):
                 f"'{element_type}' connectivity needs one column per corner, at least "
                 f"{cell.n_vertex}, but has the shape {tuple(elements.shape)}"
             )
-        self._build(elements[:, :cell.n_vertex].long(), mesh.n_points, cell)
+        self._build(elements[:, :cell.n_vertex].long(), mesh.n_points, cell, image)
 
     # ------------------------------------------------------------------ #
     # construction
     # ------------------------------------------------------------------ #
-    def _build(self, corners: torch.Tensor, n_points: int, cell) -> None:
+    def _build(self, corners: torch.Tensor, n_points: int, cell, image=None) -> None:
         # Intermediates are released as soon as they are dead, and no [E, D + 1, D]
         # facet rows are formed, so the peak memory stays close to the final arrays.
         dim, nv = cell.dim, cell.n_vertex
@@ -414,15 +693,41 @@ class MeshEntities(nn.Module):
                 f"corner vertex (degenerate cells, e.g. cell {int(repeated.nonzero()[0, 0])})"
             )
         del repeated
+        local_edge = cell.edge.to(device)
 
         # corner vertices, ascending, and the compact renumbering of mesh points
         used = torch.zeros(n_points, dtype=torch.bool, device=device)
         used[corners.reshape(-1)] = True
-        vertices = torch.nonzero(used).reshape(-1)
-        del used
-        n_vertex = vertices.shape[0]
-        vertex_g2l = torch.full((n_points,), -1, dtype=torch.long, device=device)
-        vertex_g2l[vertices] = torch.arange(n_vertex, dtype=torch.long, device=device)
+        raw = None                        # the corner points themselves, kept with an identification
+        if image is None:
+            vertices = torch.nonzero(used).reshape(-1)
+            del used
+            n_vertex = vertices.shape[0]
+            vertex_g2l = torch.full((n_points,), -1, dtype=torch.long, device=device)
+            vertex_g2l[vertices] = torch.arange(n_vertex, dtype=torch.long, device=device)
+        else:
+            # every corner point is replaced by the representative of its class, after the checks
+            # that the classes allow it; from here on "vertex id" reads "representative"
+            raw = corners
+            image = _check_image(image, n_points, device)
+            _check_classes(image, used)                                       # C0
+            corners = image[raw]
+            sorted_corners, perm = torch.sort(corners, dim=1)
+            _check_cells(raw, corners, sorted_corners)                        # P1
+            raw_lo, raw_hi, cell_raw_edges = _raw_edges(raw, local_edge, n_points)
+            _check_stars(raw_lo, raw_hi, image, n_points)                     # P2
+            if dim == 2:                                                      # the edges of T4b only
+                del raw_lo, raw_hi, cell_raw_edges
+            is_vertex = torch.zeros(n_points, dtype=torch.bool, device=device)
+            is_vertex[corners.reshape(-1)] = True
+            vertices = torch.nonzero(is_vertex).reshape(-1)                   # representatives
+            del is_vertex
+            n_vertex = vertices.shape[0]
+            class_id = torch.full((n_points,), -1, dtype=torch.long, device=device)
+            class_id[vertices] = torch.arange(n_vertex, dtype=torch.long, device=device)
+            # the class of every corner point, identified ones included; -1 for other points
+            vertex_g2l = torch.where(used, class_id[image], class_id.new_full((), -1))
+            del class_id, used
         local_sorted = vertex_g2l[sorted_corners]                     # [E, nv] compact, ascending
         del sorted_corners
 
@@ -432,7 +737,6 @@ class MeshEntities(nn.Module):
         cell_perm = _index_table(_perms(dim), nv, device)[_encode(perm, nv)]
 
         # edges of tetrahedra; in 2-D the edges are the facets
-        local_edge = cell.edge.to(device)
         if dim == 3:
             edges, cell_edges, edge_cell, edge_local = _edges_3d(corners, vertex_g2l, local_edge,
                                                                  n_vertex)
@@ -443,11 +747,22 @@ class MeshEntities(nn.Module):
         keep = [[r for r in range(nv) if r != k] for k in range(nv)]
         order, starts, counts, inverse = _group(_facet_keys(local_sorted, rank, keep, n_vertex))
         n_facet = starts.shape[0]
-        if n_facet > 0 and int(counts.max()) > 2:
+        if n_facet > 0 and int(counts.max()) > 2:                                   # P3
+            if raw is None:                                                         # the message of dev
+                raise ValueError(
+                    f"{int((counts > 2).sum())} facets are shared by more than two cells; "
+                    f"MeshEntities needs a conforming mesh in which every facet has one or two cells"
+                )
+            g = int(torch.nonzero(counts > 2)[0, 0])
+            e, m = divmod(int(order[starts[g]]), nv)
+            first = vertices[local_sorted[e, keep[int(rank[e, m])]]].tolist()
             raise ValueError(
-                f"{int((counts > 2).sum())} facets are shared by more than two cells; "
-                f"MeshEntities needs a conforming mesh in which every facet has one or two cells"
+                f"{_INVALID}{int((counts > 2).sum())} facets are shared by more than two cells (the first: the "
+                f"facet of the classes of the points {first}, in {int(counts[g])} cells); every facet of the "
+                f"quotient must have one or two cells"
             )
+        if raw is not None:
+            _check_distinct_cells(local_sorted, vertices)                           # P3b
         cell_facets = inverse.reshape(n_cell, nv)
         interior = counts == 2
         # occurrence e * nv + m is local facet m of cell e; the stable sort puts the
@@ -494,6 +809,15 @@ class MeshEntities(nn.Module):
             edges, cell_edges = facets, cell_facets
             edge_cell, edge_local = facet_cells[:, 0].clone(), facet_local[:, 0].clone()
             faces = cell_faces = face_edges = None
+
+        if raw is None:
+            periodic_facets = torch.zeros(0, dtype=torch.long, device=device)
+        else:
+            # the glued facets, and the checks that the identification is the one they generate
+            edge_data = (raw_lo, raw_hi, cell_raw_edges, local_edge, cell_edges, edges) if dim == 3 else None
+            periodic_facets = _glue(raw, perm, keep, facet_cells, facet_sorted_local, interior, vertex_g2l,
+                                    vertices, edge_data)                      # T4a, T4b
+            del raw, edge_data
         del perm
 
         buffers = dict(
@@ -505,6 +829,7 @@ class MeshEntities(nn.Module):
             facet_embed=facet_embed, facet_sorted_local=facet_sorted_local,
             interior_facets=torch.nonzero(interior).reshape(-1),
             boundary_facets=torch.nonzero(~interior).reshape(-1),
+            periodic_facets=periodic_facets,
         )
         for name, value in buffers.items():
             self.register_buffer(name, value, persistent=False)

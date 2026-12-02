@@ -6,7 +6,9 @@ interior and boundary ones mixed, in any order and with repeats, it gives the
 facet quadrature points, the facet weights, the unit normal from the minus
 to the plus side and its orientation relative to the canonical normal, and
 the values and derivatives of a DOF vector seen from the cell on either
-side, at physical points that match from both sides, also on curved cells.
+side, at quadrature points that match from both sides, also on curved cells
+(the same physical points, or translates of them on the glued facets of a
+periodic mesh).
 Like the cell evaluator it is batched, real or complex and differentiable
 in the DOF vector and in the points, and it contracts the local DOFs with the
 reference tables before mapping, so no ``[F, Qf, nb, D]`` array is formed
@@ -139,11 +141,16 @@ class TraceEvaluator(EvaluatorBase):
     vertex). In a cell ``K`` holding the facet with ``loc_K =
     EMBEDS[facet_embed]`` (canonical vertex ``a`` is local vertex
     ``loc_K[a]``) the point is ``ξ_q = Σ_a λ_a(r_q) v̂_{loc_K[a]}``, so both
-    sides map it to the same physical point :attr:`x`, in the same order, on
-    straight and on curved cells. ``x`` and ``J_K(ξ_q)`` come from geometry
-    shape tables per embedding, not from the per-cell facet tables of
-    :class:`~tensormesh.Transformation`, whose points follow each cell's
-    local facet order.
+    sides reach the same point of the facet, in the same order, on straight
+    and on curved cells: the same physical point :attr:`x` on an ordinary
+    facet. On a periodic facet, whose two copies are glued by the point
+    identification of the mesh (``mesh.entities.periodic_facets``), the plus
+    side reaches ``x − d_f``, ``d_f`` the shift between the copies; :attr:`x`,
+    :attr:`FxW`, :attr:`normal` and :attr:`orientation` come from the minus
+    cell, and functions that receive ``x`` there get the minus-side point.
+    ``x`` and ``J_K(ξ_q)`` come from geometry shape tables per embedding, not
+    from the per-cell facet tables of :class:`~tensormesh.Transformation`,
+    whose points follow each cell's local facet order.
 
     *Facet geometry,* always from the minus cell: :attr:`FxW` as above;
     :attr:`normal` the normalised ``J_K^{-T} N̂_out`` of the minus cell's
@@ -347,7 +354,8 @@ class TraceEvaluator(EvaluatorBase):
 
     @property
     def x(self) -> torch.Tensor:
-        """``[F, Qf, D]`` physical quadrature points ``F_K(ξ_q)`` (the same from both sides)."""
+        """``[F, Qf, D]`` physical quadrature points ``F_K(ξ_q)`` of the minus cell (the same from both sides,
+        except on periodic facets, where the plus side's point is ``x − d_f``)."""
         if self._is_cached("_geo_x"):
             return self._geo_x
         N, points = self._working()["N"], self.points

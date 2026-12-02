@@ -8,7 +8,8 @@ from collections import defaultdict
 from .adjacency import node_adjacency, element_adjacency
 from .coloring import graph_coloring
 from .partition import graph_partition
-from .entities import MeshEntities
+from .entities import MeshEntities, _components
+from . import _periodic
 from .. import element as E
 from .. import sparse
 from ..nn import BufferDict
@@ -376,7 +377,8 @@ class Mesh(nn.Module):
         Returns
         -------
         meshio.Mesh
-            The meshio mesh object.
+            The meshio mesh object. The point identification of a periodic
+            mesh (:attr:`periodic_image`) is not part of it.
         """
         
         # Build cells (optionally reorder to Gmsh/VTK for export)
@@ -416,6 +418,11 @@ class Mesh(nn.Module):
         are written by :func:`tensormesh.mesh.exodus.write_exodus` instead,
         with :attr:`point_sets` as node sets and :attr:`side_sets` as side
         sets; point/cell/field data are not written to them.
+
+        The point identification of a periodic mesh (:attr:`periodic_image`)
+        is not written to any format: save the mesh object with
+        ``torch.save(mesh)`` to keep it, or call :meth:`make_periodic` (or
+        :meth:`identify_points`) again after reading the file.
 
         Parameters
         ----------
@@ -642,7 +649,9 @@ class Mesh(nn.Module):
         them from the computation graph, so gradients flowing through
         ``points`` / ``cell_data`` would vanish. This method round-trips
         through ``meshio`` to reconstruct the mesh while keeping the
-        connectivity and metadata intact.
+        connectivity and metadata intact. The side sets and the point
+        identification (:attr:`periodic_image`) are copied as well; the
+        entities are rebuilt on first use.
 
         Returns
         -------
@@ -652,6 +661,9 @@ class Mesh(nn.Module):
         mesh = Mesh(self.to_meshio())
         for name, facets in self.side_sets.items():
             mesh.register_side_set(name, {k: v.clone() for k, v in facets.items()})
+        image = self.periodic_image
+        if image is not None:
+            mesh._set_periodic_image(image)              # a copy on the device of the new mesh
         return mesh
 
     def plot(self, values:Optional[Dict[str,torch.Tensor] | Dict[str,Iterable[torch.Tensor]]]= None, 
@@ -797,6 +809,12 @@ class Mesh(nn.Module):
         of a single type, of any order, are supported; other meshes raise
         :class:`NotImplementedError` here.
 
+        On a mesh with a point identification (:attr:`periodic_image`, set by
+        :meth:`identify_points` or :meth:`make_periodic`) these are the
+        entities of the quotient: the corner points of a class are one
+        vertex, and a facet whose two copies are glued is an interior facet
+        with a cell on either side.
+
         The entities refer back to the mesh through a weak reference only. A
         mesh whose entities are built still pickles, saves with
         ``torch.save``, passes to spawned worker processes and deep-copies.
@@ -828,6 +846,307 @@ class Mesh(nn.Module):
             owner = entities._mesh_ref() if entities._mesh_ref is not None else None
             if owner is None or owner._modules.get("_entities") is not entities:
                 entities._bind(self)
+
+    # ------------------------------------------------------------------ #
+    # periodic meshes: point identifications
+    # ------------------------------------------------------------------ #
+    @property
+    def periodic_image(self) -> Optional[torch.Tensor]:
+        r"""The point identification of a periodic mesh, or :obj:`None` (read-only).
+
+        A long tensor of shape :math:`[|\mathcal V|]` on the device of the
+        mesh, set by :meth:`identify_points` or :meth:`make_periodic`:
+        ``periodic_image[i]`` is the representative of the class of point
+        ``i``, the smallest point id of the class, so that
+        ``periodic_image[periodic_image] == periodic_image`` and
+        ``periodic_image[i] <= i``. :obj:`None` for a mesh without
+        identification, also for meshes pickled before identifications
+        existed.
+
+        It is kept in a non-persistent buffer: :meth:`~torch.nn.Module.to`,
+        :func:`copy.deepcopy`, pickling, ``torch.save(mesh)`` and
+        :meth:`clone` carry it, but it is not part of
+        :meth:`~torch.nn.Module.state_dict`, so ``load_state_dict`` neither
+        writes nor needs it, and ``torch.save(mesh.state_dict())``, like the
+        mesh files written by :meth:`save`, loses it.
+        """
+        return self._buffers.get("_periodic_image")
+
+    def _set_periodic_image(self, image: torch.Tensor) -> None:
+        """Store ``image`` (a map of every point to the smallest point of its class) on the device of the mesh."""
+        with torch.inference_mode(False):            # a normal tensor, also when called under inference mode
+            value = image.detach().to(device=self.device, dtype=torch.long).clone()
+            self.register_buffer("_periodic_image", value, persistent=False)
+
+    def _check_not_frozen(self, method: str) -> None:
+        if self._modules.get("_entities") is not None:
+            raise RuntimeError(
+                f"{method}: the entities of this mesh are already built (by mesh.entities or a function space), "
+                f"and its connectivity is frozen from their first use on; identify the points before, or on a "
+                f"new mesh"
+            )
+
+    def identify_points(self, image) -> 'Mesh':
+        r"""Identify points of the mesh with each other: the topology of a periodic mesh.
+
+        The coordinate-free form of :meth:`make_periodic`. ``image[i]``
+        names a point that point ``i`` is identified with (``image[i] == i``
+        states nothing). The classes are the connected components of the
+        graph with the edges ``i — image[i]``, merged with the classes
+        already stored, so calls accumulate. Only the map is stored
+        (:attr:`periodic_image`); :attr:`entities` is built from it on first
+        use and numbers the entities of the quotient: the corner points of a
+        class are one vertex, and a facet whose two copies have their
+        corners identified is glued into one interior facet, with a cell on
+        either side.
+
+        Parameters
+        ----------
+        image : torch.Tensor, numpy.ndarray or sequence of int
+            Point ids of shape :math:`[|\mathcal V|]`; the entries of a Python
+            sequence may also be 0-d integer tensors, on any device.
+
+        Returns
+        -------
+        tensormesh.Mesh
+            ``self``.
+
+        Raises
+        ------
+        RuntimeError
+            If :attr:`entities` was already built (by itself or by a function
+            space): the connectivity is frozen from then on, so identify the
+            points before.
+        TypeError
+            For floating, boolean or complex data (also one boolean among the
+            integers of a Python sequence).
+        ValueError
+            For another shape than :math:`[|\mathcal V|]` (an empty Python
+            list is accepted when the mesh has no points), and if the
+            cumulative identification is not a gluing of facets (see the
+            notes); that message starts with ``invalid point
+            identification:`` and names the first offending point, cell, edge
+            or facet.
+        IndexError
+            For point ids outside :math:`[0, |\mathcal V|)`, integers beyond
+            the range of int64 included.
+        NotImplementedError
+            For meshes whose cells are not triangles or tetrahedra of one
+            type, unless ``image`` is the identity on a mesh without
+            identification, which changes nothing.
+
+        Notes
+        -----
+        The candidate classes are checked on the entities of the quotient,
+        built on the side, and stored only if every check passes; a failed
+        call changes nothing. Each call's cumulative identification must pass
+        them, so identify one whole periodic direction per call, not single
+        pairs of points. The checks, in this order: no class holds both a
+        corner point and a point that is not a corner of any cell; no cell
+        has two corners in one class; the points that share a cell with a
+        corner point lie in pairwise different classes (a periodic direction
+        needs at least three cells across); no facet has more than two
+        cells; no two cells have the same classes of corners; every class of
+        corner points, and in 3-D every edge of the quotient, is connected by
+        a chain of glued facets.
+
+        No coordinate is read: whether the glued facets are geometric images
+        of each other is the caller's responsibility (:meth:`make_periodic`
+        checks it for translations). The identification is used by
+        :attr:`entities` and what is numbered through it (the ``"DG"``,
+        ``"N1curl"`` and ``"RT"`` function spaces of ``tensormesh.space``, the
+        conservation laws of ``tensormesh.dg``); a ``"Lagrange"`` function
+        space on an identified mesh raises :class:`NotImplementedError`. The
+        rest of the library ignores it: :meth:`save`, :meth:`to_meshio` and
+        :func:`~tensormesh.mesh.exodus.write_exodus` do not write it (save the
+        mesh object with ``torch.save(mesh)``, or identify again after
+        reading), and :attr:`boundary_mask`, :meth:`topological_boundary_mask`,
+        :meth:`side_set_mask`, :meth:`node_adjacency`,
+        :meth:`element_adjacency`, :meth:`color`, :meth:`partition`, the
+        classical assemblers (``ElementAssembler`` and the others), the
+        ``Condenser`` and ``DistributedMesh`` work on the mesh without
+        identification. ``torch.save(mesh.state_dict())`` does not carry it
+        (:attr:`periodic_image`).
+
+        Examples
+        --------
+        .. code-block:: python
+
+            # an n x n grid of points on a square, periodic in x: point (n, j) is point (0, j)
+            image = torch.arange(mesh.n_points)
+            image[right] = left              # right[j], left[j]: the point ids of (n, j) and (0, j)
+            mesh.identify_points(image)
+        """
+        self._check_not_frozen("identify_points")
+        n = self.n_points
+        with torch.inference_mode(False):            # normal tensors, also under inference mode
+            image = _periodic.point_map(image, n, self.device)
+            current = self.periodic_image
+            ids = torch.arange(n, dtype=torch.long, device=self.device)
+            if current is None:
+                if torch.equal(image, ids):
+                    return self                      # the identity on a mesh without identification
+                merged = _components(n, ids, image)
+            else:
+                current = current.to(self.device)
+                merged = _components(n, torch.cat([ids, ids]), torch.cat([image, current]))
+                if torch.equal(merged, current):
+                    return self                      # nothing new
+            MeshEntities(self, _image=merged)       # NotImplementedError, or the checks of a gluing
+            self._set_periodic_image(merged)
+        return self
+
+    def make_periodic(self, *translations, tol=None) -> 'Mesh':
+        r"""Make the mesh periodic: identify the points of its sides that the translations map onto each other.
+
+        Every corner point ``x_i`` of a boundary facet is matched with the
+        corner points ``x_j`` with :math:`\max_d |x_{j,d} - x_{i,d} - a_d| \le`
+        ``tol``, for every translation ``a``; the matched points are identified
+        (:meth:`identify_points`), the facets whose corners are all matched
+        are glued into interior facets, and :attr:`entities` is built and
+        cached. Pass every translation in one call: for a box periodic in all
+        directions, ``mesh.make_periodic([Lx, 0, 0], [0, Ly, 0], [0, 0, Lz])``;
+        its corner points then fall into one class.
+
+        Parameters
+        ----------
+        *translations : sequence of float, numpy.ndarray or torch.Tensor
+            One or more vectors of shape :math:`[D]`, the periods. Python
+            sequences and NumPy arrays are read in float64 (a period such as
+            ``0.3`` or ``2 * math.pi`` is kept exactly as given); a tensor, also
+            a 0-d tensor in a sequence (a length computed from the points, on
+            any device, with or without grad), keeps the value of its own real
+            dtype.
+        tol : float or torch.Tensor, optional
+            A positive real number (or a 0-d real tensor), the largest
+            componentwise mismatch of two matched points. Default
+            :math:`\varepsilon^{3/4}` times the larger of the diagonal of the
+            bounding box of the points and their largest absolute coordinate,
+            :math:`\varepsilon` the machine epsilon of the dtype of the
+            points (about :math:`1.8 \cdot 10^{-12}` times that size in
+            float64 and :math:`6.4 \cdot 10^{-6}` in float32).
+
+        Returns
+        -------
+        tensormesh.Mesh
+            ``self``.
+
+        Raises
+        ------
+        RuntimeError
+            If the mesh already has an identification or built entities (pass
+            every translation in one call, on a mesh without them).
+        NotImplementedError
+            For meshes whose cells are not triangles or tetrahedra of one
+            type, and for tetrahedra of order 5 and above (``"tetra56"`` to
+            ``"tetra286"``), whose reference nodes the translation check of the
+            glued facets would read (``Tetrahedron.get_basis`` gives none for
+            them); :meth:`identify_points` works on those meshes. Checked
+            before the arguments.
+        TypeError
+            For boolean (also one boolean among numbers), complex or
+            non-numeric translations, and a ``tol`` that is not a real number
+            or a 0-d real tensor.
+        ValueError
+            For no translation, a translation of another shape than
+            :math:`[D]` (with a hint when one :math:`[k, D]` matrix is
+            passed), a zero, NaN or infinite one, a ``tol`` that is not
+            positive and finite, and a translation not longer than
+            ``2 tol`` (:math:`|a|_\infty \le 2\,` ``tol``); when the mesh has
+            no boundary facet or a translation pairs no two points
+            ("translation without any pair"), when a point has two partners
+            under one translation in the same direction (``tol`` too large) or
+            one in each direction (the translation is a fraction of the
+            period); when the identification is not a gluing of facets (the
+            checks of :meth:`identify_points`), and when the two copies of a
+            glued facet are not translates of each other, coincide or face the
+            same way. The message names the first offending point or facet.
+            Every error of this method starts with ``make_periodic:``, except
+            those of the checks of :meth:`identify_points`, which start with
+            ``invalid point identification:``.
+
+        Warns
+        -----
+        UserWarning
+            When boundary facets lie entirely on a periodic side but were not
+            glued (their corners all have partners on the opposite side, which
+            holds such facets too): the triangulations of the two sides
+            differ there.
+
+        Notes
+        -----
+        The candidates are the corner points of the facets with one cell,
+        extracted on the device of the mesh; their coordinates alone are
+        copied to the CPU, in float64, where every translation is matched by
+        nearest-neighbour queries of a KD-tree (``scipy.spatial.cKDTree``) in
+        :math:`O(n \log n)` for :math:`n` candidates, whatever ``tol``. Only
+        corner points are identified: higher-order nodes stay in classes of
+        their own.
+
+        Besides the checks of :meth:`identify_points`, every glued facet is
+        checked geometrically: at the equispaced points of order :math:`m`
+        of the facet (its vertices on straight meshes, its nodes on meshes of
+        order :math:`m`, which also checks the position of the higher-order
+        nodes), the points of the two copies must differ by one vector, up to
+        ``2 tol`` and longer than ``2 tol``, and the outward normals of the
+        two cells must point in opposite directions. Boundary facets whose
+        corners all have partners but that were not glued are reported by a
+        warning, not an error: unmatched subdivisions of a periodic side
+        cannot be told apart from a cavity or an obstacle on it.
+
+        Everything is stored only if every check passes: a failed call
+        changes nothing. The identification is not written to files (see
+        :meth:`identify_points`); call this method again after reading a
+        mesh.
+
+        Examples
+        --------
+        .. code-block:: python
+
+            mesh.make_periodic([20.0, 0.0], [0.0, 20.0])   # the square [-10, 10]^2, periodic
+            ent = mesh.entities                              # built and cached
+            assert ent.boundary_facets.numel() == 0
+            ent.periodic_facets                              # the glued facets, interior facets now
+        """
+        if self.periodic_image is not None:
+            raise RuntimeError(
+                "make_periodic: this mesh already has a point identification; pass every translation in one "
+                "call of make_periodic, on a mesh without one"
+            )
+        self._check_not_frozen("make_periodic")
+        cell, order = _periodic.simplex_cell(self, "make_periodic")
+        vectors = _periodic.translation_vectors(translations, self.dim)
+        tol = _periodic.tolerance(tol)
+        with torch.inference_mode(False):            # the stored map and entities are normal tensors
+            corners = self.elements().detach()[:, :cell.n_vertex].long()
+            candidates = _periodic.boundary_corners(corners, self.n_points)
+            if candidates.numel() == 0:
+                raise ValueError("make_periodic: translation without any pair: the mesh has no boundary facet")
+            if tol is None:
+                tol = _periodic.default_tolerance(self.points)
+            reach = vectors.abs().amax(1)
+            if bool((reach <= 2 * tol).any()):
+                k = int(torch.nonzero(reach <= 2 * tol)[0, 0])
+                raise ValueError(
+                    f"make_periodic: translation {k} {vectors[k].tolist()} is not longer than 2 tol = {2 * tol:.3g} "
+                    f"in the max norm, so a point would be its own partner; pass a smaller tol"
+                )
+            x = self.points.detach()[candidates.to(self.points.device)].to(torch.float64).cpu().numpy()
+            pairs = _periodic.match(x, candidates, vectors, tol)
+            src = torch.cat([s for s, _ in pairs]).to(self.device)
+            dst = torch.cat([d for _, d in pairs]).to(self.device)
+            image = _components(self.n_points, src, dst)
+            try:
+                entities = MeshEntities(self, _image=image)      # the checks of identify_points
+            except ValueError as error:                          # a defect of the mesh itself (degenerate cells)
+                if str(error).startswith(("invalid point identification:", "make_periodic:")):
+                    raise
+                raise ValueError(f"make_periodic: {error}") from None
+            _periodic.check_translates(self, entities, cell, order, tol)
+            _periodic.warn_unglued(entities, corners, pairs, self.n_points)
+            self._set_periodic_image(image)
+            self._entities = entities                            # registered as a submodule
+        return self
 
     @property
     def boundary_mask(self)->torch.Tensor:
