@@ -4,7 +4,7 @@ from collections.abc import Mapping
 import torch
 
 from .advection import _is_function, _shape_of
-from .law import ConservationLaw, _reject_bool
+from .law import ConservationLaw, _reject_bool, _reject_complex
 
 __all__ = ["CompressibleEuler"]
 
@@ -50,7 +50,7 @@ class CompressibleEuler(ConservationLaw):
         ``"wall"`` or a constant state of another shape than ``[C]``.
     TypeError
         If ``conditions`` is neither a mapping nor ``None``, and for a
-        boolean ``gamma`` or constant state.
+        boolean or complex ``gamma`` or constant state.
 
     Notes
     -----
@@ -136,6 +136,7 @@ class CompressibleEuler(ConservationLaw):
                 functions[i] = condition
             else:
                 _reject_bool(f"the condition of the group {name!r}", condition)
+                _reject_complex(f"the condition of the group {name!r}", condition)
                 shape = _shape_of(condition, f"the condition of the group {name!r}")
                 if shape != (C,):
                     raise ValueError(f"a constant exterior state must have the shape [C] = [{C}], got {list(shape)} "

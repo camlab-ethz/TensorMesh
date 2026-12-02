@@ -16,6 +16,12 @@
   hooks.
 * ``time_step`` reads ``viscous_step_factor`` and ``max(1, η / (D + 1))``; validation helpers; the call state is
   cleared after calls and errors and never copied; calls leave ``state_dict().keys()`` unchanged.
+* Review follow-ups, one test per finding: inference tensors, forward-mode tangents, ``torch.func.jvp`` and
+  ``torch.func.vmap``; the call state per thread, and dead entries in contexts copied during a call; the mass-factor
+  memo per grad mode, inference mode and ``points.requires_grad``, one inverse mass factor per call; laws with
+  ``numerical_flux`` only or with ``has_viscous`` overridden; overridden split methods without a viscous boundary
+  state; ``lifted_gradient`` inside ``_viscous_context``; complex constants; the dtype of ``stress``; empty batches;
+  a Navier–Stokes subclass that overrides ``boundary_viscous_flux``.
 """
 import copy
 import itertools
@@ -211,7 +217,8 @@ def _dense_liftings(law, u):
 
 
 @pytest.mark.parametrize("dim,order,family", [(2, 1, "DG"), (2, 2, "DG"), (3, 1, "DG"), (3, 2, "DG"),
-                                              (2, 1, "sorted"), (2, 2, "sorted"), (3, 1, "sorted")])
+                                              (2, 1, "sorted"), (2, 2, "sorted"), (3, 1, "sorted"),
+                                              (3, 2, "sorted")])
 def test_liftings_against_dense(dim, order, family):
     mesh = _mesh(dim, order=order, n=2, seed=5 + dim, curved=0.15 if dim == 2 else 0.04)
     V = FunctionSpace(mesh, _SortedDG() if family == "sorted" else "DG", 2 if dim == 2 else 1)
@@ -335,17 +342,17 @@ def test_context_and_cells_reach_the_hooks():
     split.rhs(u)
     assert split.calls["context"] == 1
     split.viscous_volume_residual(u)
-    split.lifted_gradient(u)
+    split.lifted_gradient(u)                                                   # computes no context
     split.time_step(u)
-    assert split.calls["context"] == 4
-    assert "_viscous_call" not in split.__dict__
+    assert split.calls["context"] == 3
+    assert len(law_module._VISCOUS_CALLS.get()) == 0                           # nothing left after the calls
 
     def failing(u, grad_u, x, t):
         raise RuntimeError("an error inside a call")
     split.viscous_flux = failing                                               # instance attribute: called by the hook
     with pytest.raises(RuntimeError):
         split.residual(u)
-    assert "_viscous_call" not in split.__dict__                               # the call state is cleared
+    assert len(law_module._VISCOUS_CALLS.get()) == 0                           # the call state is cleared
     del split.viscous_flux
     split.residual(u)
 
@@ -425,9 +432,8 @@ def test_inviscid_law_never_calls_the_hooks():
     rho = 1 + 0.1 * torch.rand(V.n_dofs, generator=torch.Generator().manual_seed(2), dtype=DT)
     u = CompressibleEuler.conservative(rho, 0.1 * torch.ones(V.n_dofs, 2, dtype=DT), torch.ones(V.n_dofs, dtype=DT))
     law.rhs(u), law.volume_residual(u), law.facet_residual(u), law.time_step(u)
+    law.lifted_gradient(u)                                                      # available on any law, no context
     assert calls == []
-    law.lifted_gradient(u)                                                      # available on any law
-    assert calls == ["context"]
 
 
 # ----------------------------------------------------------------------------
@@ -477,17 +483,18 @@ def test_validation_helpers():
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="needs CUDA")
-@pytest.mark.parametrize("order,family", [(1, "DG"), (2, "DG"), (1, "sorted")])
-def test_viscous_terms_on_cuda(order, family):
+@pytest.mark.parametrize("dim,order,family", [(2, 1, "DG"), (2, 2, "DG"), (2, 1, "sorted"), (2, 2, "sorted"),
+                                              (3, 1, "DG"), (3, 2, "DG"), (3, 1, "sorted")])
+def test_viscous_terms_on_cuda(dim, order, family):
     NS = CompressibleNavierStokes
-    mesh = _mesh(2, order=order, n=2, seed=19, curved=0.1)
-    V = FunctionSpace(mesh, _SortedDG() if family == "sorted" else "DG", 2)
+    mesh = _mesh(dim, order=order, n=2, seed=19, curved=0.1 if dim == 2 else 0.04)
+    V = FunctionSpace(mesh, _SortedDG() if family == "sorted" else "DG", 2 if dim == 2 else 1)
     b = mesh.entities.boundary_facets
     law = NS.from_space(V, mu=0.05, boundary={"lid": b[:3], "walls": b[3:]},
                         conditions={"lid": NS.wall(velocity=lambda x, t: 0.1 * torch.ones_like(x),
                                                    temperature=1.1), "walls": NS.wall()})
     rho = 1 + 0.1 * torch.rand(2, V.n_dofs, generator=torch.Generator().manual_seed(4), dtype=DT)
-    u = NS.conservative(rho, 0.1 * torch.ones(2, V.n_dofs, 2, dtype=DT), torch.ones(2, V.n_dofs, dtype=DT))
+    u = NS.conservative(rho, 0.1 * torch.ones(2, V.n_dofs, dim, dtype=DT), torch.ones(2, V.n_dofs, dtype=DT))
     reference = (law.rhs(u, 0.2), law.lifted_gradient(u), law.time_step(u))
     law.cuda()
     uc = u.cuda()
@@ -515,3 +522,599 @@ def test_state_dict_and_copies():
     assert pickle.loads(pickle.dumps(wall)).velocity == (0.1, 0.0)
     with pytest.raises(AttributeError):
         wall.velocity = (0.0, 0.0)
+
+
+# ----------------------------------------------------------------------------
+# review follow-ups: one regression test per finding
+# ----------------------------------------------------------------------------
+def _advection_diffusion(order=1, p=1, seed=21, **kwargs):
+    mesh = _mesh(2, order=order, n=2, seed=seed, curved=0.15 if order > 1 else 0.0)
+    return mesh, LinearAdvection.from_space(FunctionSpace(mesh, "DG", p), [1.0, 0.5], diffusion=0.1, **kwargs)
+
+
+def test_inference_tensors_forward_ad_and_torch_func():
+    """Findings 1 and B1: the lifted gradients are summed out of place, so inference tensors outside inference mode,
+    forward-mode tangents (on the state, or on a boundary constant only), torch.func.jvp and torch.func.vmap (over
+    states, and over a boundary constant, which an in-place sum into an unbatched gradient broke) all work."""
+    import torch.autograd.forward_ad as fwAD
+    mesh, law = _advection_diffusion(order=2, p=2, inflow=0.3)
+    u = law.project(lambda x: torch.sin(x[..., 0]) + x[..., 1])
+    reference = (law.rhs(u), law.lifted_gradient(u))
+    with torch.inference_mode():
+        u_inference, points = u.clone(), mesh.points.clone()
+        inside = (law.rhs(u_inference), law.lifted_gradient(u_inference))
+    for got in (inside, (law.rhs(u_inference), law.lifted_gradient(u_inference))):
+        for a, b in zip(got, reference):
+            _close(a, b, 1e-12)
+    with torch.no_grad():
+        _close(law.rhs(u_inference), reference[0], 1e-12)
+    law.update_points(points)                                                   # inference points
+    for a, b in zip((law.rhs(u), law.lifted_gradient(u)), reference):
+        _close(a, b, 1e-12)
+    law.update_points(mesh.points)
+    # derivatives along the state and along the inflow constant, by finite differences (the rhs is affine)
+    tangent = torch.randn(u.shape, generator=torch.Generator().manual_seed(1), dtype=DT)
+    du = (law.rhs(u + 1e-6 * tangent) - law.rhs(u - 1e-6 * tangent)) / 2e-6
+    values = []
+    for g in (0.3 + 1e-6, 0.3 - 1e-6):
+        law.inflow = g
+        values.append(law.rhs(u))
+    law.inflow = 0.3
+    dg = (values[0] - values[1]) / 2e-6
+    g0, one = torch.tensor(0.3, dtype=DT), torch.tensor(1.0, dtype=DT)
+
+    def at_inflow(g):
+        law.inflow = g
+        return law.rhs(u)
+    with fwAD.dual_level():
+        jvp_u = fwAD.unpack_dual(law.rhs(fwAD.make_dual(u, tangent))).tangent.clone()
+        law.inflow = fwAD.make_dual(g0, one)                                    # a plain tensor constant
+        jvp_g = fwAD.unpack_dual(law.rhs(u)).tangent.clone()
+    for got, want in ((jvp_u, du), (jvp_g, dg), (torch.func.jvp(law.rhs, (u,), (tangent,))[1], du),
+                      (torch.func.jvp(at_inflow, (g0,), (one,))[1], dg)):
+        _close(got, want, 1e-6)
+    gs = torch.tensor([0.2, 0.3, 0.5], dtype=DT)
+    batched = torch.func.vmap(at_inflow)(gs)
+    for i, g in enumerate(gs.tolist()):
+        law.inflow = g
+        _close(batched[i], law.rhs(u), 1e-12)
+    law.inflow = 0.3
+    states = torch.stack([u, 2 * u, u + 1])
+    _close(torch.func.vmap(law.rhs)(states), law.rhs(states), 1e-12)
+
+
+def test_call_state_is_per_thread_and_restored():
+    """Finding 2: the calls in progress are kept per thread and context, never on the law. Two threads forced
+    through T1 enter / T2 enter / T1 exit / T2 exit get their own results and leave nothing behind, and a later
+    call with the first (u, t) after update_points uses the new points; a nested call with another state restores
+    the entry of the outer call."""
+    import threading
+    mesh = _mesh(2, n=2, seed=22)
+    V = FunctionSpace(mesh, "DG", 1)
+    entered = {"T1": threading.Event(), "T2": threading.Event()}
+    t1_done = threading.Event()
+    first = {}
+
+    class Held(LinearAdvection):
+        def _viscous_flux_at(self, u, grad_u, x, t, cells, context):
+            name = threading.current_thread().name
+            if first.pop(name, False):                                          # hold the first evaluation
+                entered[name].set()
+                (entered["T2"] if name == "T1" else t1_done).wait(30)
+            return super()._viscous_flux_at(u, grad_u, x, t, cells, context)
+    law = Held.from_space(V, [1.0, 0.5], diffusion=0.1)
+    u1, u2 = _state(V, 1, seed=1), _state(V, 1, seed=2)
+    t1, t2 = torch.tensor(0.1, dtype=DT), torch.tensor(0.2, dtype=DT)
+    expected = {"T1": law.residual(u1, t1).clone(), "T2": law.residual(u2, t2).clone()}
+    results, errors, left = {}, [], {}
+
+    def run(name, u, t):
+        try:
+            if name == "T2":
+                entered["T1"].wait(30)
+            first[name] = True
+            results[name] = law.residual(u, t)
+            left[name] = len(law_module._VISCOUS_CALLS.get())                    # in the thread's own context
+        except BaseException as error:                                          # noqa: BLE001 (reported below)
+            errors.append(error)
+        finally:
+            if name == "T1":
+                t1_done.set()
+    threads = [threading.Thread(target=run, args=("T1", u1, t1), name="T1"),
+               threading.Thread(target=run, args=("T2", u2, t2), name="T2")]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(60)
+    assert not errors and entered["T1"].is_set() and entered["T2"].is_set()
+    assert left == {"T1": 0, "T2": 0}
+    for name in ("T1", "T2"):
+        _close(results[name], expected[name], 1e-13)
+    assert len(law_module._VISCOUS_CALLS.get()) == 0 and "_viscous_call" not in law.__dict__
+    law.update_points(2 * mesh.points)
+    fresh = LinearAdvection.from_space(V, [1.0, 0.5], diffusion=0.1)
+    fresh.update_points(2 * mesh.points)
+    _close(law.residual(u1, t1), fresh.residual(u1, t1), 1e-12)
+    # a nested call with another state gets its own context, and the outer entry is restored after it; a copy made
+    # during a call carries no call state
+    contexts, copies = [], []
+
+    class Nested(LinearAdvection):
+        def _viscous_context(self, u, t):
+            context = object()
+            contexts.append((u, context))
+            return context
+
+        def viscous_volume_residual(self, u, t=0.0):
+            self.viscous_facet_residual(2 * u, t)
+            outer = [c for v, c in contexts if v is u][-1]                     # the context of this call
+            active = law_module._VISCOUS_CALLS.get()[id(self)]
+            assert active.law is self and active.u is u and active.t is t and active.context is outer
+            copies.append(copy.deepcopy(self))
+            return super().viscous_volume_residual(u, t)
+    nested = Nested.from_space(V, [1.0, 0.5], diffusion=0.1)
+    plain = LinearAdvection.from_space(V, [1.0, 0.5], diffusion=0.1)
+    _close(nested.residual(u1, t1), plain.residual(u1, t1), 1e-12)
+    assert len(contexts) == 2 and contexts[0][0] is u1 and contexts[1][0] is not u1   # the outer call, the nested
+    assert len(law_module._VISCOUS_CALLS.get()) == 0 and "_viscous_call" not in copies[0].__dict__
+    _close(copies[0].residual(u1, t1), plain.residual(u1, t1), 1e-12)
+    assert len(contexts) == 4                                                   # the copy computes its own
+
+
+def test_copied_context_holds_a_dead_entry():
+    """B2: a context copied during a call (what asyncio.create_task does) holds a closed entry afterwards, with no
+    tensor in it: run later, the law computes a new context (after a change of the diffusion too), another law runs
+    normally in it, and an entry of another law under the id of a law (what the reuse of a freed id gives) is
+    ignored, its memo included."""
+    import contextvars
+    mesh = _mesh(2, order=2, n=2, seed=31, curved=0.15)
+    V1, V2 = FunctionSpace(mesh, "DG", 1), FunctionSpace(mesh, "DG", 2)
+    captured, contexts = [], []
+
+    class Hook(LinearAdvection):
+        def _viscous_context(self, u, t):
+            contexts.append(float(self.diffusion))
+            return float(self.diffusion)
+
+        def _viscous_flux_at(self, u, grad_u, x, t, cells, context):
+            assert context == float(self.diffusion)                             # the context of this call
+            if not captured:
+                captured.append(contextvars.copy_context())
+            return super()._viscous_flux_at(u, grad_u, x, t, cells, context)
+    law = Hook.from_space(V1, [1.0, 0.5], diffusion=0.1)
+    u, t = _state(V1, 1, seed=12), torch.tensor(0.0, dtype=DT)
+    law.residual(u, t)
+    ctx = captured[0]
+    dead = ctx.run(lambda: law_module._VISCOUS_CALLS.get()[id(law)])
+    assert all(getattr(dead, name) is None for name in ("law", "u", "t", "context", "memo"))
+    law.diffusion = 0.5
+    _close(ctx.run(law.residual, u, t), LinearAdvection.from_space(V1, [1.0, 0.5], diffusion=0.5).residual(u, t),
+           1e-12)
+    assert contexts == [0.1, 0.5]
+    other = LinearAdvection.from_space(V2, [1.0, 0.5], diffusion=0.1)
+    u2 = _state(V2, 1, seed=13)
+    reference = (other.residual(u2, t), other.lifted_gradient(u2, t), other.rhs(u2, t))
+
+    def run_other():
+        return other.residual(u2, t), other.lifted_gradient(u2, t), other.rhs(u2, t)
+    for got, want in zip(ctx.run(run_other), reference):
+        _close(got, want, 1e-13)
+
+    def foreign():
+        points = other.evaluator.points
+        bogus = (points, law_module._version_counter(points), (torch.zeros(1, dtype=DT), None))
+        memo = {key: bogus for key in itertools.product((False, True), repeat=3)}
+        entry = law_module._Call(law, u2, t, memo)                              # an entry of another law ...
+        entry.context = "foreign"
+        law_module._VISCOUS_CALLS.set({id(other): entry})                       # ... under the id of `other`
+        return run_other()
+    for got, want in zip(contextvars.copy_context().run(foreign), reference):
+        _close(got, want, 1e-13)
+
+
+@pytest.mark.parametrize("mode", ["no_grad", "inference_mode"])
+def test_mass_factor_memo_follows_the_modes(mode):
+    """Finding 3: a lifted gradient computed under no_grad / inference_mode inside a split method (same state and
+    time, so the same call) does not hand its detached factor to the outer call: d residual / d points equals the
+    plain law's gradient and finite differences, and the inference variant backpropagates."""
+    mesh = _mesh(2, order=2, n=2, seed=23, curved=0.15)
+    V = FunctionSpace(mesh, "DG", 1)
+
+    class Sub(LinearAdvection):
+        def viscous_volume_residual(self, u, t=0.0):
+            with torch.no_grad() if mode == "no_grad" else torch.inference_mode():
+                self.lifted_gradient(u, t)
+            return super().viscous_volume_residual(u, t)
+    law = Sub.from_space(V, [1.0, 0.5], diffusion=0.1)
+    plain = LinearAdvection.from_space(V, [1.0, 0.5], diffusion=0.1)
+    u, w = _state(V, 1, seed=3), _state(V, 1, seed=4)
+    t = torch.tensor(0.0, dtype=DT)
+    base = mesh.points.detach().clone()
+    d = torch.randn(base.shape, generator=torch.Generator().manual_seed(5), dtype=DT)
+
+    def gradient(lw):
+        p = base.clone().requires_grad_(True)
+        lw.update_points(p)
+        g = torch.autograd.grad((w * lw.residual(u, t)).sum(), p)[0]
+        lw.update_points(base)
+        return g
+    g = gradient(law)
+    _close(g, gradient(plain), 1e-12)
+    values = []
+    for s in (1.0, -1.0):
+        law.update_points(base + s * 1e-6 * d)
+        values.append(float((w * law.residual(u, t)).sum()))
+    law.update_points(base)
+    fd = (values[0] - values[1]) / 2e-6
+    assert abs(float((g * d).sum()) - fd) <= 1e-6 * max(1.0, abs(fd)), (float((g * d).sum()), fd)
+
+
+def test_one_inverse_mass_factor_per_call(monkeypatch):
+    """B4/C3: one ``_mass_factor(inverse=True)`` per outermost call on a curved mesh with two boundary groups, for
+    residual, rhs and lifted_gradient, with a context that calls lifted_gradient, and with points that require grad
+    or inference points (the law caches nothing between such calls). Without the memo of the call the liftings of
+    every side and group, the boundary part of lifted_gradient and the inverse mass of rhs compute their own."""
+    calls = []
+    original = ConservationLaw._mass_factor
+
+    def counting(self, inverse):
+        calls.append(inverse)
+        return original(self, inverse)
+    monkeypatch.setattr(ConservationLaw, "_mass_factor", counting)
+    mesh = _mesh(2, order=2, n=2, seed=32, curved=0.15)
+    V = FunctionSpace(mesh, "DG", 2)
+    b = mesh.entities.boundary_facets
+    groups = {"a": b[:4], "b": b[4:]}
+
+    class Sensor(LinearAdvection):
+        def _viscous_context(self, u, t):
+            return self.lifted_gradient(u, t).abs().amax()
+    u = _state(V, 1, seed=14)
+    base = mesh.points.detach().clone()
+    with torch.inference_mode():
+        inference = base.clone()
+    for points in (base, base.clone().requires_grad_(True), inference):
+        for cls in (LinearAdvection, Sensor):
+            law = cls.from_space(V, [1.0, 0.5], diffusion=0.1, boundary=groups)
+            law.update_points(points)
+            for method in ("residual", "rhs", "lifted_gradient"):
+                calls.clear()
+                getattr(law, method)(u)
+                assert calls.count(True) == 1, (cls.__name__, method, points.requires_grad, points.is_inference())
+
+
+def test_mass_factor_memo_follows_requires_grad():
+    """B5: points that start to require grad during a call (``requires_grad_`` keeps the version counter) receive a
+    factor with a graph: d residual / d points equals that of a law whose points required grad from the start."""
+    mesh = _mesh(2, order=2, n=2, seed=33, curved=0.15)
+    V = FunctionSpace(mesh, "DG", 1)
+    holder = {}
+
+    class Sub(LinearAdvection):
+        def viscous_volume_residual(self, u, t=0.0):
+            self.lifted_gradient(u, t)                                          # a factor without a graph ...
+            holder["points"].requires_grad_(True)                               # ... then the points require grad
+            return super().viscous_volume_residual(u, t)
+    law = Sub.from_space(V, [1.0, 0.5], diffusion=0.1)
+    plain = LinearAdvection.from_space(V, [1.0, 0.5], diffusion=0.1)
+    u, w = _state(V, 1, seed=15), _state(V, 1, seed=16)
+    t = torch.tensor(0.0, dtype=DT)
+    points = mesh.points.detach().clone()
+    holder["points"] = points
+    law.update_points(points)
+    g = torch.autograd.grad((w * law.residual(u, t)).sum(), points)[0]
+    reference = mesh.points.detach().clone().requires_grad_(True)
+    plain.update_points(reference)
+    _close(g, torch.autograd.grad((w * plain.residual(u, t)).sum(), reference)[0], 1e-12)
+
+
+class _UpwindDiffusion(ConservationLaw):
+    """A numerical flux without a physical flux (unit 5 allows it), with diffusion."""
+    components = 1
+
+    def numerical_flux(self, um, up, n, x, t):
+        an = n[..., :1]
+        return torch.where(an > 0, um, up) * an
+
+    def max_speed(self, u, n, x, t):
+        return n[..., 0].abs()
+
+    def boundary_state(self, name, u, n, x, t):
+        return torch.zeros_like(u)
+
+    def viscous_flux(self, u, grad_u, x, t):
+        return 0.01 * grad_u
+
+    def diffusivity(self, u, x, t):
+        return torch.full(u.shape[:-1], 0.01, dtype=u.dtype)
+
+
+def test_numerical_flux_only_viscous_law():
+    """Finding 4: a viscous law with numerical_flux and no flux keeps the facet fluxes, their requirements and the
+    wave speed in time_step."""
+    mesh = _mesh(2, n=2, seed=24)
+    V = FunctionSpace(mesh, "DG", 1)
+    law = _UpwindDiffusion.from_space(V)
+    u = _state(V, 1, seed=6, batch=(2,))
+    t = torch.tensor(0.0, dtype=DT)
+    inviscid = law._inviscid_facets(u, t)                                       # the unit-5 facet terms
+    assert float(inviscid.abs().max()) > 1e-2
+    _close(law.facet_residual(u), inviscid + law.viscous_facet_residual(u), 1e-13)
+    _close(law.volume_residual(u), law.viscous_volume_residual(u), 1e-13)        # no flux: no inviscid cell term
+    _close(law.residual(u), law.volume_residual(u) + law.facet_residual(u), 1e-12)
+    s = 2 * 3 / law.h
+    with torch.no_grad():
+        lam = law._cell_speeds(u, t)
+    c = law.viscous_step_factor * max(1.0, law.viscous_penalty / 3)
+    _close(law.time_step(u), 0.5 * (1 / (lam * s + c * 0.01 * s * s)).min(), 1e-13)
+
+    class NoExterior(_UpwindDiffusion):
+        boundary_state = ConservationLaw.boundary_state
+
+        def viscous_boundary_state(self, name, u, n, x, t):
+            return torch.zeros_like(u)
+    bad = NoExterior.from_space(V)
+    for method in ("facet_residual", "residual", "rhs"):
+        with pytest.raises(NotImplementedError):
+            getattr(bad, method)(u)
+    _close(bad.viscous_facet_residual(u), law.viscous_facet_residual(u), 1e-13)
+
+    class NoSpeed(_UpwindDiffusion):                                            # B3: as in unit 5, time_step needs
+        max_speed = ConservationLaw.max_speed                                   # max_speed or cell_speed
+    slow = NoSpeed.from_space(V)
+    _close(slow.rhs(u), law.rhs(u), 1e-13)                                      # the facet fluxes need no speed
+    with pytest.raises(NotImplementedError):
+        slow.time_step(u)
+
+
+class _Switch(ConservationLaw):
+    """has_viscous overridden by the public property: viscous terms only with a viscosity."""
+    components = 1
+
+    def __post_init__(self, nu=None):
+        self.nu = nu
+
+    @property
+    def has_viscous(self):
+        return self.nu is not None
+
+    def flux(self, u, x, t):
+        return u[..., None] * torch.ones_like(x)[..., None, :]
+
+    def max_speed(self, u, n, x, t):
+        return n.sum(-1).abs()
+
+    def boundary_state(self, name, u, n, x, t):
+        return torch.zeros_like(u)
+
+    def viscous_flux(self, u, grad_u, x, t):
+        return self.nu * grad_u
+
+    def diffusivity(self, u, x, t):
+        return torch.full(u.shape[:-1], self.nu, dtype=u.dtype)
+
+
+def test_has_viscous_overridden_by_the_public_property():
+    """Finding 5: has_viscous False (overridden) allows p = 0 although the class overrides viscous_flux."""
+    mesh = _mesh(2, n=2, seed=25)
+    V0, V1 = FunctionSpace(mesh, "DG", 0), FunctionSpace(mesh, "DG", 1)
+    law0 = _Switch.from_space(V0)
+    assert not law0.has_viscous
+    u0 = _state(V0, 1, seed=7)
+    assert law0.residual(u0).shape == u0.shape and float(law0.time_step(u0)) > 0
+    with pytest.raises(NotImplementedError):
+        _Switch.from_space(V0, nu=0.1)
+    inviscid, viscous = _Switch.from_space(V1), _Switch.from_space(V1, nu=0.1)
+    u1 = _state(V1, 1, seed=8)
+    with pytest.raises(NotImplementedError):
+        inviscid.viscous_volume_residual(u1)
+    _close(viscous.residual(u1) - inviscid.residual(u1),
+           viscous.viscous_volume_residual(u1) + viscous.viscous_facet_residual(u1), 1e-12)
+    assert "_has_physical_viscous" not in ConservationLaw.has_viscous.__doc__
+
+
+def test_overridden_split_methods_need_no_viscous_state():
+    """Finding 6 (and finding 11: volume_residual / facet_residual overridden on a viscous law): the viscous boundary
+    state is required only by the methods that run."""
+    mesh = _mesh(2, n=2, seed=26)
+    V = FunctionSpace(mesh, "DG", 1)
+    u = _state(V, 1, seed=9)
+
+    class Custom(ConservationLaw):                                               # a boundary group, no boundary state
+        components = 1
+
+        def viscous_flux(self, u, grad_u, x, t):
+            return grad_u
+
+        def volume_residual(self, u, t=0.0):
+            return 2 * u
+
+        def facet_residual(self, u, t=0.0):
+            return 3 * u
+    _close(Custom.from_space(V).residual(u), 5 * u, 1e-15)
+
+    class CustomViscous(ConservationLaw):
+        components = 1
+
+        def viscous_flux(self, u, grad_u, x, t):
+            return grad_u
+
+        def viscous_volume_residual(self, u, t=0.0):
+            return 2 * u
+
+        def viscous_facet_residual(self, u, t=0.0):
+            return 3 * u
+    law = CustomViscous.from_space(V)
+    _close(law.volume_residual(u), 2 * u, 1e-15)
+    _close(law.facet_residual(u), 3 * u, 1e-15)
+    _close(law.residual(u), 5 * u, 1e-15)
+    for method in ("lifted_gradient", "time_step"):                              # the base methods still need it
+        with pytest.raises(NotImplementedError):
+            getattr(law, method)(u)
+
+    class OneSide(ConservationLaw):                                              # the facet part still checks
+        components = 1
+
+        def viscous_flux(self, u, grad_u, x, t):
+            return grad_u
+
+        def viscous_volume_residual(self, u, t=0.0):
+            return 2 * u
+    law = OneSide.from_space(V)
+    _close(law.volume_residual(u), 2 * u, 1e-15)
+    for method in ("facet_residual", "residual"):
+        with pytest.raises(NotImplementedError):
+            getattr(law, method)(u)
+
+    class Doubled(_Heat):                                                        # overrides on a complete viscous law
+        def volume_residual(self, u, t=0.0):
+            return 2 * super().volume_residual(u, t)
+
+        def facet_residual(self, u, t=0.0):
+            return -super().facet_residual(u, t)
+    heat, doubled = _Heat.from_space(V), Doubled.from_space(V)
+    w = _state(V, 2, seed=10)
+    _close(doubled.residual(w), 2 * heat.volume_residual(w) - heat.facet_residual(w), 1e-12)
+
+
+def test_context_may_use_lifted_gradient():
+    """Finding 7: _viscous_context may call lifted_gradient (which computes no context): no recursion."""
+    mesh = _mesh(2, n=2, seed=27)
+    V = FunctionSpace(mesh, "DG", 1)
+    seen = []
+
+    class Sensor(LinearAdvection):
+        def _viscous_context(self, u, t):
+            g = self.lifted_gradient(u, t)
+            seen.append(tuple(g.shape))
+            return g.abs().amax()
+    law = Sensor.from_space(V, [1.0, 0.5], diffusion=0.1)
+    plain = LinearAdvection.from_space(V, [1.0, 0.5], diffusion=0.1)
+    u = _state(V, 1, seed=11, batch=(2,))
+    _close(law.residual(u), plain.residual(u), 1e-13)
+    _close(law.time_step(u), plain.time_step(u), 1e-14)
+    assert len(seen) == 2
+
+
+def test_complex_constants_raise_type_errors():
+    """Finding 8: complex NumPy values, complex numbers, tensors and parameters are rejected at construction and
+    assignment (instead of dropping the imaginary part); complex wall temperatures from a callable too."""
+    NS = CompressibleNavierStokes
+    mesh = _mesh(2, n=2, seed=28)
+    V = FunctionSpace(mesh, "DG", 1)
+    values = (np.complex128(0.1 + 2j), np.array(0.1 + 2j), 0.1 + 2j, torch.tensor(0.1 + 2j, dtype=torch.complex128),
+              torch.nn.Parameter(torch.tensor(0.1 + 2j, dtype=torch.complex128)))
+    for value in values:
+        with pytest.raises(TypeError):
+            LinearAdvection.from_space(V, [1.0, 0.0], diffusion=value)
+        with pytest.raises(TypeError):
+            NS.from_space(V, mu=value, conditions={"boundary": NS.wall()})
+        with pytest.raises(TypeError):
+            NS.wall(temperature=value)
+    law = LinearAdvection.from_space(V, [1.0, 0.0], diffusion=0.1)
+    with pytest.raises(TypeError):
+        law.diffusion = np.complex128(0.2 + 1j)
+    assert float(law.diffusion) == pytest.approx(0.1)                          # unchanged
+    for bad in (dict(velocity=np.array([0.1 + 1j, 0.0])), dict(velocity=[0.1 + 1j, 0.0])):
+        with pytest.raises(TypeError):
+            NS.wall(**bad)
+    import warnings
+    with warnings.catch_warnings():                                             # B6/C4: rejected before any check
+        warnings.filterwarnings("error", message=".*imaginary part.*")          # or conversion that drops 1j
+        for gamma in (np.complex128(1.4 + 1j), 1.4 + 1j, np.complex128(0.5 + 1j), torch.tensor([1.4 + 1j])):
+            with pytest.raises(TypeError):
+                CompressibleEuler.from_space(V, gamma=gamma, conditions={"boundary": "wall"})
+        for condition in (np.array([1.0, 0.1j, 0.0, 2.5]), [1.0 + 1j], np.complex128(1.0 + 1j)):
+            with pytest.raises(TypeError):
+                CompressibleEuler.from_space(V, conditions={"boundary": condition})
+            with pytest.raises(TypeError):
+                NS.from_space(V, mu=0.1, conditions={"boundary": condition})
+        for velocity in (np.array([1.0 + 1j, 0.0]), [1.0 + 1j]):
+            with pytest.raises(TypeError):
+                LinearAdvection.from_space(V, velocity)
+        w = _state(V, 1, seed=17)
+        for inflow in (lambda x, t: np.complex128(1.0 + 2j), lambda x, t: 1.0 + 2j,
+                       lambda x, t: torch.full(x.shape[:-1], 1.0 + 2j, dtype=torch.complex128)):
+            with pytest.raises(TypeError):
+                LinearAdvection.from_space(V, [1.0, 0.5], inflow=inflow, diffusion=0.1).rhs(w)
+        u = NS.conservative(torch.ones(V.n_dofs, dtype=DT), torch.zeros(V.n_dofs, 2, dtype=DT),
+                            torch.ones(V.n_dofs, dtype=DT))
+        for temperature in (lambda x, t: 1.0 + 2j, lambda x, t: np.complex128(1.0 + 2j),
+                            lambda x, t: torch.ones(x.shape[:-1], dtype=torch.complex128)):
+            ns = NS.from_space(V, mu=0.1, conditions={"boundary": NS.wall(temperature=temperature)})
+            with pytest.raises(TypeError):
+                ns.rhs(u)
+
+
+def test_stress_takes_the_dtype_of_mu():
+    """Finding 9: non-tensor states take the dtype (and device) of a tensor mu."""
+    NS = CompressibleNavierStokes
+    u, g = [1.0, 0.0, 0.0, 2.5], [[0.0, 0.0], [0.0, 1.0], [0.0, 0.0], [0.0, 0.0]]          # ∂_y v_x = 1
+    tau = NS.stress(u, g, torch.tensor(0.1, dtype=torch.float32))
+    assert tau.dtype == torch.float32 and tuple(tau.shape) == (2, 2)
+    reference = NS.stress(u, g, 0.1)
+    assert reference.dtype == DT
+    _close(tau.double(), reference, 1e-7)
+    _close(reference, torch.tensor([[0.0, 0.1], [0.1, 0.0]], dtype=DT), 1e-15)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="needs CUDA")
+def test_stress_takes_the_device_of_mu():
+    NS = CompressibleNavierStokes
+    u, g = [1.0, 0.0, 0.0, 2.5], [[0.0, 0.0], [0.0, 1.0], [0.0, 0.0], [0.0, 0.0]]
+    tau = NS.stress(u, g, torch.tensor(0.1, dtype=torch.float32, device="cuda"))
+    assert tau.device.type == "cuda" and tau.dtype == torch.float32
+    _close(tau.cpu().double(), NS.stress(u, g, 0.1), 1e-7)
+
+
+def test_empty_batches_and_meshes_without_groups():
+    """Finding 11: batches of size zero on a mesh with boundary groups, and boundary={} on a mesh without cells."""
+    mesh = _mesh(2, n=2, seed=29)
+    V = FunctionSpace(mesh, "DG", 2)
+    law = _Heat.from_space(V)
+    E, Q = V.cell_dofs.shape[0], law.evaluator.n_quadrature
+    empty = torch.zeros(0, V.n_dofs, 2, dtype=DT)
+    for method in ("residual", "rhs", "volume_residual", "facet_residual", "viscous_volume_residual",
+                   "viscous_facet_residual"):
+        assert tuple(getattr(law, method)(empty).shape) == (0, V.n_dofs, 2), method
+    assert tuple(law.lifted_gradient(empty).shape) == (0, E, Q, 2, 2)
+    assert math.isinf(float(law.time_step(empty)))
+    nothing = Mesh(meshio.Mesh(points=np.array([[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]]),
+                               cells=[("triangle", np.zeros((0, 3), dtype=np.int64))]))
+    W = FunctionSpace(nothing, "DG", 1)
+    law = _Heat.from_space(W, boundary={})
+    z = torch.zeros(2, 0, 2, dtype=DT)
+    for method in ("residual", "rhs", "viscous_volume_residual", "viscous_facet_residual"):
+        assert tuple(getattr(law, method)(z).shape) == (2, 0, 2), method
+    assert law.lifted_gradient(z).shape[:2] == (2, 0) and math.isinf(float(law.time_step(z)))
+
+
+def test_navier_stokes_subclass_overriding_boundary_viscous_flux():
+    """Finding 11: a subclass of CompressibleNavierStokes that overrides boundary_viscous_flux gets it called for
+    every group (it replaces the wall treatment); the public method of the base class is the flux the law uses."""
+    NS = CompressibleNavierStokes
+    mesh = _mesh(2, n=2, seed=30)
+    V = FunctionSpace(mesh, "DG", 1)
+    b = mesh.entities.boundary_facets
+    groups = {"walls": b[:4], "far": b[4:]}
+    far = NS.conservative(torch.tensor(1.0, dtype=DT), torch.tensor([0.2, 0.0], dtype=DT), torch.tensor(1.0, dtype=DT))
+    conditions = {"walls": NS.wall(velocity=[0.1, 0.0]), "far": far}
+    calls = []
+
+    class Passthrough(NS):
+        def boundary_viscous_flux(self, name, u, ub, grad_u, n, x, t):
+            calls.append(name)
+            return super().boundary_viscous_flux(name, u, ub, grad_u, n, x, t)
+
+    class Insulated(NS):
+        def boundary_viscous_flux(self, name, u, ub, grad_u, n, x, t):
+            return torch.zeros_like(u) if name == "walls" else super().boundary_viscous_flux(name, u, ub, grad_u,
+                                                                                               n, x, t)
+    base = NS.from_space(V, mu=0.1, boundary=groups, conditions=conditions)
+    rho = 1 + 0.1 * torch.rand(V.n_dofs, generator=torch.Generator().manual_seed(12), dtype=DT)
+    u = NS.conservative(rho, 0.1 * torch.ones(V.n_dofs, 2, dtype=DT), torch.ones(V.n_dofs, dtype=DT))
+    _close(Passthrough.from_space(V, mu=0.1, boundary=groups, conditions=conditions).residual(u), base.residual(u),
+           1e-13)
+    assert sorted(set(calls)) == ["far", "walls"]
+    insulated = Insulated.from_space(V, mu=0.1, boundary=groups, conditions=conditions)
+    assert float((insulated.residual(u) - base.residual(u)).abs().max()) > 1e-6

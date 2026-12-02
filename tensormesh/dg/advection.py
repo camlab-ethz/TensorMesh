@@ -1,7 +1,7 @@
 r"""Linear advection(–diffusion) ``∂_t u + ∇·(a u) = ∇·(ν ∇u)`` (experimental)."""
 import torch
 
-from .law import ConservationLaw, _scalar_constant
+from .law import ConservationLaw, _reject_complex, _scalar_constant
 
 __all__ = ["LinearAdvection"]
 
@@ -72,7 +72,7 @@ class LinearAdvection(ConservationLaw):
         that is negative, NaN or infinite, and a tensor diffusion that is
         not 0-d.
     TypeError
-        For boolean constants and a callable diffusion.
+        For boolean or complex constants and a callable diffusion.
     NotImplementedError
         For a diffusion on a space of degree 0.
 
@@ -85,8 +85,9 @@ class LinearAdvection(ConservationLaw):
     buffer, not in the ``state_dict``, untouched by casts and moves), so a
     tensor that requires grad, leaf or not, receives gradients; it must be
     in the law's precision on its device (``ValueError`` otherwise).
-    Boolean constants, and boolean results of ``inflow`` or ``velocity``
-    callables, raise ``TypeError``. ``load_state_dict`` keeps the kind of
+    Boolean or complex constants, boolean results of ``inflow`` or
+    ``velocity`` callables and complex results of ``inflow`` callables raise
+    ``TypeError``. ``load_state_dict`` keeps the kind of
     every constant (a buffer stays a buffer, a parameter a parameter), also
     with ``assign=True`` and across precisions.
 
@@ -171,6 +172,7 @@ class LinearAdvection(ConservationLaw):
             if not isinstance(r, torch.Tensor):
                 if torch.as_tensor(r).dtype == torch.bool:
                     raise TypeError(f"{type(self).__name__}.inflow must return numeric values, got {r!r}")
+                _reject_complex(f"the result of {type(self).__name__}.inflow", r)
                 r = torch.as_tensor(r, dtype=self.dtype, device=self.device)
             points = tuple(x.shape[:-1])
             if not (r.dim() == len(points) + 1 and r.shape[-1] == 1):

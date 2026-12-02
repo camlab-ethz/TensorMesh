@@ -5,7 +5,7 @@ import torch
 
 from .advection import _is_function, _shape_of
 from .euler import RIEMANN_SOLVERS, CompressibleEuler
-from .law import _default, _dot_normal, _reject_bool, _scalar_constant
+from .law import _default, _dot_normal, _reject_bool, _reject_complex, _scalar_constant
 
 __all__ = ["CompressibleNavierStokes"]
 
@@ -17,12 +17,14 @@ def _wall_value(name: str, value, positive: bool):
 
     Numbers (a number, a sequence, an array) are returned as a float or a
     tuple of floats and must be finite (and ``> 0`` if ``positive``); tensors
-    are kept as they are (their values are not checked); shapes are checked
+    are kept as they are (their values are not checked); booleans and
+    complex values raise ``TypeError``; shapes are checked
     by the law.
     """
     if value is None or _is_function(value):
         return value
     _reject_bool(f"the wall {name}", value)
+    _reject_complex(f"the wall {name}", value)
     if isinstance(value, torch.Tensor):
         return value
     try:
@@ -158,8 +160,9 @@ class CompressibleNavierStokes(CompressibleEuler):
     becomes a buffer, an :class:`~torch.nn.Parameter` a parameter, another
     tensor is used as it is) and are readable and assignable as ``law.mu``
     and so on. Numbers must be finite, ``γ > 1`` and the others ``> 0``
-    (:class:`ValueError`); booleans and callables raise :class:`TypeError`;
-    tensors must be 0-d (:class:`ValueError`), their values are not checked.
+    (:class:`ValueError`); booleans, complex values and callables raise
+    :class:`TypeError`; tensors must be 0-d (:class:`ValueError`), their
+    values are not checked.
 
     *Walls.* :meth:`wall` gives a no-slip wall with the wall velocity ``v_w``
     (zero by default, a constant ``[D]`` or a callable ``(x, t) → [..., D]``,
@@ -239,7 +242,7 @@ class CompressibleNavierStokes(CompressibleEuler):
             positive (checked here); shapes and dimensions are checked by
             :meth:`~tensormesh.dg.ConservationLaw.from_space`.
         TypeError
-            For boolean values.
+            For boolean or complex values.
         """
         return _NoSlipWall(velocity, temperature)
 
@@ -265,7 +268,7 @@ class CompressibleNavierStokes(CompressibleEuler):
         of the tensor arguments (``float64`` on the CPU when none is a
         tensor).
         """
-        u, grad_u = _as_tensors(u, grad_u)
+        u, grad_u, mu = _as_tensors(u, grad_u, mu)
         _, _, _, grad_v = _velocity_gradient(u, grad_u)
         return _deviatoric_stress(grad_v, mu)
 
@@ -324,6 +327,7 @@ class CompressibleNavierStokes(CompressibleEuler):
                 functions[i] = condition
             else:
                 _reject_bool(f"the condition of the group {name!r}", condition)
+                _reject_complex(f"the condition of the group {name!r}", condition)
                 shape = _shape_of(condition, f"the condition of the group {name!r}")
                 if shape != (C,):
                     raise ValueError(f"a constant exterior state must have the shape [C] = [{C}], got {list(shape)} "
@@ -350,6 +354,7 @@ class CompressibleNavierStokes(CompressibleEuler):
         r = temperature(x, t)
         if not isinstance(r, torch.Tensor):
             _reject_bool(name, r)
+            _reject_complex(name, r)
             r = torch.as_tensor(r, dtype=self.dtype, device=self.device)
         points = tuple(x.shape[:-1])
         if r.dim() == len(points) + 1 and r.shape[-1] == 1:

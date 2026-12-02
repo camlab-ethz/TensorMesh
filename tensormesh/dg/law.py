@@ -34,6 +34,7 @@ parameters of the fluxes and in the mesh points; no matrix is assembled.
 change.
 """
 import contextlib
+import contextvars
 import math
 import numbers
 import weakref
@@ -50,6 +51,27 @@ from ..space.facet_assembler import _select_facets
 from ..space.space import FunctionSpace
 
 __all__ = ["ConservationLaw"]
+
+#: the viscous calls in progress, per thread and :mod:`contextvars` context: ``{id(law): _Call}`` (see
+#: ``ConservationLaw._viscous_scope``); never stored on a law, so laws stay picklable and thread-safe
+_VISCOUS_CALLS = contextvars.ContextVar("tensormesh_dg_viscous_calls", default=MappingProxyType({}))
+_PENDING = object()                                      # the context of a call that has not been computed yet
+
+
+class _Call:
+    """A viscous call in progress: its law, state and time, context and memo (the inverse mass factors).
+
+    Closed, every field released, when the method that made it returns: a
+    context copied during the call (``contextvars.copy_context``,
+    ``asyncio.create_task``) then holds a dead entry, which no law matches.
+    """
+    __slots__ = ("law", "u", "t", "context", "memo")
+
+    def __init__(self, law, u, t, memo: dict):
+        self.law, self.u, self.t, self.context, self.memo = law, u, t, _PENDING, memo
+
+    def close(self) -> None:
+        self.law = self.u = self.t = self.context = self.memo = None
 
 
 # ---------------------------------------------------------------------------
@@ -120,6 +142,27 @@ def _reject_bool(name: str, value) -> None:
         raise TypeError(f"{name} must be numeric, got a boolean value {value!r}")
 
 
+def _reject_complex(name: str, value) -> None:
+    """``TypeError`` for a complex constant (a complex number, array, sequence, tensor or parameter).
+
+    ``torch.as_tensor(value, dtype=torch.float64)`` would drop the imaginary
+    part of NumPy complex values with a warning only.
+    """
+    if value is None or (callable(value) and not isinstance(value, torch.Tensor)):
+        return
+    if isinstance(value, torch.Tensor):
+        is_complex = value.is_complex()
+    elif isinstance(value, complex):
+        is_complex = True
+    else:
+        try:
+            is_complex = torch.as_tensor(value).is_complex()
+        except (TypeError, ValueError, RuntimeError):
+            return                                       # not convertible: the later checks raise
+    if is_complex:
+        raise TypeError(f"{name} must be real, got a complex value {value!r}")
+
+
 def _check_penalty(value) -> float:
     r"""The BR2 penalty ``η`` as a ``float``: a finite positive real number.
 
@@ -150,7 +193,8 @@ def _scalar_constant(name: str, value, minimum: float, strict: bool = True):
     Raises
     ------
     TypeError
-        For a callable, a boolean (number, array or tensor).
+        For a callable, a boolean or a complex value (number, array or
+        tensor).
     ValueError
         For a non-scalar, a value out of range, NaN or infinity, and
         anything that does not convert to a number.
@@ -158,6 +202,7 @@ def _scalar_constant(name: str, value, minimum: float, strict: bool = True):
     if callable(value) and not isinstance(value, torch.Tensor):
         raise TypeError(f"{name} must be a number or a 0-d tensor, not a callable")
     _reject_bool(name, value)
+    _reject_complex(name, value)
     if isinstance(value, torch.Tensor):                  # a tensor or a parameter: 0-d, the value unchecked
         if value.dim() != 0:
             raise ValueError(f"a tensor {name} must be 0-d, got the shape {list(value.shape)}")
@@ -195,13 +240,6 @@ def _left_multiply(matrix: torch.Tensor, data: torch.Tensor) -> torch.Tensor:
     K, X = data.shape[-2], data.shape[-1]
     out = data.transpose(-1, -2).reshape(-1, K) @ matrix.transpose(-1, -2)            # [N X, K']
     return out.reshape(tuple(data.shape[:-2]) + (X, matrix.shape[-2])).transpose(-1, -2)
-
-
-def _add_fresh(fresh: torch.Tensor, other: torch.Tensor) -> torch.Tensor:
-    """``fresh + other``, in place into ``fresh`` (a tensor just computed by the caller) when no graph is recorded."""
-    if fresh.requires_grad or other.requires_grad:
-        return fresh + other
-    return fresh.add_(other)
 
 
 class ConservationLaw(nn.Module):
@@ -296,9 +334,9 @@ class ConservationLaw(nn.Module):
     ``viscous_flux``. A viscous law needs ``p >= 1``
     (:class:`NotImplementedError` at construction otherwise: BR2 on
     piecewise constants is not a consistent diffusion scheme) and may have
-    no ``flux`` at all (pure diffusion: the inviscid terms, ``flux``,
-    ``numerical_flux``, ``max_speed`` and the boundary fluxes, are then
-    skipped and not required).
+    no inviscid terms at all (pure diffusion: none of ``flux``,
+    ``numerical_flux``, ``max_speed`` and ``cell_speed`` overridden; the
+    inviscid terms are then skipped and not required).
 
     Parameters
     ----------
@@ -374,15 +412,18 @@ class ConservationLaw(nn.Module):
     group (also an empty one) ``boundary_flux`` or ``boundary_state``;
     :meth:`time_step` needs ``max_speed`` or ``cell_speed``. Otherwise they
     raise :class:`NotImplementedError`. The user functions are not called for
-    a group without facets. A viscous law without ``flux`` needs none of
-    these (pure diffusion); one with ``flux`` keeps them all. In addition,
+    a group without facets. A viscous law without inviscid terms needs none
+    of these (pure diffusion); one with them keeps them all. In addition,
     with :attr:`has_viscous` and a boundary group (also an empty one), every
     method that evaluates the viscous terms or their boundary state
     (:meth:`viscous_volume_residual`, :meth:`viscous_facet_residual`,
     :meth:`volume_residual`, :meth:`facet_residual`, :meth:`residual`,
     :meth:`rhs`, :meth:`lifted_gradient`, :meth:`time_step`) needs
     ``viscous_boundary_state`` or ``boundary_state``, and :meth:`time_step`
-    needs ``diffusivity``. :meth:`viscous_volume_residual` and
+    needs ``diffusivity`` (:meth:`volume_residual`, :meth:`facet_residual` and
+    :meth:`residual` check only for the methods that run: an override of
+    :meth:`viscous_volume_residual` or :meth:`viscous_facet_residual` takes
+    the check of the method it replaces). :meth:`viscous_volume_residual` and
     :meth:`viscous_facet_residual` raise on a law without viscous terms;
     :meth:`lifted_gradient` works on any law whose boundary groups have a
     viscous boundary state.
@@ -415,9 +456,11 @@ class ConservationLaw(nn.Module):
     the base) is computed once at the entry of every method that evaluates
     viscous terms (the fused :meth:`residual`, :meth:`volume_residual`,
     :meth:`facet_residual`, :meth:`viscous_volume_residual`,
-    :meth:`viscous_facet_residual`, :meth:`lifted_gradient`,
-    :meth:`time_step`); a split method called from another one with the
-    same state and time receives the context of the outer call. The base
+    :meth:`viscous_facet_residual`, :meth:`time_step`; not
+    :meth:`lifted_gradient`, which does not use it); a split method called
+    from another one with the same state and time receives the context of
+    the outer call. ``_viscous_context`` may call :meth:`lifted_gradient`
+    but not the residual methods or :meth:`time_step`. The base
     hooks call ``viscous_flux``, ``diffusivity`` and, when the class
     overrides it, ``boundary_viscous_flux`` (otherwise ``_viscous_flux_at(ub,
     grad_u, …) · n``). Subclasses of the library (artificial viscosity)
@@ -551,7 +594,7 @@ class ConservationLaw(nn.Module):
         self._register_load_state_dict_pre_hook(_own_loaded_points, with_module=True)
         self.register_load_state_dict_post_hook(_share_loaded_points)
         self.__post_init__(*args, **kwargs)
-        if p == 0 and self._has_physical_viscous():
+        if p == 0 and self.has_viscous and self._has_physical_viscous():
             raise NotImplementedError(f"{type(self).__name__}: viscous terms need a space of degree p >= 1 (BR2 on "
                                       f"piecewise constants is not a consistent diffusion scheme); the space has "
                                       f"degree 0")
@@ -716,10 +759,12 @@ class ConservationLaw(nn.Module):
         r"""Whether the law has viscous terms: by default, whether the class overrides ``viscous_flux``.
 
         The BR2 machinery (liftings, the viscous parts of the residual, the
-        diffusive term of :meth:`time_step`) runs when it is true. It is
-        :meth:`_has_physical_viscous`, which a law whose viscous terms depend
-        on its data overrides (:class:`~tensormesh.dg.LinearAdvection` has
-        them when ``diffusion`` is not ``None``).
+        diffusive term of :meth:`time_step`) runs when it is true; when it is
+        false the law takes the code paths of a law without viscous terms
+        (also on a space of degree 0). Overridable as a property by a law
+        whose viscous terms depend on its data
+        (:class:`~tensormesh.dg.LinearAdvection` has them when ``diffusion``
+        is not ``None``).
         """
         return self._has_physical_viscous()
 
@@ -827,7 +872,6 @@ class ConservationLaw(nn.Module):
         state["_reference"] = {}
         state["_derived"] = {}                           # (holds weak references, which do not pickle)
         state.pop("_loading_state", None)
-        state.pop("_viscous_call", None)                 # the state of a call in progress, never copied
         return state
 
     def _load_from_state_dict(self, state_dict, prefix, local_metadata, strict, missing_keys, unexpected_keys,
@@ -851,6 +895,7 @@ class ConservationLaw(nn.Module):
                 super().__setattr__(name, value)         # the assignment of a load keeps the kind
                 return
             _reject_bool(f"{type(self).__name__}.{name}", value)
+            _reject_complex(f"{type(self).__name__}.{name}", value)
             self._store_constant(name, self._check_constant(name, value))
         else:
             super().__setattr__(name, value)
@@ -869,8 +914,9 @@ class ConservationLaw(nn.Module):
         ``state_dict``, untouched by casts and moves), so that it receives
         gradients, and must be in the law's precision on its device
         (``ValueError`` otherwise); ``None`` and callables are plain
-        attributes.
+        attributes. Complex values raise :class:`TypeError`.
         """
+        _reject_complex(f"{type(self).__name__}.{name}", value)
         if isinstance(value, nn.Parameter):
             kind, stored = "parameter", value
         elif isinstance(value, torch.Tensor):
@@ -1020,7 +1066,9 @@ class ConservationLaw(nn.Module):
         r"""Data computed once per call from the state ``u [..., n_dofs, C]`` and the time; ``None`` here.
 
         Passed as ``context`` to the hooks below (see the developer notes of
-        the class).
+        the class). It may use :meth:`lifted_gradient`, which does not compute
+        a context, but must not call the residual methods or
+        :meth:`time_step`, which would call it again.
         """
         return None
 
@@ -1231,7 +1279,8 @@ class ConservationLaw(nn.Module):
         NotImplementedError
             If the class does not override ``flux`` (a law without viscous
             terms), or for a viscous law whose boundary groups have no viscous
-            boundary state (see the class notes).
+            boundary state (see the class notes; unless the class overrides
+            ``viscous_volume_residual``).
         ValueError
             For a state of the wrong shape, dtype or device.
         """
@@ -1242,7 +1291,8 @@ class ConservationLaw(nn.Module):
             if self._n_cells == 0:
                 return u * 0
             return self._inviscid_cells(u, t, with_flux=True)
-        if self._has_physical_viscous():
+        base = ConservationLaw.viscous_volume_residual
+        if self._has_physical_viscous() and type(self).viscous_volume_residual is base:
             self._require_viscous_state()
         u = self._check_state(u)
         t = self._time(t)
@@ -1276,16 +1326,18 @@ class ConservationLaw(nn.Module):
 
         ``− Σ_f ∫_f F̂_c (φ_i⁻ − φ_i⁺) − Σ_groups Σ_f ∫_f B_c φ_i⁻``, plus
         :meth:`viscous_facet_residual` for a law with viscous terms (whose
-        inviscid terms are skipped when it has no ``flux``).
+        inviscid facet terms are skipped when it overrides neither ``flux`` nor
+        ``numerical_flux``).
 
         Raises
         ------
         NotImplementedError
             If the class overrides neither ``numerical_flux`` nor ``flux`` and
             ``max_speed``, or has a boundary group but neither
-            ``boundary_flux`` nor ``boundary_state`` (a viscous law without
-            ``flux`` needs neither), or for a viscous law whose boundary
-            groups have no viscous boundary state.
+            ``boundary_flux`` nor ``boundary_state`` (a viscous law that
+            overrides neither ``flux`` nor ``numerical_flux`` needs neither), or
+            for a viscous law whose boundary groups have no viscous boundary
+            state (unless the class overrides ``viscous_facet_residual``).
         ValueError
             For a state of the wrong shape, dtype or device.
         """
@@ -1294,10 +1346,10 @@ class ConservationLaw(nn.Module):
             u = self._check_state(u)
             t = self._time(t)
             return self._inviscid_facets(u, t)
-        inviscid = self._overrides("flux")
+        inviscid = self._overrides("flux") or self._overrides("numerical_flux")
         if inviscid:
             self._require_facet()
-        if self._has_physical_viscous():
+        if self._has_physical_viscous() and type(self).viscous_facet_residual is ConservationLaw.viscous_facet_residual:
             self._require_viscous_state()
         u = self._check_state(u)
         t = self._time(t)
@@ -1363,9 +1415,14 @@ class ConservationLaw(nn.Module):
         fused = all(getattr(cls, name) is getattr(ConservationLaw, name)
                     for name in ("volume_residual", "facet_residual", "viscous_volume_residual",
                                  "viscous_facet_residual"))
-        if cls.facet_residual is ConservationLaw.facet_residual and self._overrides("flux"):
+        base = ConservationLaw
+        if cls.facet_residual is base.facet_residual and (self._overrides("flux") or self._overrides("numerical_flux")):
             self._require_facet()
-        if self._has_physical_viscous():
+        runs_viscous = ((cls.volume_residual is base.volume_residual
+                         and cls.viscous_volume_residual is base.viscous_volume_residual)
+                        or (cls.facet_residual is base.facet_residual
+                            and cls.viscous_facet_residual is base.viscous_facet_residual))
+        if self._has_physical_viscous() and runs_viscous:
             self._require_viscous_state()
         u = self._check_state(u)
         t = self._time(t)
@@ -1386,7 +1443,10 @@ class ConservationLaw(nn.Module):
             stepper = SSPRK3(lambda t, u: law.rhs(u, t))
             u = stepper.step(t, u, law.time_step(u, t))
         """
-        return self.mass_inverse(self.residual(u, t))
+        if not self.has_viscous:
+            return self.mass_inverse(self.residual(u, t))
+        with self._viscous_scope(u, t, context=False):                     # one inverse mass factor per call
+            return self.mass_inverse(self.residual(u, t))
 
     # ------------------------------------------------------------------ #
     # viscous terms (BR2)
@@ -1478,7 +1538,7 @@ class ConservationLaw(nn.Module):
         self._require_viscous_state()
         u = self._check_state(u)
         t = self._time(t)
-        with self._viscous_scope(u, t):
+        with self._viscous_scope(u, t, context=False):                     # no _viscous_context: not used here
             ut = u.movedim(-1, -2)
             if self._n_cells == 0:
                 return self.evaluator.grad(ut).movedim(-4, -2)            # [*batch, 0, Q, C, D]
@@ -1488,51 +1548,77 @@ class ConservationLaw(nn.Module):
             return self._lifted_cell_gradient(ut, lifting)
 
     @contextlib.contextmanager
-    def _viscous_scope(self, u: torch.Tensor, t: torch.Tensor):
-        r"""The context of the call: computed once (:meth:`_viscous_context`), shared with nested calls.
+    def _viscous_scope(self, u: torch.Tensor, t: torch.Tensor, context: bool = True):
+        r"""The call in progress: its context (:meth:`_viscous_context`, computed once) and its memo.
 
         A method called from another one with the same state and time tensors
-        (the objects the outer call checked and converted) receives the
-        context of the outer call instead of a second evaluation.
+        (the objects the outer call checked and converted) joins the call of
+        the outer method: it receives the context of the outer call instead of
+        a second evaluation, and shares one inverse mass factor
+        (:meth:`_inverse_mass_factor`). A method with another state or time
+        makes its own entry, which shares the memo, until it returns. With
+        ``context=False`` (:meth:`lifted_gradient`, :meth:`rhs`) the entry is
+        joined or made without computing the context; a method of the call
+        that needs it computes it later. The calls in progress are kept per
+        thread (and per :mod:`contextvars` context), keyed by the law, never
+        on the law itself; an entry holds its law and is closed, its fields
+        released, when the method that made it returns, so a context copied
+        during a call holds a dead entry afterwards.
         """
-        active = self.__dict__.get("_viscous_call")
-        if active is not None and active[0] is u and active[1] is t:
-            yield active[2]
+        calls = _VISCOUS_CALLS.get()
+        active = calls.get(id(self))
+        if active is not None and active.law is not self:
+            active = None                                              # dead (from a context copied earlier)
+        if active is not None and active.u is u and active.t is t:
+            if context and active.context is _PENDING:
+                active.context = self._viscous_context(u, t)
+            yield active.context if context else None
             return
-        context = self._viscous_context(u, t)
-        self.__dict__["_viscous_call"] = (u, t, context, {})
+        entry = _Call(self, u, t, {} if active is None else active.memo)
+        token = _VISCOUS_CALLS.set({**calls, id(self): entry})
         try:
-            yield context
+            if context:
+                entry.context = self._viscous_context(u, t)
+            yield entry.context if context else None
         finally:
-            if active is None:
-                self.__dict__.pop("_viscous_call", None)
-            else:
-                self.__dict__["_viscous_call"] = active
+            _VISCOUS_CALLS.reset(token)
+            entry.close()
 
     def _inverse_mass_factor(self):
-        r"""``_mass_factor(inverse=True)``, computed once per viscous call.
+        r"""``_mass_factor(inverse=True)``, computed once per viscous call and mode.
 
         Inside a call (:meth:`_viscous_scope`) the factor is kept until the
-        call returns, so the liftings of all sides use one factor also when
-        the points require grad (then the law caches nothing between calls).
+        call returns, so the liftings of all sides and the inverse mass of
+        :meth:`rhs` use one factor also when the law caches nothing between
+        calls (points that require grad, inference points). It is kept per
+        grad mode, inference mode and ``points.requires_grad``, and served
+        only for the points tensor (and its version) it was computed from, so
+        a nested call under :func:`torch.no_grad` or
+        :func:`torch.inference_mode`, points that start to require grad, or
+        new points never receive a detached or stale factor.
         """
-        active = self.__dict__.get("_viscous_call")
-        if active is None:
+        active = _VISCOUS_CALLS.get().get(id(self))
+        memo = active.memo if active is not None and active.law is self else None
+        if memo is None:
             return self._mass_factor(inverse=True)
-        memo = active[3]
-        if "mass_inverse" not in memo:
-            memo["mass_inverse"] = self._mass_factor(inverse=True)
-        return memo["mass_inverse"]
+        points = self.evaluator.points
+        key = (torch.is_grad_enabled(), torch.is_inference_mode_enabled(), points.requires_grad)
+        version = _version_counter(points)                                 # None for inference points: identity
+        entry = memo.get(key)
+        if entry is None or entry[0] is not points or entry[1] != version:
+            entry = memo[key] = (points, version, self._mass_factor(inverse=True))
+        return entry[2]
 
     def _fused_residual(self, u: torch.Tensor, t: torch.Tensor, context) -> torch.Tensor:
         """``R(u, t)`` of a viscous law with the traces, jumps, boundary states and liftings computed once."""
         if self._n_cells == 0:
             return u * 0
-        inviscid = self._overrides("flux")
+        inviscid = self._overrides("flux")                                 # the cell flux
+        numerical = inviscid or self._overrides("numerical_flux")          # the facet fluxes
         ut = u.movedim(-1, -2)                                             # [*batch, C, n_dofs]
-        interior, groups = self._viscous_facets(u, t, ut, inviscid=inviscid, boundary=self._has_physical_viscous())
+        interior, groups = self._viscous_facets(u, t, ut, inviscid=numerical, boundary=self._has_physical_viscous())
         lifting = self._global_lifting(interior, groups, tuple(u.shape[:-2]))
-        r = self._facet_terms(ut, t, context, interior, groups, inviscid=inviscid)
+        r = self._facet_terms(ut, t, context, interior, groups, inviscid=numerical)
         del interior, groups                                               # before the cell terms
         cells = self._cell_terms(u, t, ut, lifting, context, inviscid=inviscid, source=True)
         del lifting
@@ -1732,7 +1818,7 @@ class ConservationLaw(nn.Module):
         """
         L_int, L_bnd, cells = lifting
         L = L_int if not boundary or L_bnd is None else L_int.index_add(L_int.dim() - 4, cells, L_bnd)
-        return _add_fresh(self.evaluator.grad(ut).movedim(-4, -2), self._cells_value(L))
+        return self.evaluator.grad(ut).movedim(-4, -2) + self._cells_value(L)     # out of place (torch.func.vmap)
 
     def _local_lifting(self, tr, side: str, a: torch.Tensor, alpha: float, weight: float = 1.0) -> torch.Tensor:
         r"""``weight · r_f^s`` at the facet points of ``side``: ``[*batch, F, Qf, C, D]``.
@@ -1756,7 +1842,7 @@ class ConservationLaw(nn.Module):
     def _side_gradient(self, tr, side: str, ut: torch.Tensor, a: torch.Tensor, alpha: float) -> torch.Tensor:
         r"""``∇u^s + η r_f^s`` at the facet points of ``side``: ``[*batch, F, Qf, C, D]``."""
         lifting = self._local_lifting(tr, side, a, alpha, self.viscous_penalty)
-        return _add_fresh(tr.grad(ut, side).movedim(-4, -2), lifting)
+        return tr.grad(ut, side).movedim(-4, -2) + lifting
 
     def _side_viscous_flux(self, tr, side: str, ut, us, a, alpha: float, t, context, name=None, ub=None):
         r"""On one side of the facets of ``tr``: ``G(u^s, ∇u^s + η r_f^s) · n`` (interior, no ``name``) or ``B^v``.
@@ -1987,7 +2073,7 @@ class ConservationLaw(nn.Module):
         nb, C = self.space.nb, self.components
         lead = tuple(u.shape[:-2])
         blocks = u.reshape(lead + (self._n_cells, nb, C))
-        factor, scale = self._mass_factor(inverse)
+        factor, scale = self._inverse_mass_factor() if inverse else self._mass_factor(False)   # (a call's memo)
         out = torch.matmul(factor, blocks)
         if scale is not None:
             out = out * scale[:, None, None]
@@ -2125,7 +2211,8 @@ class ConservationLaw(nn.Module):
 
         For a law with viscous terms the step is ``cfl · min_K 1 / (λ_K s_K +
         c_v max(1, η / (D + 1)) ν_K s_K²)`` with ``s_K = (p + 1)(p + D) /
-        h_K``, ``λ_K`` as above (zero for a law without ``flux``), ``η`` the
+        h_K``, ``λ_K`` as above (zero for a law that overrides none of
+        ``flux``, ``numerical_flux``, ``max_speed`` and ``cell_speed``), ``η`` the
         :attr:`viscous_penalty`, ``c_v`` the class attribute
         :attr:`viscous_step_factor` and ``ν_K`` the largest ``diffusivity`` at
         the cell quadrature points and at the facet points of the cell (both
@@ -2143,7 +2230,8 @@ class ConservationLaw(nn.Module):
         ------
         NotImplementedError
             If the class overrides neither ``max_speed`` nor ``cell_speed``
-            (not required of a viscous law without ``flux``), and for a law
+            (not required of a viscous law that overrides none of ``flux``,
+            ``numerical_flux``, ``max_speed`` and ``cell_speed``), and for a law
             with viscous terms without ``diffusivity`` or without a viscous
             boundary state on a boundary group.
         TypeError
@@ -2179,10 +2267,12 @@ class ConservationLaw(nn.Module):
         margin of at least 2.4 in all these cases.
         """
         viscous = self.has_viscous
+        speeds = not viscous or any(self._overrides(name) for name in ("flux", "numerical_flux", "max_speed",
+                                                                       "cell_speed"))
         if not viscous:
             self._require_time_step()
         else:
-            if self._overrides("flux"):
+            if speeds:
                 self._require_time_step()
             if self._has_physical_viscous():
                 self._require_diffusivity()
@@ -2209,7 +2299,7 @@ class ConservationLaw(nn.Module):
                 return float(cfl) * dt.min()
             with self._viscous_scope(u, t) as context:
                 nu = self._cell_diffusivities(u, t, context)                  # [*batch, E]
-                lam = self._cell_speeds(u, t) if self._overrides("flux") else None
+                lam = self._cell_speeds(u, t) if speeds else None
             p, dim = self.degree, self.space.dim
             s = (p + 1) * (p + dim) / self._cell_size()                       # [E]
             factor = float(self.viscous_step_factor) * max(1.0, self.viscous_penalty / (dim + 1))
