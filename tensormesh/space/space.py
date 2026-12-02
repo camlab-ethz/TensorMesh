@@ -155,8 +155,9 @@ class FunctionSpace:
     NotImplementedError
         The family does not support the cell and degree (``"Lagrange"`` of
         degree >= 3 on tetrahedra, ``"N1curl"`` / ``"RT"`` of degree 0 or
-        above 4, …), or the mesh is not a single-type triangle or
-        tetrahedron mesh.
+        above 4, …), the mesh is not a single-type triangle or
+        tetrahedron mesh, or ``"Lagrange"`` on a mesh with a point
+        identification (checked before ``mesh.entities`` is built).
 
     Notes
     -----
@@ -189,6 +190,18 @@ class FunctionSpace:
     moments per edge, face or cell, numbered by ``j`` as above (see
     :class:`~tensormesh.space.families.N1curlFamily` and
     :class:`~tensormesh.space.families.RTFamily`).
+
+    *Periodic meshes.* On a mesh with a point identification
+    (``Mesh.make_periodic``, ``Mesh.identify_points``) the entities are those
+    of the quotient: an entity on a glued side carries one set of DOFs,
+    shared by the cells on both sides, in the orientation of its canonical
+    frame (vertices in ascending representative id), so that ``"N1curl"`` is
+    tangentially and ``"RT"`` normally continuous across glued facets when
+    the copies are translates; ``boundary_dofs`` sees only the facets left on
+    the boundary. Interpolation evaluates edge, face and cell functionals in
+    the entity's first cell and vertex functionals at the representative
+    point, so a function that is not periodic is interpolated as seen from
+    there. ``"Lagrange"`` is not supported on such meshes.
 
     *Degrees above 1.* :meth:`evaluator` and :meth:`trace` default to
     ``quadrature_order = 2``, which under-integrates products of ``"N1curl"``
@@ -223,6 +236,14 @@ class FunctionSpace:
     def __init__(self, mesh, family, degree: int = 1):
         fam = get_family(family) if isinstance(family, str) else family
         degree = _check_degree(degree)
+        if isinstance(fam, LagrangeFamily) and getattr(mesh, "periodic_image", None) is not None:
+            # checked before mesh.entities, which would freeze the connectivity of the mesh
+            raise NotImplementedError(
+                "'Lagrange' spaces on a mesh with a point identification (Mesh.identify_points, "
+                "Mesh.make_periodic) are not supported: their DOFs are numbered from the mesh nodes, not "
+                "from the entities of the quotient; use a family numbered through the entities ('DG', "
+                "'N1curl', 'RT', ...)"
+            )
         entities = mesh.entities                    # NotImplementedError for unsupported meshes
         element_type = mesh.default_element_type
         cell = element_type2element(element_type)
@@ -628,7 +649,11 @@ class FunctionSpace:
             cells, local = ent.edge_cell.detach().cpu(), ent.edge_local.detach().cpu()
             corners = self._corners()
             i0, i1 = self.cell.edge[local, 0], self.cell.edge[local, 1]
-            forward = corners[cells, i0] < corners[cells, i1]
+            # the canonical direction runs from the lower to the higher vertex of the entities, compared
+            # through vertex_g2l (ascending in the representative): on a mesh with identified points the
+            # corner ids themselves may compare the other way
+            g2l = ent.vertex_g2l.detach().cpu()
+            forward = g2l[corners[cells, i0]] < g2l[corners[cells, i1]]
             lo, hi = torch.where(forward, i0, i1), torch.where(forward, i1, i0)
             table = embeds(dim, 2)
             lookup = torch.full(((dim + 1) ** 2,), -1, dtype=torch.long)

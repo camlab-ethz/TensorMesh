@@ -220,6 +220,13 @@ class ConservationLaw(nn.Module):
     raise :class:`NotImplementedError`. The user functions are not called for
     a group without facets.
 
+    *Periodic meshes.* On a mesh made periodic (``Mesh.make_periodic``) a
+    glued facet is an interior facet: :attr:`interior` holds it, and its
+    numerical flux receives the point ``x`` of the minus side. ``boundary =
+    None`` covers the facets left on the boundary, a fully periodic mesh has
+    no boundary group, and ``h`` and :meth:`time_step` are unchanged (the
+    two copies of a glued facet have the same measure).
+
     *State.* The law is an :class:`torch.nn.Module` whose evaluators are
     submodules sharing one points tensor, also after casts, moves, ``type``
     (index tensors keep their dtype) and ``load_state_dict`` (which writes

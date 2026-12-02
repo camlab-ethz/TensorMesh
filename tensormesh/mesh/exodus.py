@@ -339,7 +339,10 @@ def write_exodus(mesh: Mesh, file_name: str, title: Optional[str] = None) -> Non
     (one block per element type when ``cell_data["block_id"]`` is absent).
     :attr:`~tensormesh.Mesh.point_sets` are written as node sets and
     :attr:`~tensormesh.Mesh.side_sets` as side sets. Point, cell and field
-    data are not written.
+    data are not written, nor is the point identification of a periodic mesh
+    (:attr:`~tensormesh.Mesh.periodic_image`): save the mesh object with
+    ``torch.save(mesh)`` to keep it, or call
+    :meth:`~tensormesh.Mesh.make_periodic` again after reading.
 
     Parameters
     ----------

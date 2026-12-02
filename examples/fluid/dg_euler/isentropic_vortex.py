@@ -16,6 +16,13 @@ density and pressure stay positive (``ρ ≥ 0.49``, ``p ≥ 0.37``). Every
 boundary facet is in one group whose exterior state is this exact solution,
 so the boundary treatment adds no error of its own.
 
+With ``periodic=True`` the square is a periodic box instead
+(``mesh.make_periodic([20, 0], [0, 20])``): the law has no boundary group,
+and the exact solution is the vortex wrapped into the box, ``x' = ((x − t +
+10) mod 20) − 10`` and likewise ``y'`` (on ``[−10, 10]²`` the vortex differs
+from the free stream by ``e^{−49.5}`` at the boundary). After one period,
+``t = 20``, it is back where it started.
+
 ``run(n, degree)`` meshes the square with ``n × n`` squares, each split into
 two triangles (built from connectivity, in ``float64``), projects the exact
 solution at ``t = 0`` onto the ``"DG"`` space of the given degree, steps with
@@ -29,6 +36,7 @@ Usage::
 
     python isentropic_vortex.py               # CPU
     python isentropic_vortex.py --device cuda
+    python isentropic_vortex.py --periodic --t-end 20 --degrees 2   # one period in the periodic box
 """
 import argparse
 import math
@@ -53,17 +61,29 @@ BETA = 5.0
 HALF_WIDTH = 10.0
 
 
-def exact(x: torch.Tensor, t) -> torch.Tensor:
-    r"""The conservative state ``[..., 4]`` of the vortex at points ``x [..., 2]`` and time ``t``."""
-    t = torch.as_tensor(t, dtype=x.dtype, device=x.device)
-    xp = x[..., 0] - t
-    yp = x[..., 1] - t
+def _vortex(xp: torch.Tensor, yp: torch.Tensor) -> torch.Tensor:
+    r"""The conservative state ``[..., 4]`` at the offsets ``(x', y')`` from the centre of the vortex."""
     r2 = xp * xp + yp * yp
     swirl = BETA / (2 * math.pi) * torch.exp(0.5 * (1 - r2))
     v = torch.stack([1 - swirl * yp, 1 + swirl * xp], dim=-1)
     T = 1 - (GAMMA - 1) * BETA ** 2 / (8 * GAMMA * math.pi ** 2) * torch.exp(1 - r2)
     rho = T ** (1 / (GAMMA - 1))
     return CompressibleEuler.conservative(rho, v, rho ** GAMMA, GAMMA)
+
+
+def exact(x: torch.Tensor, t) -> torch.Tensor:
+    r"""The conservative state ``[..., 4]`` of the vortex at points ``x [..., 2]`` and time ``t``."""
+    t = torch.as_tensor(t, dtype=x.dtype, device=x.device)
+    return _vortex(x[..., 0] - t, x[..., 1] - t)
+
+
+def exact_periodic(x: torch.Tensor, t) -> torch.Tensor:
+    r"""The vortex wrapped into the periodic box: ``x' = ((x − t + 10) mod 20) − 10``, likewise ``y'``."""
+    t = torch.as_tensor(t, dtype=x.dtype, device=x.device)
+    period = 2 * HALF_WIDTH
+    xp = torch.remainder(x[..., 0] - t + HALF_WIDTH, period) - HALF_WIDTH
+    yp = torch.remainder(x[..., 1] - t + HALF_WIDTH, period) - HALF_WIDTH
+    return _vortex(xp, yp)
 
 
 def square_mesh(n: int) -> Mesh:
@@ -79,8 +99,13 @@ def square_mesh(n: int) -> Mesh:
 
 
 def run(n: int, degree: int, t_end: float = 1.0, riemann: str = "hllc", cfl: float = 0.3,
-        device="cpu") -> dict:
+        device="cpu", periodic: bool = False) -> dict:
     r"""Advect the vortex to ``t_end`` on an ``n × n`` mesh with ``"DG"`` of the given degree.
+
+    With ``periodic=True`` the mesh is made periodic with the translations
+    ``(20, 0)`` and ``(0, 20)``, the law has no boundary group and the exact
+    solution is the wrapped vortex (:func:`exact_periodic`); a periodic
+    direction needs ``n >= 3``.
 
     Returns
     -------
@@ -90,10 +115,16 @@ def run(n: int, degree: int, t_end: float = 1.0, riemann: str = "hllc", cfl: flo
         int}``. ``t_end = 0`` gives ``steps = 0`` and the error of the
         projection.
     """
-    space = FunctionSpace(square_mesh(n), "DG", degree)
-    law = CompressibleEuler.from_space(space, gamma=GAMMA, riemann=riemann, conditions={"boundary": exact})
+    mesh = square_mesh(n)
+    if periodic:
+        mesh.make_periodic([2 * HALF_WIDTH, 0.0], [0.0, 2 * HALF_WIDTH])
+        solution, conditions = exact_periodic, None
+    else:
+        solution, conditions = exact, {"boundary": exact}
+    space = FunctionSpace(mesh, "DG", degree)
+    law = CompressibleEuler.from_space(space, gamma=GAMMA, riemann=riemann, conditions=conditions)
     law = law.to(device)
-    u = law.project(lambda x: exact(x, 0.0))
+    u = law.project(lambda x: solution(x, 0.0))
     stepper = SSPRK3(lambda t, u: law.rhs(u, t))
     t, steps = 0.0, 0
     while t_end - t > 1e-12 * t_end:                         # a tiny positive t_end still takes a step
@@ -103,18 +134,19 @@ def run(n: int, degree: int, t_end: float = 1.0, riemann: str = "hllc", cfl: flo
         u = stepper.step(t, u, dt)
         t += dt
         steps += 1
-    error = law.error(u, lambda x: exact(x, t_end))
+    error = law.error(u, lambda x: solution(x, t_end))
     return {"error": error.detach().to(device="cpu", dtype=torch.float64), "steps": steps,
             "n_dofs": law.n_dofs}
 
 
-def main(meshes=(16, 32), degrees=(1, 2, 3), t_end: float = 1.0, device="cpu") -> None:
-    print(f"isentropic vortex, gamma = {GAMMA}, beta = {BETA}, t_end = {t_end}, HLLC, SSPRK3, {device}")
+def main(meshes=(16, 32), degrees=(1, 2, 3), t_end: float = 1.0, device="cpu", periodic: bool = False) -> None:
+    box = "periodic box" if periodic else "exact exterior state"
+    print(f"isentropic vortex, gamma = {GAMMA}, beta = {BETA}, t_end = {t_end}, HLLC, SSPRK3, {box}, {device}")
     for degree in degrees:
         previous = None
         for n in meshes:
             start = time.perf_counter()
-            out = run(n, degree, t_end=t_end, device=device)
+            out = run(n, degree, t_end=t_end, device=device, periodic=periodic)
             seconds = time.perf_counter() - start
             error = out["error"]
             line = (f"p = {degree}  n = {n:3d}  dofs = {out['n_dofs']:6d}  steps = {out['steps']:4d}  "
@@ -131,5 +163,9 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--device", default="cpu")
     parser.add_argument("--t-end", type=float, default=1.0)
+    parser.add_argument("--periodic", action="store_true", help="the periodic box instead of exact exterior states")
+    parser.add_argument("--degrees", type=int, nargs="+", default=[1, 2, 3])
+    parser.add_argument("--meshes", type=int, nargs="+", default=[16, 32])
     args = parser.parse_args()
-    main(t_end=args.t_end, device=args.device)
+    main(meshes=tuple(args.meshes), degrees=tuple(args.degrees), t_end=args.t_end, device=args.device,
+         periodic=args.periodic)

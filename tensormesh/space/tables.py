@@ -289,8 +289,10 @@ def facet_tables(space, quadrature_order: int) -> Dict[str, torch.Tensor]:
     ``loc = EMBEDS[c]`` (canonical vertex ``a`` is local vertex ``loc[a]``,
     the code ``c`` is ``facet_embed``), in which quadrature point ``q`` is
     ``ξ_q = Σ_a λ_a(r_q) v̂_{loc[a]}`` of the mesh reference cell, so the
-    cells on both sides of a facet reach the same physical points, in the
-    same order. In the sorted reference cell the same point is
+    cells on both sides of a facet reach the same points of the facet, in the
+    same order: the same physical points, or on a periodic facet (two copies
+    glued by a point identification) translates of them. In the sorted
+    reference cell the same point is
     ``η_q = Σ_a λ_a(r_q) v̂_{s[a]}``, where ``s`` lists the vertices other than
     ``k`` (``facet_sorted_local``) in ascending order; it depends on ``k``
     only.

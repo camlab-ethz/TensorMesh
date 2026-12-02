@@ -14,6 +14,22 @@ Mesh
 .. autofunction:: tensormesh.mesh.mesh.local_facets
 
 
+Periodic meshes
+---------------
+
+:meth:`tensormesh.Mesh.make_periodic` identifies the points of opposite
+sides of a mesh that given translations map onto each other, checks that the
+glued facets are translates of each other and builds the entities of the
+quotient, in which every glued facet is an interior facet.
+:meth:`tensormesh.Mesh.identify_points` stores an identification given as a
+map of point ids, without reading coordinates, and
+:attr:`tensormesh.Mesh.periodic_image` returns it. The experimental function
+spaces and discontinuous Galerkin laws, which are numbered through the
+entities, work on such meshes unchanged; ``"Lagrange"`` spaces are not
+supported on them, and the classical assemblers and the mesh files ignore
+the identification.
+
+
 Exodus II I/O
 -------------
 
