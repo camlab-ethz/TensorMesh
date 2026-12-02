@@ -749,15 +749,18 @@ def test_couette_relaxation():
     assert float(unperturbed.norm()) < 3 * float(clean.norm()), "the exact solution is not kept"
 
 
-# catches (7.2 b, test 6): Couette not converging at p + 1 from the projected exact solution over 0.25 tau_d, or a
-# discrete steady state that hides the scheme (the state must change); rates measured on the verifier's mock
+# catches (7.2 b as amended by 8.8, test 6): Couette not converging at p + 1 from the projected exact solution, or a
+# discrete steady state that hides the scheme (the state must change). Run to 0.05 tau_d (cfl 1.0 at p = 2) to keep
+# CI short (8.8: 29 s instead of about 300 s on two threads at p = 2); rates measured on the implementation at that
+# time (job 4090528), the default 0.25 tau_d gave 2.436 and 3.260 on the verifier's mock
 @needs_periodic
-@pytest.mark.parametrize("p, measured", [(1, 2.436), (2, 3.260)])
-def test_couette_rates(p, measured):
+@pytest.mark.parametrize("p, measured, cfl", [(1, 2.463, 0.5), (2, 3.381, 1.0)])
+def test_couette_rates(p, measured, cfl):
     errors = []
+    t_end = 0.05 * couette_example().TAU_D
     for n in (2, 4):
         e0 = couette_run(n, p, t_end=0.0)["error"]
-        e = couette_run(n, p)["error"]
+        e = couette_run(n, p, t_end=t_end, cfl=cfl)["error"]
         assert float((e - e0).abs().max()) > 1e-3 * float(e0.abs().max()), "the state did not change"
         errors.append(float(e.norm()))
     check_rate(V.rate(*errors), measured, "Couette, p = %d, errors %s" % (p, errors))
