@@ -2495,6 +2495,16 @@ def port_reference(mesh, cell_dofs, n_dofs, facets, mode, order=2, points=None, 
     return facet_place_vector(local, cell_dofs, t["cells"], n_dofs), m
 
 
+def projection_norm(T, c, free):
+    """m_P = c_F^T T_FF^-1 c_F of unit 8.0 (the norm of the discrete mode a port's source launches) by a dense
+    solve in float64: ``T`` a SparseMatrix or a dense [N, N] port operator, ``c`` [N] the port vector, ``free`` a
+    bool mask [N] of the port's free DOFs."""
+    T = T if isinstance(T, torch.Tensor) else dense(T)
+    c = c.detach().cpu().to(DT)
+    free = torch.as_tensor(free).cpu()
+    return c[free] @ torch.linalg.solve(T.detach().cpu().to(DT)[free][:, free], c[free])
+
+
 def guide_facets(mesh, L, axis, frame=None, tol=1e-9):
     """(port1, port2, walls) of a straight guide: ascending ids of the boundary facets whose corners all lie on
     y_axis = 0, all on y_axis = L, and the others; y = Q^T (x - b) with frame = (Q, b), else y = x. Never an exact
@@ -2543,12 +2553,14 @@ def two_port_hand_made(mesh, port1, port2, walls, mode, k0s, gammas, eps_cell=No
     and 3 (tested there), N1curl of ``degree`` (default 1, the lowest order), every quadrature order the default
     of its assembler (max(1, 2 degree)): S = int curl E . curl F; M = int eps E . F with eps per cell
     (element_data; 1 without eps_cell) times mass_scale; T_p = int_p (n x E) . (n x F) on the tensors of S;
-    c_p = int_p (n x e) . (n x F) with e = mode at the facet assembler's points and m_p = sum FxW |n x e|^2 there;
-    tangential E zero on the walls (Condenser with zero values). For each (k0, gamma): A = S - k0^2 M +
-    gamma (T_1 + T_2), b = 2 gamma c_1 (unit incident amplitude), S11 = (E . c_1) / m_1 - 1, S21 = (E . c_2) / m_2.
+    c_p = int_p (n x e) . (n x F) with e = mode at the facet assembler's points; m_p = c_F^T T_FF^-1 c_F, the norm
+    of the discrete mode the source launches (unit 8.0), by a dense solve on the port's free DOFs F (those on the
+    closure of its facets, boundary_mask, minus those of the walls); tangential E zero on the walls (Condenser with
+    zero values). For each (k0, gamma): A = S - k0^2 M + gamma (T_1 + T_2), b = 2 gamma c_1 (unit incident
+    amplitude), S11 = (E . c_1) / m_1 - 1, S21 = (E . c_2) / sqrt(m_1 m_2) (E is zero on the walls, so E . c =
+    E_F . c_F; the general S21 of two ports with equal gamma, which is (E . c_2) / m_2 when m_1 = m_2).
     Returns (S11, S21) complex128 [n], differentiable in eps_cell."""
     from tensormesh.operator import Condenser
-    D = mesh.entities.dim
     V = api("FunctionSpace")(mesh, family="N1curl", degree=degree)
     fields = [sfield("E", "F")]
     vol = form_class(fields, forward=_curlcurl).from_spaces({"E": V})
@@ -2559,14 +2571,15 @@ def two_port_hand_made(mesh, port1, port2, walls, mode, k0s, gammas, eps_cell=No
         M = vol(func=lambda E, F, epsc: mass_scale * epsc * (E * F).sum(), element_data={"epsc": eps_cell})
     tm = facet_form_class(fields, forward=_tangential_mass)
     ro = facet_form_class(fields, forward_vector=_port_readout)
+    on_walls = vol.layout.boundary_mask("E", selector=torch.as_tensor(walls)).cpu()
     T, c, m = [], [], []
     for p in (port1, port2):
         T.append(tm.from_assembler(vol, facets=p)(like=S))
         bnd = ro.from_assembler(vol, facets=p)
         e = mode(bnd.x).to(DT)
         c.append(bnd.assemble_vector(quadrature_data={"ep": e}))
-        te = tangential(bnd.normal, e)
-        m.append((bnd.FxW * (te * te if D == 2 else (te * te).sum(-1))).sum())
+        free = vol.layout.boundary_mask("E", selector=torch.as_tensor(p)).cpu() & ~on_walls
+        m.append(projection_norm(T[-1], c[-1], free))
     cond = Condenser(vol.layout.boundary_mask("E", selector=torch.as_tensor(walls)))
     S11, S21 = [], []
     for k0, g in zip(k0s, gammas):
@@ -2574,7 +2587,7 @@ def two_port_hand_made(mesh, port1, port2, walls, mode, k0s, gammas, eps_cell=No
         A_, b_ = cond(A, (2 * g) * c[0].to(torch.complex128))
         E = cond.recover(A_.solve(b_, method="lu"))
         S11.append((E @ c[0].to(E.dtype)) / m[0] - 1)
-        S21.append((E @ c[1].to(E.dtype)) / m[1])
+        S21.append((E @ c[1].to(E.dtype)) / torch.sqrt(m[0] * m[1]))
     return torch.stack(S11).to(torch.complex128), torch.stack(S21).to(torch.complex128)
 
 

@@ -6,8 +6,11 @@ Every expected value comes from
 
 * the port matrix: the integrand (n x E) . (n x F) written by hand on ``SpaceFacetAssembler`` (unit 3), and
   ``TangentialMass`` with gamma = 1 (pinned in test_forms.py);
-* vector and norm: my dense reference on facets (``_reference.port_reference``: my facet geometry, curved measure,
-  outward normal and Whitney basis of the cell behind each facet, at the library rule of the port's order);
+* vector and profile_norm: my dense reference on facets (``_reference.port_reference``: my facet geometry, curved
+  measure, outward normal and Whitney basis of the cell behind each facet, at the library rule of the port's order);
+  norm (unit 8.0, the norm of the launched discrete mode): the dense ``c_F^T T_FF^-1 c_F`` of my facet matrix on
+  the port's free DOFs (``_reference.projection_norm``), with ``dirichlet=False`` (every DOF on the closure of the
+  port's facets free) where a test pins the set;
 * matrix, source and amplitude: the products and dtype rules of 2.2 and item 10.4 written out;
 * the profiles: my own TE_mn (``_reference.te_profile``) and smooth fields with a normal part; rectangular_te is
   checked against my evaluation of the formula of 2.2 and by finite differences of its own values;
@@ -128,7 +131,8 @@ def full_trace_vector(mesh, V, facets, mode, order=2):
 # catches (2.2, test 4): a port vector or norm built from the full profile e instead of n x e (the profile has a
 # normal part here: the control shows it matters), the trace of another cell, the inward normal (the 2-D sign),
 # FxW without the curved measure, the mode evaluated at other points than those of the port's rule, a vector of
-# another length, dtype or device, a norm that is not a 0-d tensor; against my dense reference on facets, facets
+# another length, dtype or device, a norm that is not a 0-d tensor; profile_norm against my dense reference on facets
+# and norm against my dense c_F^T T_FF^-1 c_F (unit 8.0; the analytic norm, or T over other DOFs, is caught), facets
 # given as shuffled ids, 2-D and 3-D, straight and curved
 @pytest.mark.parametrize("name", ["tri", "tri6c", "tet", "tet10c"])
 def test_vector_and_norm_against_my_reference(name):
@@ -137,21 +141,26 @@ def test_vector_and_norm_against_my_reference(name):
     V = space(name, "N1curl", 1)
     facets = shuffled_side(mesh, 413)
     mode = smooth_mode(D, 414)
-    port = WP(n1_volume(V), facets, mode)
+    port = WP(n1_volume(V), facets, mode, dirichlet=False)
     c_ref, m_ref = R.port_reference(mesh, V.cell_dofs, V.n_dofs, facets, mode)
-    c, m = port.vector, port.norm
+    c, m = port.vector, port.profile_norm
     assert isinstance(c, torch.Tensor) and c.dtype == DT and tuple(c.shape) == (V.n_dofs,) and c.device.type == "cpu"
     assert isinstance(m, torch.Tensor) and m.dtype == DT and m.dim() == 0
     close(c, c_ref, what="port.vector", **TIGHT)
-    close(m, m_ref, what="port.norm", **TIGHT)
+    close(m, m_ref, what="port.profile_norm", **TIGHT)
+    mP_ref = R.projection_norm(hand_tangential_mass(V, facets)(), c_ref, V.boundary_dofs(facets))
+    assert port.norm.dtype == DT and port.norm.dim() == 0
+    close(port.norm, mP_ref, what="port.norm = c_F^T T_FF^-1 c_F", **TIGHT)
+    assert float(port.norm) <= float(m_ref) * (1 + 1e-12)
     full = full_trace_vector(mesh, V, facets, mode)
     assert float((full - c_ref).abs().max()) > 1e-2 * float(c_ref.abs().max()), "control: the normal part matters"
 
 
 # catches (2.2, item 10.12): a port that uses the normal part of the profile: e and e + s n (s varying along the
-# facets) must give the same vector, norm, source and amplitude -- tensor profiles at the port's points with my own
-# normal (on curved facets the normal varies along each facet) in 2-D and 3-D, and callables on the planar port of a
-# rotated box with its exact normal, 2-D and 3-D
+# facets) must give the same vector, norms, Dirichlet DOFs, source and amplitude -- tensor profiles at the port's
+# points with my own normal (on curved facets the normal varies along each facet) in 2-D and 3-D (dirichlet=False: a
+# tensor profile cannot be evaluated on the rim), and callables on the planar port of a rotated box with its exact
+# normal, 2-D and 3-D (the rim inferred from both)
 @pytest.mark.parametrize("case", ["tri6c", "tet10c", "box-2d", "box-3d"])
 def test_the_normal_part_of_the_profile_is_ignored(case):
     gen = torch.Generator().manual_seed(415)
@@ -175,11 +184,13 @@ def test_the_normal_part_of_the_profile_is_ignored(case):
         x, nrm = geo["x"], geo["normal"]
         e1 = smooth_mode(D, 418)(x)
         e2 = e1 + (torch.sin(3 * x[..., 0]) + 1.5)[..., None] * nrm
-        p1, p2 = WP(n1_volume(V), facets, e1), WP(n1_volume(V), facets, e2)
+        p1, p2 = WP(n1_volume(V), facets, e1, dirichlet=False), WP(n1_volume(V), facets, e2, dirichlet=False)
         close(p1.x, x, what="control: the port's points are my facet points", **TIGHT)
         assert float((e2 - e1).abs().max()) > 0.5, "control: a large normal part"
     close(p2.vector, p1.vector, what="vector with a normal part", **TIGHT)
     close(p2.norm, p1.norm, what="norm with a normal part", **TIGHT)
+    close(p2.profile_norm, p1.profile_norm, what="profile_norm with a normal part", **TIGHT)
+    assert torch.equal(p2.dirichlet, p1.dirichlet)
     close(p2.source(0.3 + 2j, 0.7), p1.source(0.3 + 2j, 0.7), what="source with a normal part", **TIGHT)
     E = complex_vector(gen, 3, V.n_dofs)
     close(p2.amplitude(E), p1.amplitude(E), what="amplitude with a normal part", **TIGHT)
@@ -290,11 +301,12 @@ def test_matrix_and_source_on_a_float32_port(name):
 # ======================================================================================
 # test 4: amplitude
 # ======================================================================================
-# catches (2.2, item 10.10, test 4): an amplitude that conjugates E (vdot), that is not normalised by the norm or
-# is normalised by the integral of |e|^2 of the full profile (the profile has a normal part here), that is not
-# linear in complex combinations, that does not batch over leading axes, that promotes otherwise than
-# promote_types(E.dtype, c.dtype) (also on a float32 port), that accepts integer, bool, non-tensor, 0-d or wrongly
-# sized E (TypeError / ValueError)
+# catches (2.2, item 10.10, test 4, unit 8.0): an amplitude that conjugates E (vdot), that is not normalised by the
+# norm of the launched discrete mode (the analytic norm, or the integral of |e|^2 of the full profile: the profile
+# has a normal part here), that reads E at DOFs outside the port's free ones (the Dirichlet DOFs given here carry
+# random values of E), that is not linear in complex combinations, that does not batch over leading axes, that
+# promotes otherwise than promote_types(E.dtype, c.dtype) (also on a float32 port), that accepts integer, bool,
+# non-tensor, 0-d or wrongly sized E (TypeError / ValueError)
 @pytest.mark.parametrize("name", ["tri6c", "tet"])
 def test_amplitude(name):
     mesh = R.fixture(name)
@@ -302,27 +314,37 @@ def test_amplitude(name):
     V = space(name, "N1curl", 1)
     facets = mesh.entities.side_set_facets("boundary_part").cpu()
     mode = smooth_mode(D, 424)
-    port = WP(n1_volume(V), facets, mode)
+    on_port = V.boundary_dofs(facets)
+    given = torch.zeros(V.n_dofs, dtype=torch.bool)
+    given[torch.nonzero(on_port).reshape(-1)[::4]] = True                 # every fourth DOF of the port Dirichlet
+    port = WP(n1_volume(V), facets, mode, dirichlet=given)
+    assert torch.equal(port.dirichlet, given)
+    free = on_port & ~given
     c_ref, m_ref = R.port_reference(mesh, V.cell_dofs, V.n_dofs, facets, mode)
+    mP_ref = R.projection_norm(hand_tangential_mass(V, facets)(), c_ref, free)
+    cF_ref = torch.where(free, c_ref, torch.zeros_like(c_ref))
     gen = torch.Generator().manual_seed(425)
     N = V.n_dofs
     E = complex_vector(gen, N)
     a = port.amplitude(E)
     assert a.dtype == torch.complex128 and a.dim() == 0
-    close(a, (E @ c_ref.to(E.dtype)) / m_ref, what="(E . c) / m without conjugation", **TIGHT)
-    assert abs(complex(a) - complex((E.conj() @ c_ref.to(E.dtype)) / m_ref)) > 1e-3 * abs(complex(a)), \
+    close(a, (E @ cF_ref.to(E.dtype)) / mP_ref, what="(E_F . c_F) / m_P without conjugation", **TIGHT)
+    assert abs(complex(a) - complex((E.conj() @ cF_ref.to(E.dtype)) / mP_ref)) > 1e-3 * abs(complex(a)), \
         "control: conjugation matters"
+    assert abs(complex(a) - complex((E @ c_ref.to(E.dtype)) / mP_ref)) > 1e-3 * abs(complex(a)), \
+        "control: the Dirichlet DOFs matter"
+    assert abs(float(mP_ref) - float(m_ref)) > 1e-3 * float(m_ref), "control: m_P is not the analytic norm"
     E3 = complex_vector(gen, 3, 2, N)
     a3 = port.amplitude(E3)
     assert tuple(a3.shape) == (3, 2)
-    close(a3, (E3 @ c_ref.to(E3.dtype)) / m_ref, what="batched amplitude", **TIGHT)
+    close(a3, (E3 @ cF_ref.to(E3.dtype)) / mP_ref, what="batched amplitude", **TIGHT)
     E1, E2 = complex_vector(gen, N), complex_vector(gen, N)
     al, be = 0.3 - 1.1j, -2.0 + 0.5j
     close(port.amplitude(al * E1 + be * E2), al * port.amplitude(E1) + be * port.amplitude(E2), what="linearity", **TIGHT)
     Er = torch.randn(N, generator=gen, dtype=DT)
     for E_in, dtype in ((Er, DT), (Er.float(), DT), (Er.to(torch.complex64), torch.complex128)):
         assert port.amplitude(E_in).dtype == dtype, (E_in.dtype, port.amplitude(E_in).dtype)
-    close(port.amplitude(Er.float()), (Er.float().double() @ c_ref) / m_ref, what="float32 E", **TIGHT)
+    close(port.amplitude(Er.float()), (Er.float().double() @ cF_ref) / mP_ref, what="float32 E", **TIGHT)
     for bad in (Er.long(), Er > 0, Er.int(), Er.tolist()):
         with pytest.raises(TypeError):
             port.amplitude(bad)
@@ -394,8 +416,9 @@ def volume_for(decl):
 # catches (2.2, item 10.2, test 4): the port's field at a wrong offset in a two-field layout (the H(curl) field
 # second), internal names that collide with the fields of asm (a data key or test name e, f, g or gamma, a matrix
 # assembled with scalar_data gamma, a test name n of another field of a volume assembler, which a facet assembler
-# built with the same test names rejects), n_dofs of the field instead of the layout: vector, norm, operator,
-# matrix, source and amplitude against my reference placed at the field's offset
+# built with the same test names rejects), n_dofs of the field instead of the layout: vector, norms, operator,
+# matrix, source and amplitude against my reference placed at the field's offset (norm and amplitude with every
+# DOF on the closure of the port's facets free, dirichlet=False)
 @pytest.mark.parametrize("case", list(DECLARATIONS))
 @pytest.mark.parametrize("name", ["tri", "tet"])
 def test_fields_names_and_offsets(case, name):
@@ -406,7 +429,8 @@ def test_fields_names_and_offsets(case, name):
     vol = volume_for(decl).from_spaces(spaces)
     K = vol()
     mode = smooth_mode(D, 440)
-    port = WP(vol, "boundary_part", mode) if field is None else WP(vol, "boundary_part", mode, field=field)
+    port = WP(vol, "boundary_part", mode, dirichlet=False) if field is None else \
+        WP(vol, "boundary_part", mode, field=field, dirichlet=False)
     pf = field or decl[0][0]
     Vp = spaces[pf]
     off, N = vol.layout.offsets[pf], vol.layout.n_dofs
@@ -416,15 +440,20 @@ def test_fields_names_and_offsets(case, name):
     full[off:off + Vp.n_dofs] = c_ref
     assert port.n_dofs == N and tuple(port.vector.shape) == (N,)
     close(port.vector, full, what="vector at offset %d" % off, **TIGHT)
-    close(port.norm, m_ref, what="norm", **TIGHT)
+    close(port.profile_norm, m_ref, what="profile_norm", **TIGHT)
+    T_ref = R.dense(hand_tangential_mass(Vp, facets)())
+    free = Vp.boundary_dofs(facets)
+    mP_ref = R.projection_norm(T_ref, c_ref, free)
+    close(port.norm, mP_ref, what="norm", **TIGHT)
     block = torch.zeros(N, N, dtype=DT)
-    block[off:off + Vp.n_dofs, off:off + Vp.n_dofs] = R.dense(hand_tangential_mass(Vp, facets)())
+    block[off:off + Vp.n_dofs, off:off + Vp.n_dofs] = T_ref
     close(R.dense(port.operator(like=K)), block, what="operator(like=K) at the offset", **TIGHT)
     close(R.dense(port.operator()), block, what="operator() at the offset", **TIGHT)
     close(R.dense(port.matrix(2j, like=K)), 2j * block, what="matrix(2j, like=K)", **TIGHT)
     close(port.source(1j), 2j * full, what="source(1j)", **TIGHT)
     E = complex_vector(torch.Generator().manual_seed(441), N)
-    close(port.amplitude(E), (E[off:off + Vp.n_dofs] @ c_ref.to(E.dtype)) / m_ref, what="amplitude", **TIGHT)
+    close(port.amplitude(E), (E[off:off + Vp.n_dofs][free] @ c_ref[free].to(E.dtype)) / mP_ref, what="amplitude",
+          **TIGHT)
 
 
 # catches (item 10.12): a port that only accepts SpaceAssembler, or that takes the facets (or the quadrature order)
@@ -444,7 +473,9 @@ def test_a_port_on_a_facet_assembler(name):
     c_ref, m_ref = R.port_reference(mesh, V.cell_dofs, V.n_dofs, facets, mode)
     assert torch.equal(pb.facets.cpu(), facets)
     close(pb.vector, c_ref, what="vector of a port on a facet assembler", **TIGHT)
-    close(pb.norm, m_ref, what="norm", **TIGHT)
+    close(pb.profile_norm, m_ref, what="profile_norm", **TIGHT)
+    close(pb.norm, pv.norm, what="norm", **TIGHT)
+    assert torch.equal(pb.dirichlet, pv.dirichlet)
     close(R.dense(pb.operator()), R.dense(pv.operator()), what="operator", **TIGHT)
 
 
@@ -455,7 +486,8 @@ def test_a_port_on_a_facet_assembler(name):
 # precision), a callable mode returning float32 on a float64 port not converted (tangential of a float64 normal and a
 # float32 profile raises), a tensor mode that is required to be the port's dtype, a profile given as a NumPy array or
 # a nested list rejected (item 11.3: they are converted); against my reference with the given values (rtol 1e-6 for
-# the float32-rounded callable -- my points and the port's agree to round-off only -- and for the list)
+# the float32-rounded callable -- my points and the port's agree to round-off only -- and for the list); tensor
+# profiles with dirichlet=False (unit 8.0: a tensor cannot be evaluated on the rim of a 3-D port)
 @pytest.mark.parametrize("name", ["tri6c", "tet"])
 def test_tensor_modes_and_float32_callables(name):
     mesh = R.fixture(name)
@@ -466,26 +498,26 @@ def test_tensor_modes_and_float32_callables(name):
     gen = torch.Generator().manual_seed(444)
     e_t = torch.randn(geo["x"].shape, generator=gen, dtype=DT)
     for given in (e_t, e_t.float()):
-        port = WP(n1_volume(V), facets, given)
+        port = WP(n1_volume(V), facets, given, dirichlet=False)
         c_ref, m_ref = R.port_reference(mesh, V.cell_dofs, V.n_dofs, facets, given.double())
         assert port.vector.dtype == DT
         close(port.vector, c_ref, what="tensor mode %s" % given.dtype, **TIGHT)
-        close(port.norm, m_ref, what="norm, tensor mode %s" % given.dtype, **TIGHT)
+        close(port.profile_norm, m_ref, what="profile_norm, tensor mode %s" % given.dtype, **TIGHT)
     c_ref, m_ref = R.port_reference(mesh, V.cell_dofs, V.n_dofs, facets, e_t)
-    port = WP(n1_volume(V), facets, e_t.numpy())                   # item 11.3: a NumPy array is converted
+    port = WP(n1_volume(V), facets, e_t.numpy(), dirichlet=False)  # item 11.3: a NumPy array is converted
     assert port.vector.dtype == DT
     close(port.vector, c_ref, what="a NumPy float64 profile", **TIGHT)
-    close(port.norm, m_ref, what="norm, a NumPy float64 profile", **TIGHT)
-    port = WP(n1_volume(V), facets, e_t.tolist())                  # item 11.3: a nested list is converted (its
-    assert port.vector.dtype == DT                                 # precision on the way is not specified: 1e-6)
+    close(port.profile_norm, m_ref, what="profile_norm, a NumPy float64 profile", **TIGHT)
+    port = WP(n1_volume(V), facets, e_t.tolist(), dirichlet=False)  # item 11.3: a nested list is converted (its
+    assert port.vector.dtype == DT                                  # precision on the way is not specified: 1e-6)
     close(port.vector, c_ref, rtol=1e-6, atol=1e-7, what="a nested-list profile")
-    close(port.norm, m_ref, rtol=1e-6, atol=1e-7, what="norm, a nested-list profile")
+    close(port.profile_norm, m_ref, rtol=1e-6, atol=1e-7, what="profile_norm, a nested-list profile")
     mode = smooth_mode(D, 445)
     port = WP(n1_volume(V), facets, lambda x: mode(x).float())
     c_ref, m_ref = R.port_reference(mesh, V.cell_dofs, V.n_dofs, facets, lambda x: mode(x).float().double())
-    assert port.vector.dtype == DT and port.norm.dtype == DT
+    assert port.vector.dtype == DT and port.norm.dtype == DT and port.profile_norm.dtype == DT
     close(port.vector, c_ref, rtol=1e-6, atol=1e-7, what="callable returning float32")
-    close(port.norm, m_ref, rtol=1e-6, atol=1e-7, what="norm, callable returning float32")
+    close(port.profile_norm, m_ref, rtol=1e-6, atol=1e-7, what="profile_norm, callable returning float32")
 
 
 def moved_points(mesh, amplitude=0.04):
@@ -496,6 +528,7 @@ def moved_points(mesh, amplitude=0.04):
 # one of several private assemblers), that does not re-evaluate a callable mode at the new points, that drops a
 # tensor mode or does not cast it to a new precision, points=None that ignores an in-place change of mesh.points,
 # attributes x / normal / FxW that are snapshots; update_points returns None; against my reference at the new points
+# (profile_norm, and norm against my dense c_F^T T_FF^-1 c_F there with every port DOF free, dirichlet=False)
 @pytest.mark.parametrize("name", ["tri6c", "tet"])
 def test_update_points(name):
     mesh = R.fresh(name)                         # its points are changed in place below
@@ -503,29 +536,33 @@ def test_update_points(name):
     V = FS(mesh, "N1curl", 1)
     vol = n1_volume(V)
     facets = shuffled_side(mesh, 446)
+    free = V.boundary_dofs(facets)
     mode = smooth_mode(D, 447)
     geo0 = R.facet_geometry(mesh, facets, R.library_facet_rule(D, 2))
     e_t = mode(geo0["x"])
-    port, tport, cport = WP(vol, facets, mode), WP(vol, facets, e_t), WP(vol, facets, mode)
+    port, tport, cport = (WP(vol, facets, mode, dirichlet=False), WP(vol, facets, e_t, dirichlet=False),
+                          WP(vol, facets, mode, dirichlet=False))
     p1 = moved_points(mesh)
     assert port.update_points(p1) is None
     c_ref, m_ref = R.port_reference(mesh, V.cell_dofs, V.n_dofs, facets, mode, points=p1)
     close(port.vector, c_ref, what="vector after update_points (callable re-evaluated)", **TIGHT)
-    close(port.norm, m_ref, what="norm after update_points", **TIGHT)
+    close(port.profile_norm, m_ref, what="profile_norm after update_points", **TIGHT)
+    hand = hand_tangential_mass(V, facets)
+    close(port.norm, R.projection_norm(hand(points=p1), c_ref, free), what="norm after update_points", **TIGHT)
     c_old, _ = R.port_reference(mesh, V.cell_dofs, V.n_dofs, facets, mode)
     assert float((c_ref - c_old).abs().max()) > 1e-3 * float(c_old.abs().max()), "control: the points matter"
     geo1 = R.facet_geometry(mesh, facets, R.library_facet_rule(D, 2), points=p1)
     close(port.x, geo1["x"], what="port.x follows", **TIGHT)
     close(port.normal, geo1["normal"], what="port.normal follows", **TIGHT)
     close(port.FxW, geo1["FxW"], what="port.FxW follows", **TIGHT)
-    hand = hand_tangential_mass(V, facets)
     close(R.dense(port.operator()), R.dense(hand(points=p1)), what="operator() after update_points", **TIGHT)
     tport.update_points(p1)
     c_t, m_t = R.port_reference(mesh, V.cell_dofs, V.n_dofs, facets, e_t, points=p1)
     close(tport.vector, c_t, what="a tensor mode is kept", **TIGHT)
-    close(tport.norm, m_t, what="norm, tensor mode", **TIGHT)
+    close(tport.profile_norm, m_t, what="profile_norm, tensor mode", **TIGHT)
     tport.update_points(p1.float())
     assert tport.dtype == torch.float32 and tport.vector.dtype == torch.float32 and tport.norm.dtype == torch.float32
+    assert tport.profile_norm.dtype == torch.float32
     close(tport.vector, c_t, rtol=1e-4, atol=1e-5, what="a tensor mode cast to float32")
     p2 = moved_points(mesh, amplitude=-0.03)
     with torch.no_grad():
@@ -533,7 +570,9 @@ def test_update_points(name):
     assert cport.update_points() is None
     c2, m2 = R.port_reference(mesh, V.cell_dofs, V.n_dofs, facets, mode)
     close(cport.vector, c2, what="update_points() after an in-place change of mesh.points", **TIGHT)
-    close(cport.norm, m2, what="norm after an in-place change", **TIGHT)
+    close(cport.profile_norm, m2, what="profile_norm after an in-place change", **TIGHT)
+    close(cport.norm, R.projection_norm(hand_tangential_mass(V, facets)(), c2, free),
+          what="norm after an in-place change", **TIGHT)
     close(R.dense(cport.operator()), R.dense(hand_tangential_mass(V, facets)()),
           what="operator() after an in-place change", **TIGHT)
     top = float(mesh.points[:, 0].max()) + 1.0
@@ -561,10 +600,10 @@ def test_the_port_does_not_follow_its_assembler(name):
     close(R.dense(port.operator()), T0, rtol=1e-14, atol=1e-14, what="operator() after asm.update_points and asm.float()")
 
 
-# catches (2.2, items 10.5, 10.12): vector or norm detached from the points (computed under no_grad or from detached
-# geometry), the mode evaluated at detached points; gradients of the norm and of w . vector with respect to the
-# points against central finite differences of the port itself (update_points at p +- h d, h = 1e-6: measured
-# agreement 1e-9 relative, tolerance 1e-6)
+# catches (2.2, items 10.5, 10.12, unit 8.0): vector or norm detached from the points (computed under no_grad or from
+# detached geometry), the mode evaluated at detached points; gradients of the norm (of the launched discrete mode,
+# through the face solve) and of w . vector with respect to the points against central finite differences of the
+# port itself (update_points at p +- h d, h = 1e-6: measured agreement 1e-9 relative, tolerance 1e-6)
 @pytest.mark.parametrize("name", ["tri6c", "tet"])
 def test_gradients_with_respect_to_the_points(name):
     mesh = R.fixture(name)
@@ -612,7 +651,7 @@ def test_quadrature_order(name):
         assert port.x.shape[1] == sizes[order], (kwargs, tuple(port.x.shape))
         c_ref, m_ref = R.port_reference(mesh, V.cell_dofs, V.n_dofs, facets, mode, order=order)
         close(port.vector, c_ref, what="vector at order %d" % order, **TIGHT)
-        close(port.norm, m_ref, what="norm at order %d" % order, **TIGHT)
+        close(port.profile_norm, m_ref, what="profile_norm at order %d" % order, **TIGHT)
     VP = space(name, "Lagrange", 2)
     two = volume_for([("p", "q", "Lagrange"), ("E", "F", "N1curl")]).from_spaces({"p": VP, "E": V}, quadrature_order=2)
     port = WP(two, facets, mode, field="E")
@@ -620,7 +659,7 @@ def test_quadrature_order(name):
     c_ref, m_ref = R.port_reference(mesh, V.cell_dofs, V.n_dofs, facets, mode, order=4)
     off = two.layout.offsets["E"]
     close(port.vector[off:], c_ref, what="vector at order 4 next to a P2 field", **TIGHT)
-    close(port.norm, m_ref, what="norm at order 4 next to a P2 field", **TIGHT)
+    close(port.profile_norm, m_ref, what="profile_norm at order 4 next to a P2 field", **TIGHT)
 
 
 # catches (item 10.5): attributes that are not those of the private facet assembler -- facets not in the given order

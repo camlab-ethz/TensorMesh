@@ -9,14 +9,20 @@
   integrand, so the probe's verdict, cached per code object, kind of form,
   precision and ``complex_basis`` in each port's own assembler, holds for
   all of them; a change of precision probes again.
-* ``update_points`` keeps the previous points, vector and norm when the new
+* ``update_points`` keeps the previous points, vector and norms when the new
   profile fails its checks.
 * With points that require grad (nothing geometric is cached), the profile
-  and the norm read the points ``x`` once and the facet frame (weights and
-  normals) once; the shape check of a profile reads no geometry.
+  and the norms read the points ``x`` once and the facet frame (weights and
+  normals) once (the face solve of unit 8.0 reuses that frame); the shape
+  check of a profile reads no geometry.
 * The norm check is relative: a profile whose tangential part is non-zero
   but negligible to round-off raises; one just above the threshold does
   not.
+
+Unit 8.0 (the norm of the launched discrete mode) evaluates a callable
+profile once more at construction, on the rim edges of a 3-D port, unless
+``dirichlet`` is given: the tests below that count calls or build profiles of
+the shape of ``port.x`` pass ``dirichlet`` or a profile valid at any points.
 * The coefficients of ``matrix`` and ``source``: NumPy scalars count like
   Python numbers, a 0-d integer tensor with its own dtype.
 * The port does not follow the assembler it was built on (``update_points``,
@@ -151,11 +157,13 @@ def test_update_points_keeps_the_port_on_failure(setup):
             return torch.zeros_like(x)                                  # no tangential part
         return mode(x)
 
-    port = WavePort(TimeHarmonicMaxwell.from_spaces({"E": V}), "port1", flaky)
-    x, vector, norm = port.x.clone(), port.vector, port.norm
+    # dirichlet given: the construction evaluates the profile once, at port.x (no rim inference)
+    port = WavePort(TimeHarmonicMaxwell.from_spaces({"E": V}), "port1", flaky, dirichlet="pec")
+    assert len(calls) == 1
+    x, vector, norm, profile_norm = port.x.clone(), port.vector, port.norm, port.profile_norm
     with pytest.raises(ValueError):
         port.update_points(mesh.points * 1.5)
-    assert port.vector is vector and port.norm is norm
+    assert port.vector is vector and port.norm is norm and port.profile_norm is profile_norm
     _close(port.x, x)
     assert port._asm._evaluators[0].points is mesh.points               # back on the points it held
 
@@ -179,20 +187,23 @@ def test_geometry_read_once_with_points_that_require_grad(setup, monkeypatch):
     monkeypatch.setattr(TraceEvaluator, "x", property(counted_x))
     points = mesh.points.clone().requires_grad_(True)
     port.update_points(points)
-    # x once for the profile; the frame once for the norm and once inside the assembly of the vector
+    # x once for the profile; the frame once for the norms (the face solve reuses it) and once inside the
+    # assembly of the vector
     assert len(points_read) <= 1 and len(frames) <= 2, (len(points_read), len(frames))
     _close(port.vector.detach(), reference.vector)
     _close(port.norm.detach(), reference.norm)
-    grad, = torch.autograd.grad(port.norm + port.vector.sum(), points)
+    _close(port.profile_norm.detach(), reference.profile_norm)
+    grad, = torch.autograd.grad(port.norm + port.profile_norm + port.vector.sum(), points)
     assert torch.isfinite(grad).all() and grad.abs().max() > 0
-    # built on points that require grad with a tensor profile: its shape check reads no points, and the
-    # frame is computed once for the norm, once by the probe and once by the assembly of the vector
+    # built on points that require grad with a tensor profile (dirichlet given: a tensor cannot be evaluated on
+    # the rim): its shape check reads no points, and the frame is computed once for the norms, once by the probe
+    # and once by the assembly of the vector
     profile = mode(reference.x).detach()
     vol = TimeHarmonicMaxwell.from_spaces({"E": V})
     vol.update_points(points)
     frames.clear()
     points_read.clear()
-    WavePort(vol, "port1", profile)
+    WavePort(vol, "port1", profile, dirichlet="pec")
     assert len(points_read) == 0 and len(frames) <= 3, (len(points_read), len(frames))
 
 
@@ -201,14 +212,18 @@ def test_norm_check_is_relative(setup):
     vol = TimeHarmonicMaxwell.from_spaces({"E": V})
     port = WavePort(vol, "port1", mode)
     n = port.normal
+    # port1 is planar with one normal: the profile below is valid at any points (it is also evaluated on the rim)
+    assert float((n - n[:1, :1]).abs().max()) < 1e-15
+    n0 = n[0, 0]
 
     def tilted(delta):
-        return lambda x: n + delta * mode(x)                              # mostly normal
+        return lambda x: n0.to(x).expand_as(x) + delta * mode(x)          # mostly normal
 
     with pytest.raises(ValueError):
         WavePort(vol, "port1", tilted(1e-9))                              # norm ~ 1e-18 of the profile's
     small = WavePort(vol, "port1", tilted(1e-6))
-    assert small.norm > 0
+    assert small.norm > 0 and small.profile_norm > 0
+    assert torch.equal(small.dirichlet, port.dirichlet)
     _close(small.vector / 1e-6, port.vector, 1e-8)
 
 

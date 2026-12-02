@@ -10,9 +10,11 @@ convention ``e^{+iωt}`` the electric field ``E`` in ``H(curl)`` solves
 
 for every test function ``F``, with ``k0 = 2πf/c``, the ``TE_10`` profile
 ``e = −(1/a) sin(πx/a) ŷ`` and ``γ = iβ1``, ``β1 = sqrt(k0² − (π/a)²)``.
-The modal amplitudes on the two ports give ``S11`` and ``S21`` at the port
-planes, which are compared with the analytic values of the empty guide and
-of a guide with a dielectric plug ``εr`` between ``z1`` and ``z2``.
+The modal amplitudes on the two ports, normalised by the norm of the
+discrete mode the source launches (``WavePort.norm``), give ``S11`` and
+``S21`` at the port planes, which are compared with the analytic values of
+the empty guide and of a guide with a dielectric plug ``εr`` between ``z1``
+and ``z2``.
 
 What this exercises:
 
@@ -20,8 +22,9 @@ What this exercises:
   degree)``, the lowest order ``degree = 1`` by default, up to 4) and the
   ready-made forms ``CurlCurl`` and ``VectorMass``, assembled once per sweep
   on one pattern;
-* ``WavePort`` for the port operator, the source and the read-out, and
-  ``rectangular_te`` for the mode;
+* ``WavePort`` for the port operator, the source and the read-out (with
+  the PEC side set as its Dirichlet DOFs), and ``rectangular_te`` for the
+  mode;
 * PEC walls by static condensation (one ``Condenser`` for the sweep), and a
   complex symmetric indefinite system solved by sparse LU on the CPU;
 * the gradient of the S-parameters with respect to the permittivity of the
@@ -261,7 +264,13 @@ def solve_sweep(mesh: Mesh, a: float, b: float, L: float, freqs, eps_r=1.0, plug
     quadrature orders of the assembler and of ``WavePort`` (``2 · degree``);
     for each frequency the system ``S - k0² M + γ (T1 + T2)`` is condensed,
     solved by sparse LU (``method="lu"``) on the CPU and read out at the two
-    ports.
+    ports with ``c`` the port vector and ``m_P`` the norm of the discrete mode
+    the port launches (``WavePort.norm``), the ports built with the side set
+    ``"pec"`` as their Dirichlet DOFs, the set the ``Condenser`` removes (so
+    ``E · c`` is what ``WavePort.amplitude`` reads): ``S11 = (E · c1) / m1 -
+    1`` and, for the two ports' equal ``γ``, ``S21 = (E · c2) / sqrt(m1 m2)``,
+    passive and reciprocal also when the meshes of the two ports differ (on
+    ``box_mesh`` ``m1 = m2``, and that is ``port2.amplitude(E)``).
 
     Parameters
     ----------
@@ -342,12 +351,15 @@ def solve_sweep(mesh: Mesh, a: float, b: float, L: float, freqs, eps_r=1.0, plug
         M = vol(func=VectorMass.forward, element_data={"c": coefficient}, batch_size=batch_size)
 
     mode, kc = rectangular_te(1, 0, corner=(0.0, 0.0, 0.0), u=(a, 0.0, 0.0), v=(0.0, b, 0.0))
-    port1, port2 = WavePort(vol, "port1", mode), WavePort(vol, "port2", mode)
+    # the PEC walls are the ports' Dirichlet DOFs, as for the Condenser (the default infers the same set from TE_10)
+    port1, port2 = WavePort(vol, "port1", mode, dirichlet="pec"), WavePort(vol, "port2", mode, dirichlet="pec")
     T = port1.operator(like=S) + port2.operator(like=S)                     # on the tensors of S
     condenser = Condenser(vol.layout.boundary_mask("E", selector="pec").cpu())
     on_cpu = vol.device.type == "cpu"
     if not on_cpu:                                                           # once per sweep: one Condenser
         rows, cols = S.row_indices.cpu(), S.col_indices.cpu()
+    # vector c and norm m_P of the launched discrete mode, on the CPU once (E is zero at the PEC DOFs, so E · c is
+    # the read-out of WavePort.amplitude, E_F · c_F)
     readout = [(port.vector.cpu(), port.norm.cpu()) for port in (port1, port2)]
 
     S11, S21 = [], []
@@ -363,7 +375,8 @@ def solve_sweep(mesh: Mesh, a: float, b: float, L: float, freqs, eps_r=1.0, plug
         E = condenser.recover(A_.solve(rhs_, method="lu"))
         (c1, m1), (c2, m2) = readout
         S11.append((E @ c1.to(E.dtype)) / m1 - 1)                             # port1.amplitude(E) - 1
-        S21.append((E @ c2.to(E.dtype)) / m2)                                 # port2.amplitude(E)
+        # S21 = sqrt(m2 / m1) t2 for equal gamma: reciprocal and passive also on ports of different meshes
+        S21.append((E @ c2.to(E.dtype)) / torch.sqrt(m1 * m2))
     return torch.stack(S11).to(torch.complex128), torch.stack(S21).to(torch.complex128)
 
 

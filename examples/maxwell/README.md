@@ -248,24 +248,36 @@ $$
 The port term is the exact boundary condition of the \(\mathrm{TE}_{10}\)
 mode: near port 1 the field \(\mathbf E=(e^{-i\beta_1 z}+r\,e^{+i\beta_1 z})\,\mathbf e\)
 satisfies \(\mathbf n\times\operatorname{curl}\mathbf E=\gamma\mathbf E_t-2\gamma\mathbf e\),
-and the right-hand side is the incident wave of amplitude 1. The modal
-amplitude on a port, \(\oint(\mathbf n\times\mathbf E)\cdot(\mathbf n\times\mathbf e)/\oint|\mathbf n\times\mathbf e|^2\),
-is \(1+r\) on port 1 and the transmitted amplitude on port 2, so
+and the right-hand side is the incident wave of amplitude 1. On the mesh
+that right-hand side launches the discrete mode \(P_h\mathbf e\): with the
+port operator \(T=\oint(\mathbf n\times\mathbf E)\cdot(\mathbf n\times\mathbf F)\),
+the port vector \(c=\oint(\mathbf n\times\mathbf e)\cdot(\mathbf n\times\mathbf F)\)
+and \(F\) the port's DOFs that are not on the PEC walls, the source drives
+the system exactly as the discrete trace \(P_h\mathbf e=T_{FF}^{-1}c_F\)
+would, the projection of the profile onto the tangential traces of the
+space that vanish on the walls, of norm
+\(m_P=c_F^{\mathsf T}T_{FF}^{-1}c_F\le m=\oint|\mathbf n\times\mathbf e|^2\)
+(`WavePort.norm` and `WavePort.profile_norm`). The modal amplitude on a
+port, \(t=(E_F\cdot c_F)/m_P\) (`WavePort.amplitude`), is \(1+r\) on
+port 1, so with the same \(\gamma\) at both ports
 
 $$
-S_{11}=\text{amplitude}_1(\mathbf E)-1,
+S_{11}=t_1-1,
 \qquad
-S_{21}=\text{amplitude}_2(\mathbf E),
+S_{21}=\sqrt{m_{P,2}/m_{P,1}}\;t_2=\frac{E_F\cdot c_{F,2}}{\sqrt{m_{P,1}\,m_{P,2}}},
 $$
 
-at the port planes. In code:
+at the port planes, which stays passive and reciprocal when the two ports
+are meshed differently. On the structured guide of `box_mesh` the two ports
+have the same \(m_P\), so \(S_{21}=t_2\). In code:
 
 ```python
 vol = TimeHarmonicMaxwell.from_spaces({"E": FunctionSpace(mesh, "N1curl", degree)})   # degree 1 to 4
 S = vol(func=CurlCurl.forward, scalar_data={"nu": 1.0})          # assembled once per sweep
 M = vol(func=VectorMass.forward, element_data={"c": eps_cells})  # on the row and column tensors of S
 mode, kc = rectangular_te(1, 0, corner=(0, 0, 0), u=(a, 0, 0), v=(0, b, 0))
-port1, port2 = WavePort(vol, "port1", mode), WavePort(vol, "port2", mode)
+port1 = WavePort(vol, "port1", mode, dirichlet="pec")            # the side set of the Condenser below
+port2 = WavePort(vol, "port2", mode, dirichlet="pec")
 T = port1.operator(like=S) + port2.operator(like=S)
 condenser = Condenser(vol.layout.boundary_mask("E", selector="pec"))   # one for the whole sweep
 for f in freqs:
@@ -273,15 +285,27 @@ for f in freqs:
     gamma = 1j * math.sqrt(k0 ** 2 - kc ** 2)
     A_, b_ = condenser(S - k0 ** 2 * M + gamma * T, port1.source(gamma))
     E = condenser.recover(A_.solve(b_, method="lu"))
-    S11, S21 = port1.amplitude(E) - 1, port2.amplitude(E)
+    S11 = port1.amplitude(E) - 1
+    S21 = torch.sqrt(port2.norm / port1.norm) * port2.amplitude(E)   # = port2.amplitude(E) here
 ```
 
+Without `dirichlet=` the port infers its Dirichlet DOFs from the profile,
+as the edges of its rim on which the tangential component of the profile
+vanishes; for \(\mathrm{TE}_{10}\) on the PEC walls that is the same set.
 The port condition is exact for the one mode whose \(\gamma\) it uses;
 another mode reaching the port is reflected (totally, if it is evanescent),
 so a discontinuity that converts modes must sit far enough from the ports.
-On a discrete mesh the part of the trace orthogonal to the mode is absorbed
-too, so \(|S_{11}|^2+|S_{21}|^2\le1\) without loss, tending to 1 under
-refinement.
+On a discrete mesh the port term absorbs the whole tangential trace, so
+without loss
+
+$$
+1-|S_{11}|^2-|S_{21}|^2
+=\frac{\|\mathbf E_{t,1}-t_1P_h\mathbf e\|_T^2+\|\mathbf E_{t,2}-t_2P_h\mathbf e\|_T^2}{m_{P,1}}\ \ge 0 ,
+$$
+
+with \(P_h\mathbf e\) the discrete mode of each port: only the part of the
+port traces that is not the launched discrete mode is lost, and it vanishes
+under refinement.
 
 ## Mesh
 
@@ -340,21 +364,36 @@ float64; measured with `solve_sweep` and `analytic`):
 
 | `n` | DOFs (empty) | empty \(\lvert S_{11}\rvert\) | empty \(\lvert S_{21}-e^{-i\beta_1L}\rvert\) | plug \(\lvert\Delta S_{11}\rvert\) | plug \(\lvert\Delta S_{21}\rvert\) | lost power |
 |---:|---:|---:|---:|---:|---:|---:|
-| 6 | 2,065 | 2.5e-2 | 2.2e-2 | 5.0e-2 | 2.1e-2 | 4.1e-2 |
-| 12 | 12,469 | 7.2e-3 | 1.3e-2 | 1.3e-2 | 1.5e-2 | 1.2e-2 |
-| 24 | 102,435 | 1.7e-3 | 1.8e-3 | 2.8e-3 | 2.0e-3 | 2.8e-3 |
+| 6 | 2,065 | 1.4e-2 | 7.4e-3 | 2.6e-2 | 9.1e-3 | 1.2e-3 |
+| 12 | 12,469 | 4.5e-3 | 1.1e-2 | 7.0e-3 | 1.4e-2 | 1.1e-4 |
+| 24 | 102,435 | 1.0e-3 | 1.1e-3 | 1.3e-3 | 1.7e-3 | 6.5e-6 |
 
-From `n = 12` to `24` every error decreases at second order or faster
-(\(S_{21}\) of the 50 mm guide at a rate of about 2.8). Between `n = 6` and
-`12` the phase error of \(S_{21}\) changes sign, so the \(S_{21}\) error of the
-long guide barely decreases there; on a 12 mm guide, where the phase error
-is smaller, it decreases at a rate of 1.7. The magnitude error
-\(1-|S_{21}|\) of the empty guide (2.1e-2, 6.1e-3, 1.4e-3) does not depend on
-the length: it is the power the ports absorb from the part of the discrete
-trace that is not the mode, a property of the port, not of the propagation.
-With a lossy plug, \(\varepsilon_r=1.5-0.2i\), the power sum
+From `n = 12` to `24` every error decreases at second order or faster:
+\(|S_{11}|\) at a rate of 2.2, the \(S_{21}\) errors at 3.0 to 3.4 and the
+lost power at 4.0. Between `n = 6` and `12` the \(S_{21}\) error of the 50 mm
+guide grows: what is left of it is the phase error of the volume
+discretisation, which changes sign there (on a 12 mm guide it is 3.1e-3 and
+2.4e-3 at `n = 6` and `12`). The magnitude error \(1-|S_{21}|\) of the empty
+guide is 6.9e-4, 6.4e-5 and 3.8e-6.
+
+The lost power is the part of the port traces that is not the launched
+discrete mode, which the port term absorbs (see above); it falls at fourth
+order. Before the read-out was normalised by \(m_P\), the amplitudes were
+divided by the analytic norm \(m=\oint|\mathbf n\times\mathbf e|^2\), which
+biased every amplitude by \(\delta=1-m_P/m\), of second order (2.0e-2,
+6.1e-3 and 1.4e-3 at `n = 6`, `12` and `24`): the empty guide then showed a
+lost power of about \(2\delta\) (4.1e-2, 1.2e-2 and 2.8e-3) and
+\(1-|S_{21}|\approx\delta\) (2.1e-2, 6.1e-3 and 1.4e-3) whatever its length.
+That was an error of the read-out, not power absorbed by the ports: the new
+read-out of the same solutions removes 97 to 99.8 % of that loss, and the
+\(S_{21}\) errors at `n = 24` drop from 1.8e-3 and 2.0e-3 to 1.1e-3 and
+1.7e-3. \(|S_{11}|\) of the empty guide at 8, 9 and 10 GHz at `n = 24` goes
+from 1.7e-3, 1.4e-3 and 3.9e-4 to 2.8e-4, 7.0e-5 and 1.0e-3; the old value at
+10 GHz was smaller by an accidental cancellation with \(-\delta\). With a
+lossy plug, \(\varepsilon_r=1.5-0.2i\), the power sum
 \(|S_{11}|^2+|S_{21}|^2\) (analytic 0.466 to 0.474) is reproduced within
-3.4e-2, 1.1e-2 and 2.4e-3 at `n = 6`, `12` and `24`.
+7.9e-3, 2.5e-3 and 4.4e-4 at `n = 6`, `12` and `24` (3.4e-2, 1.1e-2 and
+2.4e-3 with the old read-out).
 
 ### Degree 2
 
@@ -365,19 +404,25 @@ float64):
 
 | `n` | DOFs (empty) | empty \(\lvert S_{11}\rvert\) | empty \(\lvert S_{21}-e^{-i\beta_1L}\rvert\) | plug \(\lvert\Delta S_{11}\rvert\) | plug \(\lvert\Delta S_{21}\rvert\) | lost power |
 |---:|---:|---:|---:|---:|---:|---:|
-| 3 | 1,130 | 1.4e-3 | 3.3e-3 | 2.0e-3 | 3.4e-3 | 4.5e-3 |
-| 6 | 10,286 | 5.2e-5 | 1.7e-3 | 6.1e-4 | 2.4e-3 | 1.2e-4 |
-| 12 | 64,386 | 4.0e-6 | 7.9e-5 | 3.2e-5 | 1.2e-4 | 8.4e-6 |
+| 3 | 1,130 | 1.9e-3 | 2.9e-3 | 2.3e-3 | 2.8e-3 | 2.9e-3 |
+| 6 | 10,286 | 6.2e-5 | 1.7e-3 | 6.0e-4 | 2.4e-3 | 5.7e-5 |
+| 12 | 64,386 | 4.2e-6 | 7.9e-5 | 3.1e-5 | 1.2e-4 | 3.8e-6 |
 
-From `n = 6` to `12` every error decreases at fourth order or faster (3.7
-to 4.4); from `n = 3` to `6` the \(S_{21}\) errors decrease by factors of 1.4
-and 2 only. On the same meshes degree 1 is about one to three orders of
-magnitude less accurate (at `n = 3`, 251 DOFs: 1.2e-1, 6.6e-1, 2.1e-1,
-9.1e-1 and 2.3e-1; at `n = 6` and `12` the table above), and degree 2 at `n = 3` with
-1,130 DOFs is about as accurate as degree 1 at `n = 24` with 102,435 DOFs. On
-a 30 mm guide (`a = 20` mm, `b = 10` mm, empty, 9, 11 and 13 GHz, the larger
-of the \(S_{11}\) and \(S_{21}\) errors), refining from `n = 2` to `4` reduces the
-error from 0.95 to 0.11 at degree 1 and from 7.5e-2 to 7.1e-3 at degree 2.
+From `n = 6` to `12` every error decreases at fourth order (3.9 to 4.4);
+from `n = 3` to `6` the \(S_{21}\) errors decrease by factors of 1.7 and 1.2
+only. Here the normalisation by the analytic norm explained only part of the
+old lost power (35, 51 and 55 % of 4.5e-3, 1.2e-4 and 8.4e-6 at `n = 3`, `6`
+and `12`, with \(\delta\) = 7.8e-4, 3.0e-5 and 2.3e-6): the rest, also of
+fourth order, is genuine absorption of the non-mode part of the port traces
+by the port term. On the same meshes degree 1 is less accurate, by factors
+of 4 to 230 at `n = 6` and 28 to 1,100 at `n = 12` (at `n = 3`, 251 DOFs,
+degree 1 gives 9.0e-2, 6.9e-1, 1.8e-1, 9.6e-1 and 6.8e-3), and degree 2 at
+`n = 3` with 1,130 DOFs has S-parameter errors within a factor of 3 of those
+of degree 1 at `n = 24` with 102,435 DOFs (its lost power is 450 times
+larger). On a 30 mm guide (`a = 20` mm, `b = 10` mm, empty, 9, 11 and 13 GHz,
+the larger of the \(S_{11}\) and \(S_{21}\) errors), refining from `n = 2` to
+`4` reduces the error from 0.97 to 9.7e-2 at degree 1 and from 7.4e-2 to
+7.0e-3 at degree 2.
 
 ## Gradient with respect to the permittivity
 
@@ -422,7 +467,10 @@ Assembly is cheap on either device. On one GH200 GPU the first assembly of
 5.0 GB of GPU memory), a repeated one 1 to 12 ms, both ports 0.02 to 0.04 s,
 and moving the values of the system matrix to the CPU 2 ms at `n = 48`.
 `solve_sweep(..., device="cuda")` agrees with the CPU to 2e-15, gradients
-included.
+included. A port's norm \(m_P\) costs one sparse LU of its face matrix on the
+CPU, with its check for positive definiteness: about 2 ms at `n = 24` (757
+free DOFs), and at degree 4 on a port of 2,016 facets (36,012 free DOFs)
+0.16 s of a construction of 0.25 s.
 
 Above degree 1 the system is larger and denser on the same mesh: at degree 2
 and `n = 12` (64,386 DOFs) one LU solve takes about 40 s. The volume
