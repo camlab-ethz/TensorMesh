@@ -13,7 +13,10 @@ points, so the residual can serve as the loss of a physics-informed model
 without any matrix. Ready-made: :class:`LinearAdvection` (with optional
 diffusion), :class:`CompressibleEuler` (Rusanov and HLLC fluxes, walls and
 exterior states) and :class:`CompressibleNavierStokes` (no-slip adiabatic
-and isothermal walls, exterior states). Time stepping:
+and isothermal walls, exterior states). Shock capturing without limiters:
+:class:`ArtificialViscosity`, a cell-wise artificial viscosity switched on by
+a modal smoothness sensor, for any law of degree ``p >= 1``
+(``shock_capturing=`` of :meth:`ConservationLaw.from_space`). Time stepping:
 :class:`tensormesh.ode.SSPRK3` or :class:`tensormesh.ode.RK4`.
 
 .. code-block:: python
@@ -38,9 +41,11 @@ part of the top-level namespace.
 **Experimental:** not part of the API reference yet; the interface may still
 change.
 """
+from .shock import ArtificialViscosity
 from .law import ConservationLaw
 from .advection import LinearAdvection
 from .euler import CompressibleEuler
 from .navier_stokes import CompressibleNavierStokes
 
-__all__ = ["ConservationLaw", "LinearAdvection", "CompressibleEuler", "CompressibleNavierStokes"]
+__all__ = ["ConservationLaw", "LinearAdvection", "CompressibleEuler", "CompressibleNavierStokes",
+           "ArtificialViscosity"]

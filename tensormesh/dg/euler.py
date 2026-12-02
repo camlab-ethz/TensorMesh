@@ -65,7 +65,18 @@ class CompressibleEuler(ConservationLaw):
     admissible states (``ρ, p > 0``) no denominator vanishes and ``S_L < S* <
     S_R``; the flux is continuous where the branches meet. With these
     estimates the scheme is **not** provably positivity preserving, and
-    without limiting only smooth flows are computable.
+    without shock capturing only smooth flows are computable.
+
+    *Shock capturing* (``shock_capturing=``
+    :class:`~tensormesh.dg.ArtificialViscosity`): the named sensors
+    ``"density"`` (the default), ``"pressure"`` and ``"density_pressure"``
+    (``ρ p``) use the law's own ``gamma`` (:meth:`primitive`), and the wave
+    speed of the scaling is ``sqrt(|v|² + 1e-12 c²) + c``, smooth at ``v =
+    0`` (a gas at rest, the initial state of a shock tube), where
+    ``cell_speed`` is not differentiable. The artificial viscosity passes no
+    flux through boundary facets, so in a closed box of slip walls the
+    integrals of mass and total energy of :meth:`rhs` vanish with shock
+    capturing as without it.
 
     Examples
     --------
@@ -79,9 +90,21 @@ class CompressibleEuler(ConservationLaw):
                                            boundary={"wall": "obstacle", "far": "outer"},
                                            conditions={"wall": "wall", "far": far})
         u = law.project(lambda x: far.expand(*x.shape[:-1], 4))
+
+    With shock capturing (a pressure sensor, the default strength and
+    threshold):
+
+    .. code-block:: python
+
+        from tensormesh.dg import ArtificialViscosity
+
+        law = CompressibleEuler.from_space(V, riemann="hllc", conditions={"boundary": "wall"},
+                                           shock_capturing=ArtificialViscosity(sensor="pressure"))
     """
 
     _CONSTANTS = ("gamma",)
+    _NAMED_SENSORS = ("density", "pressure", "density_pressure")
+    _DEFAULT_SENSOR = "density"
 
     @classmethod
     def n_components(cls, space) -> int:
@@ -213,6 +236,23 @@ class CompressibleEuler(ConservationLaw):
     def cell_speed(self, u, x, t):
         rho, v, p, c = self._primitive(u)
         return torch.linalg.vector_norm(v, dim=-1) + c
+
+    def _av_wave_speed(self, u, x, t):
+        r"""``sqrt(|v|² + 1e-12 c²) + c``: the wave speed of shock capturing, smooth at ``v = 0``."""
+        rho, v, p = self.primitive(u, self.gamma)
+        c2 = self.gamma * p / rho
+        return torch.sqrt((v * v).sum(-1) + 1e-12 * c2) + torch.sqrt(c2)
+
+    def _named_indicator(self, name, u):
+        r"""The named sensors of shock capturing: ``"density"``, ``"pressure"``, ``"density_pressure"`` (``ρ p``)."""
+        if name == "density":
+            return u[..., 0]
+        rho, v, p = self.primitive(u, self.gamma)
+        if name == "pressure":
+            return p
+        if name == "density_pressure":
+            return rho * p
+        return super()._named_indicator(name, u)
 
     def boundary_state(self, name, u, n, x, t):
         i = self._boundary_names.index(name)
