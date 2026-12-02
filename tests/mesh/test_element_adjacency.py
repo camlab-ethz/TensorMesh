@@ -10,7 +10,7 @@ from tensormesh.mesh.adjacency import cum_dict, facet_connect
 
 
 def get_element_adjacency(ele_ids, boundaries):
-    """
+    r"""
         Parameters:
         -----------
             ele_ids: torch.Tensor [\int n_element*n_boundary_per_element]
