@@ -62,7 +62,7 @@ class LinearAdvection(ConservationLaw):
         value on a space of degree 0 raises :class:`NotImplementedError` and
         changes nothing.
     has_viscous : bool
-        ``diffusion is not None``.
+        ``diffusion is not None``, or the law has shock capturing.
 
     Raises
     ------
@@ -91,6 +91,15 @@ class LinearAdvection(ConservationLaw):
     every constant (a buffer stays a buffer, a parameter a parameter), also
     with ``assign=True`` and across precisions.
 
+    *Shock capturing* (``shock_capturing=``
+    :class:`~tensormesh.dg.ArtificialViscosity`, ``p >= 1``) senses the
+    solution itself (component 0) by default and scales the artificial
+    viscosity with ``sqrt(|a|² + τ²)`` (``τ = 1e-12`` in ``float64``,
+    ``1e-6`` in ``float32``), smooth at ``a = 0`` where ``cell_speed = |a|``
+    is not differentiable; it needs no diffusion and passes no flux through
+    the boundary, so the integral of the solution changes only by the inflow
+    and outflow fluxes.
+
     Examples
     --------
     .. code-block:: python
@@ -113,6 +122,16 @@ class LinearAdvection(ConservationLaw):
                                           inflow=0.0, diffusion=0.1)
         u = heat.project(lambda x: torch.sin(torch.pi * x[..., 0]) * torch.sin(torch.pi * x[..., 1]))
         u = stepper.step(0.0, u, heat.time_step(u))           # with stepper = SSPRK3(... heat.rhs ...)
+
+    A square wave advected with shock capturing:
+
+    .. code-block:: python
+
+        from tensormesh.dg import ArtificialViscosity
+
+        law = LinearAdvection.from_space(FunctionSpace(mesh, "DG", 2), velocity=[1.0, 0.0],
+                                         shock_capturing=ArtificialViscosity())
+        u = law.project(lambda x: ((x[..., 0] > 0.25) & (x[..., 0] < 0.5)).double())
     """
 
     components = 1
@@ -162,6 +181,13 @@ class LinearAdvection(ConservationLaw):
 
     def cell_speed(self, u, x, t):
         return torch.linalg.vector_norm(self._velocity(x, t), dim=-1)
+
+    def _av_wave_speed(self, u, x, t):
+        r"""``sqrt(|a|² + τ²)``, ``τ = 1e-12`` in ``float64`` and ``1e-6`` otherwise: the wave speed of shock
+        capturing, smooth at ``a = 0``."""
+        a = self._velocity(x, t)
+        tau = 1e-12 if self.dtype == torch.float64 else 1e-6
+        return torch.sqrt((a * a).sum(-1) + tau * tau)
 
     def boundary_state(self, name, u, n, x, t):
         g = self.inflow
