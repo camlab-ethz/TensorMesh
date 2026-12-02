@@ -310,25 +310,22 @@ def test_single_precision_velocity_on_a_double_law():
 
 def test_named_indicator_cast_to_the_law_precision():
     """Review finding 4: the result of a named indicator is cast to the law's precision, as a callable's result is.
-    A named indicator that returns float64 on a float32 law (the density, widened) gives the float32 sensor and
-    viscosity of the density sensor; without the cast the modal projection mixes float64 and float32 and raises."""
+    A subclass whose "density" indicator returns float64 on a float32 law gives the float32 sensor and viscosity of
+    the plain law; without the cast the modal projection mixes float64 and float32 and raises."""
 
     class Wide(CompressibleEuler):
-        _NAMED_SENSORS = CompressibleEuler._NAMED_SENSORS + ("wide",)
-
         def _named_indicator(self, name, u):
-            if name == "wide":
-                return u[..., 0].double()
-            return super()._named_indicator(name, u)
+            g = super()._named_indicator(name, u)
+            return g.double() if name == "density" else g
 
     V = FunctionSpace(_mesh(2, n=2, seed=33), "DG", 2)
     kwargs = dict(riemann="hllc", conditions={"boundary": "wall"})
-    law = Wide.from_space(V, shock_capturing=ArtificialViscosity(sensor="wide", threshold=-3.0), **kwargs).float()
-    ref = Wide.from_space(V, shock_capturing=ArtificialViscosity(sensor="density", threshold=-3.0), **kwargs).float()
+    law = Wide.from_space(V, shock_capturing=ArtificialViscosity(sensor="density", threshold=-3.0), **kwargs).float()
+    ref = E_.from_space(V, shock_capturing=ArtificialViscosity(sensor="density", threshold=-3.0), **kwargs).float()
     assert law.dtype == torch.float32
     u = _euler_jump(law)
     assert u.dtype == torch.float32
-    assert law._named_indicator("wide", law._at_cells(u)).dtype == torch.float64          # the cast is needed
+    assert law._named_indicator("density", law._at_cells(u)).dtype == torch.float64       # the cast is needed
     s, eps = law.sensor(u), law.viscosity(u)
     assert s.dtype == torch.float32 and eps.dtype == torch.float32
     assert bool((eps > 0).any())
