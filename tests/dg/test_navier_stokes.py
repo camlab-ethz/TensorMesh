@@ -749,21 +749,25 @@ def test_couette_relaxation():
     assert float(unperturbed.norm()) < 3 * float(clean.norm()), "the exact solution is not kept"
 
 
-# catches (7.2 b as amended by 8.8, test 6): Couette not converging at p + 1 from the projected exact solution, or a
-# discrete steady state that hides the scheme (the state must change). Run to 0.05 tau_d (cfl 1.0 at p = 2) to keep
-# CI short (8.8: 29 s instead of about 300 s on two threads at p = 2); rates measured on the implementation at that
-# time (job 4090528), the default 0.25 tau_d gave 2.436 and 3.260 on the verifier's mock
+# catches (7.2 b as amended by 8.8 and 8.9, test 6): Couette not converging at p + 1 from the projected exact solution,
+# or a discrete steady state that hides the scheme (the state must change). run() returns the error per unit area of
+# the strip (8.9: the strip is 3 cells wide, its area 3 H / n shrinks with n). Run to 0.05 tau_d with cfl 0.9 at
+# p = 2 (8.8) to keep CI short; the rate is checked against the order p + 1 of 7.2 b itself.
 @needs_periodic
-@pytest.mark.parametrize("p, measured, cfl", [(1, 2.463, 0.5), (2, 3.381, 1.0)])
-def test_couette_rates(p, measured, cfl):
+@pytest.mark.parametrize("p, cfl", [(1, 0.5), (2, 0.9)])
+def test_couette_rates(p, cfl):
     errors = []
-    t_end = 0.05 * couette_example().TAU_D
+    t_end = 0.05 * V.couette_parameters()["tau_d"]
     for n in (2, 4):
         e0 = couette_run(n, p, t_end=0.0)["error"]
         e = couette_run(n, p, t_end=t_end, cfl=cfl)["error"]
         assert float((e - e0).abs().max()) > 1e-3 * float(e0.abs().max()), "the state did not change"
         errors.append(float(e.norm()))
-    check_rate(V.rate(*errors), measured, "Couette, p = %d, errors %s" % (p, errors))
+    r = V.rate(*errors)
+    print("Couette, p = %d, errors %s: rate %.3f (order p + 1 = %d)" % (p, errors, r, p + 1))
+    assert p + 1 - RATE_BELOW <= r <= p + 1 + RATE_ABOVE, \
+        "Couette, p = %d: rate %.3f outside [%.2f, %.2f] around the order p + 1" % (p, r, p + 1 - RATE_BELOW,
+                                                                                    p + 1 + RATE_ABOVE)
 
 
 # catches (the test itself): the Couette state of 7.2 is a steady solution (zero viscous + inviscid residual of the
