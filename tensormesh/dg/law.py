@@ -1994,21 +1994,25 @@ class ConservationLaw(nn.Module):
     def _subset_plan(self, cells: torch.Tensor, rows: int):
         r"""``(order, counts, inverse)``: the cells ``cells`` grouped by table row (``rows`` rows), and back.
 
-        ``counts`` is a list (the sizes of the groups), so building the plan
-        synchronises with the host once; it is kept for the last ``cells``
-        tensor seen (the boundary-lifting cells of :meth:`_boundary_layout`,
-        one cached tensor), so the residual does not synchronise per call.
+        Built on the CPU, as :meth:`_neighbour_table` is (``bincount`` and
+        ``index_put`` need no deterministic CUDA kernels then), and moved to
+        the law's device; ``counts`` is a list (the sizes of the groups), so
+        building the plan synchronises with the host once. It is kept for the
+        last ``cells`` tensor seen (the boundary-lifting cells of
+        :meth:`_boundary_layout`, one cached tensor), so the residual does not
+        synchronise per call.
         """
         key = ("subset plan", self.device)
         entry = self._space_tables.get(key)
         if entry is not None and entry[0] is cells:
             return entry[1:]
         with torch.inference_mode(False):                                  # indices autograd may save later
-            codes = self.evaluator.cell_perm[cells]
+            codes = self.evaluator.cell_perm[cells].detach().cpu()
             order = torch.argsort(codes, stable=True)
             counts = torch.bincount(codes, minlength=rows).tolist()
             inverse = torch.empty_like(order)
-            inverse[order] = torch.arange(order.shape[0], device=order.device)
+            inverse[order] = torch.arange(order.shape[0])
+            order, inverse = order.to(self.device), inverse.to(self.device)
         self._space_tables[key] = (cells, order, counts, inverse)
         return order, counts, inverse
 
@@ -2080,14 +2084,17 @@ class ConservationLaw(nn.Module):
         ``cells`` are the cells with a facet in these groups, ascending, and
         ``slot`` the position in ``cells`` of the minus cell of every facet
         (the groups' facets concatenated). They depend on the topology only:
-        built once per device and set of groups (``torch.unique``
-        synchronises with the host), dropped by casts, moves and copies.
+        built once per device and set of groups, on the CPU as
+        :meth:`_subset_plan` (one host synchronisation), and dropped by casts,
+        moves and copies.
         """
         key = ("boundary layout", tuple(name for name, _ in groups), self.device)
         entry = self._space_tables.get(key)
         if entry is None:
             with torch.inference_mode(False):                              # indices autograd may save later
-                entry = torch.unique(torch.cat([trb.cells("minus") for _, trb in groups]), return_inverse=True)
+                minus = torch.cat([trb.cells("minus").detach().cpu() for _, trb in groups])
+                cells, slot = torch.unique(minus, return_inverse=True)
+                entry = (cells.to(self.device), slot.to(self.device))
             self._space_tables[key] = entry
         return entry
 

@@ -22,15 +22,17 @@
   without a wave speed, an empty mesh).
 * Derivatives against central differences (strength at zero, threshold offset, width, points) and finite second
   derivatives at a gas at rest and at a zero advection velocity.
-* Precision: a float32 velocity parameter on a float64 law (``τ`` of float32); named sensors of a float32 law with a
-  float64 ``gamma``.
+* Precision: a float32 velocity parameter on a float64 law (``τ`` of float32); a named indicator that returns
+  float64 on a float32 law (cast to the law's precision).
 * CUDA (guarded): equality with the CPU and no host synchronisation in ``rhs`` with a tensor time, also with the
-  physical terms of Navier–Stokes and advection–diffusion on a sorted-frame space with boundaries.
+  physical terms of Navier–Stokes and advection–diffusion on a sorted-frame space with boundaries; the tables of the
+  space built on the CPU (no bincount, index_put or unique flagged under deterministic algorithms).
 """
 import copy
 import itertools
 import math
 import pickle
+import warnings
 
 import meshio
 import numpy as np
@@ -306,31 +308,33 @@ def test_single_precision_velocity_on_a_double_law():
     assert 0 < float(gg.abs().max()) < 1e9                       # Σ c θ h / (p τ): about 1e5 here, 1e11 with τ = 1e-12
 
 
-@pytest.mark.parametrize("route", ["points", "parameter"])
-@pytest.mark.parametrize("sensor", ["density", "pressure", "density_pressure"])
-def test_named_sensors_in_the_law_precision(sensor, route):
-    """Review finding 4: a named indicator is cast to the law's precision, as a callable's result is: a float32 law
-    with a float64 gamma (float32 points with the gamma buffer left in float64, or a float64 gamma parameter on a
-    law cast to float32) evaluates its sensor and viscosity in float32, close to the float64 law."""
+def test_named_indicator_cast_to_the_law_precision():
+    """Review finding 4: the result of a named indicator is cast to the law's precision, as a callable's result is.
+    A named indicator that returns float64 on a float32 law (the density, widened) gives the float32 sensor and
+    viscosity of the density sensor; without the cast the modal projection mixes float64 and float32 and raises."""
+
+    class Wide(CompressibleEuler):
+        _NAMED_SENSORS = CompressibleEuler._NAMED_SENSORS + ("wide",)
+
+        def _named_indicator(self, name, u):
+            if name == "wide":
+                return u[..., 0].double()
+            return super()._named_indicator(name, u)
+
     V = FunctionSpace(_mesh(2, n=2, seed=33), "DG", 2)
-    av = dict(sensor=sensor, threshold=-3.0)
-    law = E_.from_space(V, riemann="hllc", conditions={"boundary": "wall"}, shock_capturing=ArtificialViscosity(**av))
-    u64 = _euler_jump(law)
-    s64, eps64 = law.sensor(u64), law.viscosity(u64)
-    if route == "points":
-        law.update_points(V.mesh.points.detach().float())
-    else:
-        law = law.float()
-        law.gamma = nn.Parameter(torch.tensor(1.4, dtype=torch.float64))
-    assert law.dtype == torch.float32 and law.gamma.dtype == torch.float64
-    u = u64.float()
+    kwargs = dict(riemann="hllc", conditions={"boundary": "wall"})
+    law = Wide.from_space(V, shock_capturing=ArtificialViscosity(sensor="wide", threshold=-3.0), **kwargs).float()
+    ref = Wide.from_space(V, shock_capturing=ArtificialViscosity(sensor="density", threshold=-3.0), **kwargs).float()
+    assert law.dtype == torch.float32
+    u = _euler_jump(law)
+    assert u.dtype == torch.float32
+    assert law._named_indicator("wide", law._at_cells(u)).dtype == torch.float64          # the cast is needed
     s, eps = law.sensor(u), law.viscosity(u)
     assert s.dtype == torch.float32 and eps.dtype == torch.float32
-    assert bool(torch.isfinite(s).all()) and bool(torch.isfinite(eps).all())
-    rough = s64 > -3.5                                                                  # away from the clamps
-    assert bool(rough.any())
-    assert float((s.double() - s64)[rough].abs().max()) < 1e-3
-    _close(eps.double(), eps64, 1e-4)
+    assert bool((eps > 0).any())
+    _close(s, ref.sensor(u), 1e-6)
+    _close(eps, ref.viscosity(u), 1e-6)
+    assert law.rhs(u).dtype == torch.float32
 
 
 # ----------------------------------------------------------------------------
@@ -1023,3 +1027,32 @@ def test_cuda_matches_cpu_without_host_synchronisation(kind, family):
     finally:
         torch.cuda.set_sync_debug_mode("default")
     _close(out.cpu(), reference[0], 1e-12)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="needs CUDA")
+@pytest.mark.parametrize("kind", ["navier_stokes", "advection_diffusion"])
+def test_cuda_tables_under_deterministic_algorithms(kind):
+    """Review follow-up: the tables of the space that need a bincount, an index_put or a unique (the layout of the
+    boundary liftings, the table plan of their cells on a sorted-frame space) are built on the CPU, so a first call on
+    CUDA with deterministic algorithms requested flags none of these operations, and it equals the CPU. (warn_only:
+    the strict mode would also need CUBLAS_WORKSPACE_CONFIG for the matrix products.)"""
+    V = FunctionSpace(_mesh(2, n=3, seed=22), _SortedDG(), 2)
+    law, u = _cuda_case(kind, V)
+    reference = law.rhs(u, 0.1)
+    law.cuda()
+    uc = u.cuda()
+    previous = (torch.are_deterministic_algorithms_enabled(), torch.is_deterministic_algorithms_warn_only_enabled())
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        torch.use_deterministic_algorithms(True, warn_only=True)
+        try:
+            out = law.rhs(uc, 0.1)                                                       # builds the tables
+        finally:
+            torch.use_deterministic_algorithms(previous[0], warn_only=previous[1])
+    operations = ("bincount", "index_put", "unique")
+    flagged = [str(w.message) for w in caught if any(op in str(w.message) for op in operations)]
+    assert not flagged, flagged
+    assert {key[0] for key in law._space_tables} >= {"subset plan", "boundary layout"}   # both built in this call
+    assert all(t.device.type == "cuda" for entry in law._space_tables.values()
+               for t in (entry if isinstance(entry, tuple) else (entry,)) if isinstance(t, torch.Tensor))
+    _close(out.cpu(), reference, 1e-12)
