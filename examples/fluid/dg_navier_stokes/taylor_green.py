@@ -105,6 +105,10 @@ def run(n: int, degree: int, reynolds: float = 1600.0, t_end: float = 20.0, cfl:
     the histories (``float64`` tensors on the CPU, at the start, every
     ``every`` steps and at the end), the number of time steps and the number
     of DOFs per component. ``t_end=0`` gives the initial values and no step.
+    The last step ends at ``t_end``: a remainder shorter than a tenth of a
+    step is merged into it (a last step of at most 1.1 times the step of
+    ``time_step``), so the histories never end with a sliver of a step, which
+    would amplify round-off in a derivative of ``E_k``.
     """
     device = torch.device(device)
     V = FunctionSpace(box_mesh(n), "DG", degree)
@@ -125,7 +129,9 @@ def run(n: int, degree: int, reynolds: float = 1600.0, t_end: float = 20.0, cfl:
     with torch.no_grad():
         record(t, u)
         while t < t_end * (1 - 1e-12):
-            dt = min(float(law.time_step(u, t, cfl=cfl)), t_end - t)
+            dt = float(law.time_step(u, t, cfl=cfl))
+            if t + 1.1 * dt >= t_end:                                         # the last step, sliver merged
+                dt = t_end - t
             u = stepper.step(t, u, dt)
             t += dt
             steps += 1
@@ -133,7 +139,7 @@ def run(n: int, degree: int, reynolds: float = 1600.0, t_end: float = 20.0, cfl:
                 record(t, u)
 
     def history(values):
-        return torch.tensor(values, dtype=torch.float64)
+        return torch.tensor(values, dtype=torch.float64, device="cpu")
     return {"t": history(times), "kinetic_energy": history(kinetic), "dissipation": history(dissipation),
             "steps": steps, "n_dofs": V.n_dofs}
 
