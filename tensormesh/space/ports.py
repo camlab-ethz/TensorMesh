@@ -176,9 +176,13 @@ def _spd_factor(values: np.ndarray, rows: np.ndarray, cols: np.ndarray, n: int, 
     ------
     _NotPositiveDefinite
         With the reason: a diagonal entry that is not positive, an exactly
-        zero pivot, a pivot SuperLU had to move off the diagonal, pivots that
-        are not finite, a pivot not above ``rtol`` times the largest, or a
-        smallest eigenvalue not above ``rtol``.
+        zero pivot (SuperLU's ``RuntimeError`` for an exactly singular
+        matrix, on the platforms whose arithmetic reaches one), a pivot
+        SuperLU had to move off the diagonal, pivots that are not finite, a
+        pivot not above ``rtol`` times the largest, or a smallest eigenvalue
+        not above ``rtol``.
+    RuntimeError
+        Any other error of SuperLU, unchanged.
     """
     A = scipy.sparse.csc_matrix((values, (rows, cols)), shape=(n, n))
     diagonal = A.diagonal()
@@ -192,8 +196,14 @@ def _spd_factor(values: np.ndarray, rows: np.ndarray, cols: np.ndarray, n: int, 
     try:
         lu = scipy.sparse.linalg.splu(scaled, permc_spec="MMD_AT_PLUS_A", diag_pivot_thresh=0.0,
                                       options=dict(SymmetricMode=True))
-    except RuntimeError as error:                        # SuperLU: an exactly zero pivot
-        raise _NotPositiveDefinite(f"the factorisation met an exactly zero pivot ({error})") from None
+    except RuntimeError as error:
+        # SuperLU's own error for an exactly singular matrix (a column left without a non-zero pivot). Whether a
+        # singular matrix reaches it or leaves round-off pivots for the tests below depends on the platform's
+        # arithmetic, so it is the same rejection; any other RuntimeError is not about the matrix and propagates.
+        if "exactly singular" not in str(error):
+            raise
+        raise _NotPositiveDefinite(f"it is exactly singular: the factorisation met an exactly zero pivot "
+                                   f"(SuperLU: {error})") from None
     if not np.array_equal(lu.perm_r, lu.perm_c):
         raise _NotPositiveDefinite("SuperLU had to move a pivot off the diagonal (a zero diagonal entry during "
                                    "the elimination), which a positive definite matrix never needs")

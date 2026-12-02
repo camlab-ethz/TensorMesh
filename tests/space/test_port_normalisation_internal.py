@@ -631,15 +631,72 @@ def test_a_singular_face_matrix_raises(degree, order, dirichlet, dtype, monkeypa
     mesh = wg.box_mesh(wg.WR90_A, wg.WR90_B, wg.WR90_A / 6, 6)
     mode = rectangular_te(1, 0, corner=(0.0, 0.0, 0.0), u=(wg.WR90_A, 0.0, 0.0), v=(0.0, wg.WR90_B, 0.0))[0]
     vol = TimeHarmonicMaxwell.from_spaces({"E": FunctionSpace(mesh, "N1curl", degree)}).to(dtype)
-    with pytest.raises(ValueError, match="not positive definite"):
+    with pytest.raises(ValueError, match="not positive definite") as info:
         WavePort(vol, "port1", mode, quadrature_order=order, dirichlet=dirichlet)
-    with monkeypatch.context() as patch:                               # control: unchecked, nothing complains
+    assert "too low an order" in str(info.value) and "singular to double precision" in str(info.value)
+    # control, an unchecked factorisation: where round-off leaves tiny pivots (the ARM cluster) it returns a
+    # plausible m_P without complaint; where the arithmetic reaches an exactly zero pivot (GitHub's x86 runner,
+    # py3.11, degree 2, order 1) SuperLU raises its own RuntimeError. Only the port's checks give its ValueError,
+    # whichever happens
+    with monkeypatch.context() as patch:
         patch.setattr(ports_module, "_spd_factor", plain_factor)
-        port = WavePort(vol, "port1", mode, quadrature_order=order, dirichlet=dirichlet)
-        ratio = float(port.norm) / float(port.profile_norm)
-    print(f"[measure] degree {degree}, order {order}, dirichlet {dirichlet}, {dtype}: unchecked m_P / m = {ratio!r}")
-    assert 0.5 < ratio < 1.5, "control: the unchecked m_P looks plausible"
+        try:
+            port = WavePort(vol, "port1", mode, quadrature_order=order, dirichlet=dirichlet)
+        except RuntimeError as error:
+            assert "exactly singular" in str(error), str(error)
+            ratio = None
+        else:
+            ratio = float(port.norm) / float(port.profile_norm)
+    unchecked = "SuperLU raised: exactly singular" if ratio is None else f"m_P / m = {ratio!r}"
+    print(f"[measure] degree {degree}, order {order}, dirichlet {dirichlet}, {dtype}: unchecked {unchecked}")
+    assert ratio is None or 0.5 < ratio < 1.5, "control: unchecked, SuperLU raises or returns a plausible m_P"
     WavePort(vol, "port1", mode, dirichlet=dirichlet)                  # the default order 2k: fine
+
+
+def test_an_exactly_singular_face_matrix_is_the_ports_error(monkeypatch):
+    """Matrices that are exactly singular on every platform, so that SuperLU itself raises during the
+    factorisation (its RuntimeError, control): [[1, 1], [1, 1]], and the face matrix of a port made to have two
+    identical rows (the identity on the free DOFs, but for the block [[1, 1], [1, 1]] of two DOFs on one facet; all
+    entries 0 or 1, so every elimination step is exact). The port reports them as it reports every face matrix that
+    is not positive definite, with its ValueError and both possible causes; SuperLU's other errors are not turned
+    into it."""
+    factor = ports_module._spd_factor
+    ones = coo([[1.0, 1.0], [1.0, 1.0]])
+    with pytest.raises(RuntimeError, match="exactly singular"):
+        plain_factor(*ones, 0.0)                                          # control: SuperLU itself raises
+    with pytest.raises(ports_module._NotPositiveDefinite, match="exactly singular"):
+        factor(*ones, 1e-10)
+    mesh, V, vol = setup(1, nx=2, ny=1)
+    port = WavePort(vol, "port1", te())
+    rows, cols, n = port._rows.numpy(), port._cols.numpy(), int(port._free_ids.numel())
+    off = np.flatnonzero(rows != cols)
+    i, j = int(rows[off[0]]), int(cols[off[0]])                          # two free DOFs on one facet
+    M = np.eye(n)
+    M[i, j] = M[j, i] = 1.0
+    _, first = np.unique(rows * n + cols, return_index=True)             # one entry per (row, col), the rest 0
+    target = np.zeros(len(rows))
+    target[first] = M[rows[first], cols[first]]
+    with pytest.raises(RuntimeError, match="exactly singular"):
+        plain_factor(target, rows, cols, n, 0.0)                          # control: SuperLU itself raises
+    face_quantities = WavePort._face_quantities
+
+    def identical_rows(self, *args):
+        values, c_free = face_quantities(self, *args)
+        return torch.as_tensor(target, dtype=values.dtype, device=values.device), c_free
+    with monkeypatch.context() as patch:
+        patch.setattr(WavePort, "_face_quantities", identical_rows)
+        with pytest.raises(ValueError, match="not positive definite") as info:
+            WavePort(vol, "port1", te())
+    message = str(info.value)
+    assert type(info.value) is ValueError and "exactly singular" in message, message
+    assert "too low an order" in message and "singular to double precision" in message, message
+
+    def broken(*args, **kwargs):
+        raise RuntimeError("some other SuperLU failure")
+    with monkeypatch.context() as patch:
+        patch.setattr(ports_module.scipy.sparse.linalg, "splu", broken)
+        with pytest.raises(RuntimeError, match="some other SuperLU failure"):
+            factor(*coo(np.eye(2)), 1e-10)
 
 
 def test_spd_factor_rejects_singular_consistent_matrices():
