@@ -274,9 +274,10 @@ def smooth_mode(D, seed):
     return e
 
 
-# catches (test 7): WavePort at k >= 2 -- its vector and norm (n x e tested with n x phi_i) of the wrong trace, rule or
-# measure, an operator that is not the tangential mass, a facet rule that does not follow the degree: against my port
-# reference with my N1curl basis of degree k at the order 2k, and my facet matrix
+# catches (test 7): WavePort at k >= 2 -- its vector and norms (n x e tested with n x phi_i) of the wrong trace, rule
+# or measure, an operator that is not the tangential mass, a facet rule that does not follow the degree: against my
+# port reference with my N1curl basis of degree k at the order 2k, and my facet matrix (unit 8.0: the norm of the
+# launched discrete mode is c_F^T T_FF^-1 c_F of my facet matrix, every DOF on the closure of the facets free here)
 @pytest.mark.parametrize("name, k", [("tri", 2), ("tri6c", 3), ("tet", 2), ("tet10c", 2), ("tet10c", 3)])
 def test_wave_port_against_my_reference(name, k):
     mesh = R.fixture(name)
@@ -284,13 +285,14 @@ def test_wave_port_against_my_reference(name, k):
     V = space(name, "N1curl", k)
     facets = R.shuffled(mesh.entities.side_set_facets("boundary_part"), seed=706, repeats=0)
     mode = smooth_mode(D, 707)
-    port = R.em("WavePort")(volume_form(V), facets, mode)
+    port = R.em("WavePort")(volume_form(V), facets, mode, dirichlet=False)
     assert port.quadrature_order == 2 * k
     c, m = R.port_reference(mesh, V.cell_dofs, V.n_dofs, facets, mode, order=2 * k, degree=k)
     close(port.vector, c, rtol=1e-11, atol=1e-11, what="port.vector")
-    close(port.norm, m, rtol=1e-11, atol=1e-11, what="port.norm")
+    close(port.profile_norm, m, rtol=1e-11, atol=1e-11, what="port.profile_norm")
     ref, _ = my_facet_matrix(mesh, "N1curl", k, V, facets, 2 * k)
     close(R.dense(port.operator()), ref, rtol=1e-11, atol=1e-11, what="port.operator()")
+    close(port.norm, R.projection_norm(ref, c, V.boundary_dofs(facets)), rtol=1e-11, atol=1e-11, what="port.norm")
 
 
 # ======================================================================================
