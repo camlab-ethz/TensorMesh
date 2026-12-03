@@ -6,8 +6,7 @@ freedom from the entities of the mesh (:attr:`tensormesh.Mesh.entities`),
 keeps the float64 reference tables of the family, interpolates functions and
 builds the evaluators that turn DOF vectors into values at quadrature points.
 
-**Experimental:** not part of the API reference yet; the interface may still
-change.
+**Experimental:** the interface may still change.
 """
 import functools
 import numbers
@@ -103,8 +102,8 @@ class FunctionSpace:
     ----------
     mesh : tensormesh.Mesh
         A mesh of triangles or tetrahedra of any order, one cell type
-        (:class:`~tensormesh.mesh.MeshEntities` must support it).
-    family : str or family object
+        (``tensormesh.mesh.MeshEntities`` must support it).
+    family : str or ElementFamily
         A registered family name (``"Lagrange"``, ``"DG"``, ``"N1curl"``,
         ``"RT"``, …) or an object following the protocol of
         :class:`~tensormesh.space.ElementFamily`.
@@ -177,7 +176,7 @@ class FunctionSpace:
     assemblers: the mesh nodes for degree 1 on a linear mesh and for the
     mesh order, the compact corner numbering of ``mesh.entities.vertices``
     for degree 1 on a higher-order mesh, and
-    :func:`~tensormesh.assemble.topology.lagrange_dofmap` otherwise.
+    ``tensormesh.assemble.topology.lagrange_dofmap`` otherwise.
 
     *Dual functionals.* DOF ``i`` of an entity of dimension ``d >= 1`` with
     canonical parameters ``r`` (vertices in ascending global id) and
@@ -188,8 +187,8 @@ class FunctionSpace:
     cell (``edge_cell``, ``facet_cells[:, 0]``), whose geometry map follows
     curved cells. Above degree 1, ``"N1curl"`` and ``"RT"`` have several
     moments per edge, face or cell, numbered by ``j`` as above (see
-    :class:`~tensormesh.space.families.N1curlFamily` and
-    :class:`~tensormesh.space.families.RTFamily`).
+    ``tensormesh.space.families.N1curlFamily`` and
+    ``tensormesh.space.families.RTFamily``).
 
     *Periodic meshes.* On a mesh with a point identification
     (``Mesh.make_periodic``, ``Mesh.identify_points``) the entities are those
@@ -509,7 +508,7 @@ class FunctionSpace:
 
         Parameters
         ----------
-        fn : callable
+        fn : Callable
             Receives physical points ``[N, D]`` in the dtype and on the device
             of ``mesh.points`` and returns ``[N, *value_shape]``, real or
             complex.

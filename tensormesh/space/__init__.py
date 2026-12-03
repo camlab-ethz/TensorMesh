@@ -72,8 +72,7 @@ S-parameters of all their modes.
     E = cond.recover(A_.solve(b_, method="lu"))
     S11, S21 = p1.amplitude(E) - 1, p2.amplitude(E)
 
-**Experimental:** nothing here is in the API reference yet, and the
-interface may still change.
+**Experimental:** the interface may still change.
 """
 from .families import ElementFamily, get_family, register_family
 from .evaluate import SpaceEvaluator

@@ -1,0 +1,136 @@
+tensormesh.space
+================
+
+.. py:module:: tensormesh.space
+
+Function spaces beyond nodal Lagrange on triangle and tetrahedron meshes:
+discontinuous Galerkin (``"DG"``), Nédélec elements of the first kind
+(``"N1curl"``) and Raviart–Thomas elements (``"RT"``), besides
+``"Lagrange"``. A :class:`FunctionSpace` numbers the degrees of freedom of a
+family from :attr:`tensormesh.Mesh.entities`, the evaluators turn DOF vectors
+into values and derivatives at quadrature points, :class:`SpaceAssembler`
+and :class:`SpaceFacetAssembler` assemble bilinear forms into a
+:class:`~tensormesh.sparse.SparseMatrix` and linear forms into a vector over
+any combination of spaces on one mesh, and ready-made forms and wave ports
+cover time-harmonic electromagnetics. The subpackage is experimental: its
+interface may still change.
+
+
+Function spaces and evaluation
+------------------------------
+
+.. autoclass:: tensormesh.space.FunctionSpace
+    :members:
+
+.. autoclass:: tensormesh.space.SpaceEvaluator
+    :members:
+    :inherited-members: Module
+    :exclude-members: x, JxW, extra_repr
+
+.. autoclass:: tensormesh.space.TraceEvaluator
+    :members:
+    :inherited-members: Module
+    :exclude-members: x, FxW, normal, orientation, n_quadrature, extra_repr
+
+
+Element families
+----------------
+
+The shipped families are ``"Lagrange"``, ``"DG"``, ``"N1curl"`` and
+``"RT"``; other families plug in through the protocol of
+:class:`ElementFamily` and :func:`register_family`.
+
+.. autoclass:: tensormesh.space.ElementFamily
+    :members:
+    :exclude-members: name, frame, mapping, value_shape, derivative, supports, dofs_per_entity, tabulate, dual
+
+.. autofunction:: tensormesh.space.register_family
+
+.. autofunction:: tensormesh.space.get_family
+
+
+Assembly
+--------
+
+.. autoclass:: tensormesh.space.SpaceAssembler
+    :members:
+    :inherited-members: Module
+    :special-members: __init__, __call__, __post_init__
+    :exclude-members: fields, complex_basis, n_quadrature, x, JxW, dtype, device, layout, mesh, type, extra_repr
+
+.. autoclass:: tensormesh.space.SpaceFacetAssembler
+    :members:
+    :inherited-members: Module
+    :special-members: __init__, __call__, __post_init__
+    :exclude-members: fields, complex_basis, facets, x, FxW, normal, n_quadrature, dtype, device, layout, mesh,
+        type, extra_repr
+
+.. autoclass:: tensormesh.space.SpaceField
+    :members:
+
+.. autoclass:: tensormesh.space.SpaceLayout
+    :members:
+
+
+Electromagnetic forms
+---------------------
+
+Volume and boundary forms of time-harmonic electromagnetics on ``"N1curl"``
+spaces, with the time convention ``e^{+iωt}``. Each declares the field
+``SpaceField(trial="E", test="F")``, and its static integrand also serves as
+``func=`` of any assembler that declares a field with these names.
+
+.. autoclass:: tensormesh.space.CurlCurl
+    :members:
+    :show-inheritance:
+
+.. autoclass:: tensormesh.space.VectorMass
+    :members:
+    :show-inheritance:
+
+.. autoclass:: tensormesh.space.TimeHarmonicMaxwell
+    :members:
+    :show-inheritance:
+
+.. autoclass:: tensormesh.space.TangentialMass
+    :members:
+    :show-inheritance:
+
+.. autoclass:: tensormesh.space.FacetLoad
+    :members:
+    :show-inheritance:
+
+.. autofunction:: tensormesh.space.tangential
+
+
+Wave ports
+----------
+
+:class:`WavePort` drives a port with one mode, absorbs that mode and reads
+out its amplitude; :class:`MultiModeWavePort` terminates several modes, each
+with its own admittance, and :class:`PortSystem` solves the bordered system
+of such ports for the S-parameters of all their modes.
+:func:`rectangular_te` and :func:`rectangular_modes` give the modes of a
+rectangular cross-section.
+
+.. autoclass:: tensormesh.space.WavePort
+    :members:
+    :inherited-members:
+    :exclude-members: vector, norm, profile_norm, dirichlet, field, n_dofs
+
+.. autofunction:: tensormesh.space.rectangular_te
+
+.. autoclass:: tensormesh.space.MultiModeWavePort
+    :members:
+    :inherited-members:
+    :exclude-members: columns, gram, profile_norms, modes, n_modes
+
+.. autoclass:: tensormesh.space.PortMode
+    :members:
+    :exclude-members: kind, index, kc, profile, norm_hint
+
+.. autofunction:: tensormesh.space.rectangular_modes
+
+.. autoclass:: tensormesh.space.PortSystem
+    :members:
+    :exclude-members: ports, n_dofs, n_border, border, shape, mode_slices, volume_indices

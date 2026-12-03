@@ -64,8 +64,7 @@ the probe, the index tensors and the state rules) lives in a private base
 class shared with :class:`~tensormesh.space.SpaceFacetAssembler`, the
 boundary-facet counterpart.
 
-**Experimental:** not part of the API reference yet; the interface may still
-change.
+**Experimental:** the interface may still change.
 """
 import inspect
 import keyword
@@ -384,7 +383,7 @@ class SpaceLayout:
 
         Parameters
         ----------
-        fields : Mapping[str, tensor or number], optional
+        fields : Mapping[str, torch.Tensor or numbers.Number], optional
             Values keyed by trial name: ``[V.n_dofs]`` for scalar fields,
             ``[V.n_dofs, c]`` for fields with components, or a number (a
             Python or NumPy scalar, or a 0-d tensor) that fills the field.
@@ -1951,13 +1950,13 @@ class SpaceAssembler(_SpaceFormAssembler):
         func : Callable, optional
             Another integrand with the same fields, in place of
             :meth:`forward`.
-        scalar_data : Mapping[str, number or tensor], optional
+        scalar_data : Mapping[str, numbers.Number or torch.Tensor], optional
             Values passed unchanged to every point.
-        element_data : Mapping[str, tensor], optional
+        element_data : Mapping[str, torch.Tensor], optional
             ``[E, ...]`` per cell.
-        quadrature_data : Mapping[str, tensor], optional
+        quadrature_data : Mapping[str, torch.Tensor], optional
             ``[E, Q, ...]`` at the points :attr:`x`.
-        point_data : Mapping[str, tensor], optional
+        point_data : Mapping[str, torch.Tensor], optional
             ``[n_points, ...]`` at the mesh nodes, interpolated with the
             geometry basis; ``"grad" + key`` is the gradient.
         field_data : Mapping[str, tuple], optional

@@ -35,8 +35,7 @@ components, with the derivative the space has; ``n`` is the unit outward
 normal. In 2-D the tangential trace of a vector ``E`` is the scalar
 ``n[0] * E[1] - n[1] * E[0]``, in 3-D ``torch.linalg.cross(n, E)``.
 
-**Experimental:** not part of the API reference yet; the interface may still
-change.
+**Experimental:** the interface may still change.
 """
 import weakref
 from collections import OrderedDict
@@ -483,13 +482,13 @@ class SpaceFacetAssembler(_SpaceFormAssembler):
             :class:`~tensormesh.Condenser` built on ``like`` accepts it. The
             values of ``like`` are not read; a repeated (row, column) entry of
             ``like`` receives the value in its first occurrence.
-        scalar_data : Mapping[str, number or tensor], optional
+        scalar_data : Mapping[str, numbers.Number or torch.Tensor], optional
             Values passed unchanged to every point.
-        facet_data : Mapping[str, tensor], optional
+        facet_data : Mapping[str, torch.Tensor], optional
             ``[F, ...]`` per facet, in the order of :attr:`facets`.
-        quadrature_data : Mapping[str, tensor], optional
+        quadrature_data : Mapping[str, torch.Tensor], optional
             ``[F, Qf, ...]`` at the points :attr:`x`.
-        point_data : Mapping[str, tensor], optional
+        point_data : Mapping[str, torch.Tensor], optional
             ``[n_points, ...]`` at the mesh nodes, interpolated on the facets
             with the geometry basis; ``"grad" + key`` is the full gradient in
             the cell behind the facet.

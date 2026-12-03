@@ -40,8 +40,7 @@ no defaults: each must be given at the call, through any data channel,
 real or complex; a missing one raises :class:`ValueError` as for any
 integrand.
 
-**Experimental:** not part of the API reference yet; the interface may still
-change.
+**Experimental:** the interface may still change.
 """
 import torch
 
@@ -127,7 +126,8 @@ class CurlCurl(SpaceAssembler):
     (``scalar_data``, ``element_data``, ``quadrature_data``, ``point_data``,
     ``field_data``). The space of ``E`` must have the derivative ``curl``:
     on another space the argument ``curlE`` raises :class:`ValueError`.
-    There is no linear form (:meth:`assemble_vector` raises
+    There is no linear form
+    (:meth:`~tensormesh.space.SpaceAssembler.assemble_vector` raises
     :class:`NotImplementedError`).
 
     Examples
@@ -221,7 +221,8 @@ class TangentialMass(SpaceFacetAssembler):
     conditions (``gamma = i k0 / Zs``, ``Zs`` in units of the free-space
     impedance) and of single-mode ports (``gamma`` the coefficient of the
     mode, see :class:`~tensormesh.space.WavePort`). There is no linear form
-    (:meth:`assemble_vector` raises :class:`NotImplementedError`).
+    (:meth:`~tensormesh.space.SpaceFacetAssembler.assemble_vector` raises
+    :class:`NotImplementedError`).
 
     Time convention ``e^{+iωt}``: a wave travelling in ``+x`` is ``e^{-ikx}``
     and a passive lossy material has ``Im εr < 0``. Added to ``S - k0² M``,
@@ -255,7 +256,8 @@ class FacetLoad(SpaceFacetAssembler):
 
     Declares ``fields = [SpaceField(trial="E", test="F")]``; the linear
     integrand is ``(g * F).sum()`` with the data name ``g``, a vector ``[D]``
-    per point (``quadrature_data`` ``[F, Qf, D]`` at :attr:`x`,
+    per point (``quadrature_data`` ``[F, Qf, D]`` at
+    :attr:`~tensormesh.space.SpaceFacetAssembler.x`,
     ``point_data`` ``[n_points, D]``, …), real or complex. The full trace of
     ``F`` enters; for the source of a port, whose profile is tangential,
     ``∮ e · F = ∮ (n × e) · (n × F)``. There is no bilinear form (calling

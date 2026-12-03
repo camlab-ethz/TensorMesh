@@ -15,8 +15,7 @@ reference tables before mapping, so no ``[F, Qf, nb, D]`` array is formed
 outside :meth:`TraceEvaluator.basis`. :meth:`TraceEvaluator.load` is the
 transpose of the evaluation on one side.
 
-**Experimental:** not part of the API reference yet; the interface may still
-change.
+**Experimental:** the interface may still change.
 """
 from typing import Callable, Dict, Optional, Tuple
 
@@ -83,7 +82,7 @@ class TraceEvaluator(EvaluatorBase):
         order and with repeats. An empty Python list is an empty selection.
     quadrature_order : int, optional
         Exactness degree of the facet rule, ``get_quadrature`` of
-        :class:`~tensormesh.element.Line` in 2-D and of
+        :class:`~tensormesh.Line` in 2-D and of
         :class:`~tensormesh.Triangle` in 3-D. Default 2.
 
     Attributes
@@ -154,7 +153,8 @@ class TraceEvaluator(EvaluatorBase):
 
     *Facet geometry,* always from the minus cell: :attr:`FxW` as above;
     :attr:`normal` the normalised ``J_K^{-T} N̂_out`` of the minus cell's
-    local facet, as :attr:`Transformation.facet_normal`, outward whatever
+    local facet, as :attr:`Transformation.facet_normal
+    <tensormesh.Transformation.facet_normal>`, outward whatever
     the sign of ``det J_K``; :attr:`orientation` ``= (-1)^k sign(det J̃_K)``,
     ``k = facet_sorted_local``, ``J̃_K = J_K Dσ_K``, where the sign of ``det
     J_K`` is that of its sum over the facet points (the same as at every
