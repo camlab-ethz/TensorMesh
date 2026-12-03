@@ -11,6 +11,7 @@ if __name__ == '__main__':
 else:
     from ...mesh import Mesh
     from ._boundary import boundary_tolerance, near, within, register_boundary_masks
+    from ._cache import atomic_write, gmsh_session
 
 def gen_rectangle(chara_length=0.1,
              order=1,
@@ -52,50 +53,42 @@ def gen_rectangle(chara_length=0.1,
     if cache_path is None:
         cache_path = f".gmsh_cache/rectangle_{left}_{right}_{bottom}_{top}_{chara_length}_{order}_{element_type}.msh"
 
-    if not os.path.exists(os.path.dirname(cache_path)):
-        os.makedirs(os.path.dirname(cache_path))
-
     if not os.path.exists(cache_path):
-        import gmsh
-
         width, height = right - left, top - bottom
 
-        gmsh.initialize()
-        gmsh.model.add("rectangle")
+        with gmsh_session() as gmsh:
+            gmsh.model.add("rectangle")
 
-        rectangle = gmsh.model.occ.addRectangle(left, bottom, 0, width, height)
+            rectangle = gmsh.model.occ.addRectangle(left, bottom, 0, width, height)
 
-        gmsh.model.occ.synchronize()
+            gmsh.model.occ.synchronize()
 
-        if element_type == "quad":
-            # Set transfinite meshing
-            gmsh.model.mesh.setTransfiniteSurface(rectangle, "Right")
-            # Apply the recombine algorithm to generate quad elements
-            gmsh.model.mesh.setRecombine(2, rectangle)
+            if element_type == "quad":
+                # Set transfinite meshing
+                gmsh.model.mesh.setTransfiniteSurface(rectangle, "Right")
+                # Apply the recombine algorithm to generate quad elements
+                gmsh.model.mesh.setRecombine(2, rectangle)
 
-        # Set the element order to 2 to generate second-order elements
-        gmsh.option.setNumber("Mesh.ElementOrder", order)
+            # Set the element order to 2 to generate second-order elements
+            gmsh.option.setNumber("Mesh.ElementOrder", order)
 
-        gmsh.model.mesh.setSize(gmsh.model.getEntities(0), chara_length)
-        
-        boundary_lines = gmsh.model.getBoundary([(2, rectangle)], oriented=False)
-        line_group = gmsh.model.addPhysicalGroup(1, [line[1] for line in boundary_lines])
-        gmsh.model.setPhysicalName(1, line_group, "boundary")
+            gmsh.model.mesh.setSize(gmsh.model.getEntities(0), chara_length)
 
-        gmsh.model.addPhysicalGroup(2, [rectangle])
-        gmsh.model.setPhysicalName(2, 1, "domain")
+            boundary_lines = gmsh.model.getBoundary([(2, rectangle)], oriented=False)
+            line_group = gmsh.model.addPhysicalGroup(1, [line[1] for line in boundary_lines])
+            gmsh.model.setPhysicalName(1, line_group, "boundary")
 
-        # Generate the mesh
-        gmsh.model.mesh.generate(2)
+            gmsh.model.addPhysicalGroup(2, [rectangle])
+            gmsh.model.setPhysicalName(2, 1, "domain")
 
-        if visualize:
-            gmsh.fltk.run()
+            # Generate the mesh
+            gmsh.model.mesh.generate(2)
 
-        # Save the mesh
-        gmsh.write(cache_path)
+            if visualize:
+                gmsh.fltk.run()
 
-        # Finalize Gmsh
-        gmsh.finalize()
+            # Save the mesh; atomic_write keeps a half-written file out of the cache
+            atomic_write(cache_path, gmsh.write)
 
     mesh = Mesh.from_file(cache_path,  reorder=True)
 
@@ -162,58 +155,51 @@ def gen_hollow_rectangle(chara_length=0.1,
 
     if cache_path is None:
         cache_path = f".gmsh_cache/hollow_rectangle_{outer_left}_{outer_right}_{outer_bottom}_{outer_top}_{inner_left}_{inner_right}_{inner_bottom}_{inner_top}_{chara_length}_{order}_{element_type}.msh"
-    if not os.path.exists(os.path.dirname(cache_path)):
-        os.makedirs(os.path.dirname(cache_path))
 
     if not os.path.exists(cache_path):
-        import gmsh
-
         width, height = outer_right - outer_left, outer_top - outer_bottom
         inner_width, inner_height = inner_right - inner_left, inner_top - inner_bottom
-        gmsh.initialize()
-        gmsh.model.add("rectangle")
+        with gmsh_session() as gmsh:
+            gmsh.model.add("rectangle")
 
-        rectangle_outer = gmsh.model.occ.addRectangle(outer_left, outer_bottom, 0, width, height)
-        rectangle_inner = gmsh.model.occ.addRectangle(inner_left, inner_bottom, 0, inner_width, inner_height)
+            rectangle_outer = gmsh.model.occ.addRectangle(outer_left, outer_bottom, 0, width, height)
+            rectangle_inner = gmsh.model.occ.addRectangle(inner_left, inner_bottom, 0, inner_width, inner_height)
 
-        gmsh.model.occ.synchronize()
+            gmsh.model.occ.synchronize()
 
-        # occ.cut CONSUMES both inputs and returns the new entities: the
-        # tags ``rectangle_outer`` / ``rectangle_inner`` are stale after it
-        # (referring to them raised "Unknown model face"). Work with the
-        # cut result only; its boundary already holds the frame and the hole.
-        cut, _ = gmsh.model.occ.cut([(2, rectangle_outer)], [(2, rectangle_inner)])
-        gmsh.model.occ.synchronize()
-        surfaces = [tag for dim, tag in cut if dim == 2]
+            # occ.cut CONSUMES both inputs and returns the new entities: the
+            # tags ``rectangle_outer`` / ``rectangle_inner`` are stale after it
+            # (referring to them raised "Unknown model face"). Work with the
+            # cut result only; its boundary already holds the frame and the hole.
+            cut, _ = gmsh.model.occ.cut([(2, rectangle_outer)], [(2, rectangle_inner)])
+            gmsh.model.occ.synchronize()
+            surfaces = [tag for dim, tag in cut if dim == 2]
 
-        if element_type == "quad":
-            # Apply the recombine algorithm to generate quad elements
-            for surface in surfaces:
-                gmsh.model.mesh.setRecombine(2, surface)
+            if element_type == "quad":
+                # Apply the recombine algorithm to generate quad elements
+                for surface in surfaces:
+                    gmsh.model.mesh.setRecombine(2, surface)
 
-        # Set the element order to 2 to generate second-order elements
-        gmsh.option.setNumber("Mesh.ElementOrder", order)
+            # Set the element order to 2 to generate second-order elements
+            gmsh.option.setNumber("Mesh.ElementOrder", order)
 
-        gmsh.model.mesh.setSize(gmsh.model.getEntities(0), chara_length)
+            gmsh.model.mesh.setSize(gmsh.model.getEntities(0), chara_length)
 
-        boundary_lines = gmsh.model.getBoundary([(2, s) for s in surfaces], oriented=False)
-        line_group = gmsh.model.addPhysicalGroup(1, [tag for dim, tag in boundary_lines if dim == 1])
-        gmsh.model.setPhysicalName(1, line_group, "boundary")
+            boundary_lines = gmsh.model.getBoundary([(2, s) for s in surfaces], oriented=False)
+            line_group = gmsh.model.addPhysicalGroup(1, [tag for dim, tag in boundary_lines if dim == 1])
+            gmsh.model.setPhysicalName(1, line_group, "boundary")
 
-        surface_group = gmsh.model.addPhysicalGroup(2, surfaces)
-        gmsh.model.setPhysicalName(2, surface_group, "domain")
+            surface_group = gmsh.model.addPhysicalGroup(2, surfaces)
+            gmsh.model.setPhysicalName(2, surface_group, "domain")
 
-        # Generate the mesh
-        gmsh.model.mesh.generate(2)
+            # Generate the mesh
+            gmsh.model.mesh.generate(2)
 
-        if visualize:
-            gmsh.fltk.run()
+            if visualize:
+                gmsh.fltk.run()
 
-        # Save the mesh
-        gmsh.write(cache_path)
-
-        # Finalize Gmsh
-        gmsh.finalize()
+            # Save the mesh; atomic_write keeps a half-written file out of the cache
+            atomic_write(cache_path, gmsh.write)
 
     mesh = Mesh.from_file(cache_path,  reorder=True)
 

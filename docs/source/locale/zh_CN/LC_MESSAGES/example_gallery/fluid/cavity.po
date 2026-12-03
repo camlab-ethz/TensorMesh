@@ -110,8 +110,11 @@ msgstr ""
 #, python-brace-format
 msgid ""
 "top lid (:math:`y = 1`): :math:`\\mathbf{u} = (1, 0, \\dots)` (moving "
-"wall)"
-msgstr "顶盖（\\ :math:`y = 1`\\ ）：\\ :math:`\\mathbf{u} = (1, 0, \\dots)`\\ （运动壁面）"
+"wall), except at the nodes it shares with the side walls (the two top "
+"corners in 2D, the four top edges in 3D), which belong to the walls"
+msgstr ""
+"顶盖（\\ :math:`y = 1`\\ ）：\\ :math:`\\mathbf{u} = (1, 0, \\dots)`\\ "
+"（运动壁面），但与侧壁共有的节点（二维中的两个顶角、三维中的四条顶棱）除外，这些节点属于侧壁"
 
 #: ../../source/example_gallery/fluid/cavity.rst:47
 #: bd33d13e306944f6a4b0823b4a8a38df
@@ -234,11 +237,17 @@ msgstr ""
 #, python-brace-format
 msgid ""
 "**The lid mask.** On the order-2 mesh the P2 velocity nodes are exactly "
-"the mesh points, so ``point_data={\"w\": w}`` and node masks like "
-"``is_top = mesh.points[:, 1] > 1 - 1e-6`` apply directly."
+"the mesh points, so ``point_data={\"w\": w}`` and node masks built from "
+"``mesh.points`` apply directly. The lid mask leaves out the two top "
+"corners: they belong to the side walls as well and keep "
+":math:`\\mathbf{u} = \\mathbf{0}`. With the corners on the lid, the corner"
+" elements carry fluid through the side walls, and the centreline "
+"velocities come out about 5 % off on the default grid."
 msgstr ""
-"**顶盖掩码。** 在二阶网格上，P2 速度节点恰好与网格点重合，因此 ``point_data={\"w\": w}`` 及节点掩码如 "
-"``is_top = mesh.points[:, 1] > 1 - 1e-6`` 可直接应用。"
+"**顶盖掩码。** 在二阶网格上，P2 速度节点恰好与网格点重合，因此 ``point_data={\"w\": w}`` 及由 "
+"``mesh.points`` 构建的节点掩码可直接应用。顶盖掩码不包含两个顶角：它们同时属于侧壁，保持 "
+":math:`\\mathbf{u} = \\mathbf{0}`\\ 。若将顶角计入顶盖，角部单元会使流体穿过侧壁，默认网格上的中心线速度"
+"将偏差约 5 %。"
 
 #: ../../source/example_gallery/fluid/cavity.rst:141
 #: cef73d26976043a98938f558ec7f4514
@@ -260,6 +269,19 @@ msgid ""
 msgstr ""
 "Picard 迭代在中等雷诺数下呈几何收敛——在默认 :math:`30 \\times 30` 网格上，Re = 100 时相对更新量在 8 "
 "次迭代内降至 :math:`10^{-4}` 以下。"
+
+#: ../../source/example_gallery/fluid/cavity.rst:158
+msgid ""
+"The result matches the spectral benchmark of Botella and Peyret (1998) at"
+" Re = 100. On the default grid the minimum of :math:`u_x` on the vertical"
+" centreline is :math:`-0.21404` (reference :math:`-0.2140424`), and the "
+"extrema of :math:`u_y` on the horizontal centreline are :math:`0.17958` "
+"and :math:`-0.25380` (references :math:`0.1795728` and "
+":math:`-0.2538030`)."
+msgstr ""
+"结果与 Botella 和 Peyret（1998）在 Re = 100 下的谱方法基准一致。在默认网格上，竖直中心线上 :math:`u_x` "
+"的最小值为 :math:`-0.21404`\\ （参考值 :math:`-0.2140424`\\ ），水平中心线上 :math:`u_y` 的极值为 "
+":math:`0.17958` 与 :math:`-0.25380`\\ （参考值 :math:`0.1795728` 与 :math:`-0.2538030`\\ ）。"
 
 #: ../../source/example_gallery/fluid/cavity.rst:149
 #: ce5f9e8f47f04a41928794fc173ad056
@@ -320,13 +342,13 @@ msgid ""
 " the edge-generated nodes), and the lagged velocity enters through "
 "``field_data`` because it has no mesh-point representation. At "
 "``chara_length=0.1`` the system has 24k DOFs (7.6k P2 velocity nodes on "
-"1.1k mesh points) and converges in 13 Picard iterations. The output is "
+"1.1k mesh points) and converges in 14 Picard iterations. The output is "
 "volumetric: ``cavity_3d.vtu`` for ParaView plus a :math:`z = 0.5` mid-"
 "plane slice rendered via PyVista."
 msgstr ""
 "注意与二维的两处差异：\\ ``boundary_mask`` 以拓扑方式寻找壁面（面关联——边生成节点无需 ``is_boundary`` "
 "点数据），且滞后速度通过 ``field_data`` 传入，因其无网格点表示。在 ``chara_length=0.1`` 时，系统含 24k "
-"自由度（1.1k 网格点上的 7.6k P2 速度节点），13 次 Picard 迭代收敛。输出为体数据：\\ ``cavity_3d.vtu``"
+"自由度（1.1k 网格点上的 7.6k P2 速度节点），14 次 Picard 迭代收敛。输出为体数据：\\ ``cavity_3d.vtu``"
 " 供 ParaView 使用，另含通过 PyVista 渲染的 :math:`z = 0.5` 中截面切片。"
 
 #: ../../source/example_gallery/fluid/cavity.rst:208

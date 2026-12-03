@@ -11,6 +11,7 @@ if __name__ == '__main__':
 else:
     from ...mesh import Mesh
     from ._boundary import boundary_tolerance, near, within, register_boundary_masks
+    from ._cache import atomic_write, gmsh_session
 
 def gen_cube(chara_length=0.1,
              order=1,
@@ -65,40 +66,32 @@ def gen_cube(chara_length=0.1,
 
     cache_path = cache_path or f".gmsh_cache/cube_{left}_{right}_{bottom}_{top}_{front}_{back}_{chara_length}_{order}.msh"
 
-    if not os.path.exists(os.path.dirname(cache_path)):
-        os.makedirs(os.path.dirname(cache_path))
-
     if not os.path.exists(cache_path):
-        import gmsh
-
         width, height,depth = right - left, top - bottom, back - front
 
-        gmsh.initialize()
-        gmsh.model.add("cube")
+        with gmsh_session() as gmsh:
+            gmsh.model.add("cube")
 
-        cube = gmsh.model.occ.addBox(left, bottom, front, width, height, depth)
+            cube = gmsh.model.occ.addBox(left, bottom, front, width, height, depth)
 
-        gmsh.model.occ.synchronize()
+            gmsh.model.occ.synchronize()
 
-        # Set the element order to 2 to generate second-order elements
-        gmsh.option.setNumber("Mesh.ElementOrder", order)
+            # Set the element order to 2 to generate second-order elements
+            gmsh.option.setNumber("Mesh.ElementOrder", order)
 
-        gmsh.model.mesh.setSize(gmsh.model.getEntities(0), chara_length)
+            gmsh.model.mesh.setSize(gmsh.model.getEntities(0), chara_length)
 
-        gmsh.model.addPhysicalGroup(3, [cube])
-        gmsh.model.setPhysicalName(3, 1, "domain")
+            gmsh.model.addPhysicalGroup(3, [cube])
+            gmsh.model.setPhysicalName(3, 1, "domain")
 
-        # Generate the mesh
-        gmsh.model.mesh.generate(3)
+            # Generate the mesh
+            gmsh.model.mesh.generate(3)
 
-        if visualize:
-            gmsh.fltk.run()
+            if visualize:
+                gmsh.fltk.run()
 
-        # Save the mesh
-        gmsh.write(cache_path)
-
-        # Finalize Gmsh
-        gmsh.finalize()
+            # Save the mesh; atomic_write keeps a half-written file out of the cache
+            atomic_write(cache_path, gmsh.write)
 
     mesh = Mesh.from_file(cache_path, reorder=True)
 
@@ -190,48 +183,40 @@ def gen_hollow_cube(chara_length=0.1,
     if cache_path is None:
         cache_path = f".gmsh_cache/hollow_cube_{outer_left}_{outer_right}_{outer_bottom}_{outer_top}_{outer_front}_{outer_back}_{inner_left}_{inner_right}_{inner_bottom}_{inner_top}_{inner_front}_{inner_back}_{chara_length}_{order}.msh"
 
-    if not os.path.exists(os.path.dirname(cache_path)):
-        os.makedirs(os.path.dirname(cache_path))
-
     if not os.path.exists(cache_path):
-        import gmsh
-
         outer_width, outer_height, outer_depth = outer_right - outer_left, outer_top - outer_bottom, outer_back - outer_front
         inner_width, inner_height, inner_depth = inner_right - inner_left, inner_top - inner_bottom, inner_back - inner_front
 
-        gmsh.initialize()
-        gmsh.model.add("cube")
+        with gmsh_session() as gmsh:
+            gmsh.model.add("cube")
 
-        cube_outer = gmsh.model.occ.addBox(outer_left, outer_bottom, outer_front, outer_width, outer_height, outer_depth)
-        cube_inner = gmsh.model.occ.addBox(inner_left, inner_bottom, inner_front, inner_width, inner_height, inner_depth)
-        
-        gmsh.model.occ.synchronize()
+            cube_outer = gmsh.model.occ.addBox(outer_left, outer_bottom, outer_front, outer_width, outer_height, outer_depth)
+            cube_inner = gmsh.model.occ.addBox(inner_left, inner_bottom, inner_front, inner_width, inner_height, inner_depth)
 
-        # occ.cut CONSUMES both inputs; work with the cut result only (the
-        # stale ``cube_outer`` tag happened to be reused, but is not guaranteed).
-        cut, _ = gmsh.model.occ.cut([(3, cube_outer)], [(3, cube_inner)])
-        gmsh.model.occ.synchronize()
-        volumes = [tag for dim, tag in cut if dim == 3]
+            gmsh.model.occ.synchronize()
 
-        # Set the element order to 2 to generate second-order elements
-        gmsh.option.setNumber("Mesh.ElementOrder", order)
+            # occ.cut CONSUMES both inputs; work with the cut result only (the
+            # stale ``cube_outer`` tag happened to be reused, but is not guaranteed).
+            cut, _ = gmsh.model.occ.cut([(3, cube_outer)], [(3, cube_inner)])
+            gmsh.model.occ.synchronize()
+            volumes = [tag for dim, tag in cut if dim == 3]
 
-        gmsh.model.mesh.setSize(gmsh.model.getEntities(0), chara_length)
+            # Set the element order to 2 to generate second-order elements
+            gmsh.option.setNumber("Mesh.ElementOrder", order)
 
-        volume_group = gmsh.model.addPhysicalGroup(3, volumes)
-        gmsh.model.setPhysicalName(3, volume_group, "domain")
+            gmsh.model.mesh.setSize(gmsh.model.getEntities(0), chara_length)
 
-        # Generate the mesh
-        gmsh.model.mesh.generate(3)
+            volume_group = gmsh.model.addPhysicalGroup(3, volumes)
+            gmsh.model.setPhysicalName(3, volume_group, "domain")
 
-        if visualize:
-            gmsh.fltk.run()
+            # Generate the mesh
+            gmsh.model.mesh.generate(3)
 
-        # Save the mesh
-        gmsh.write(cache_path)
+            if visualize:
+                gmsh.fltk.run()
 
-        # Finalize Gmsh
-        gmsh.finalize()
+            # Save the mesh; atomic_write keeps a half-written file out of the cache
+            atomic_write(cache_path, gmsh.write)
 
     mesh = Mesh.from_file(cache_path, reorder=True)
 

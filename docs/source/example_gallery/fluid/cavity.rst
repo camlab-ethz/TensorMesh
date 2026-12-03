@@ -43,7 +43,9 @@ The strong form of the steady incompressible Navier-Stokes equations is
 with :math:`\Omega = (0, 1)^d`, :math:`\mu = 1/\mathrm{Re}`,
 :math:`\rho = 1`, and boundary conditions
 
-* top lid (:math:`y = 1`): :math:`\mathbf{u} = (1, 0, \dots)` (moving wall)
+* top lid (:math:`y = 1`): :math:`\mathbf{u} = (1, 0, \dots)` (moving
+  wall), except at the nodes it shares with the side walls (the two top
+  corners in 2D, the four top edges in 3D), which belong to the walls
 * other walls: :math:`\mathbf{u} = \mathbf{0}` (no-slip)
 * one pressure DOF pinned to zero (the cavity is enclosed, so the
   pressure is only determined up to a constant).
@@ -109,11 +111,14 @@ iterate and solves the linear saddle-point system:
    assembler = NavierStokesAssembler.from_mesh(mesh, rho=1.0, mu=1.0 / re)
    layout = assembler.layout
 
+   x, y = mesh.points[:, 0], mesh.points[:, 1]
+   is_lid = (y > 1.0 - 1e-6) & (x > 1e-6) & (x < 1.0 - 1e-6)  # without the corners
+
    bc_mask = layout.dof_mask("u", mesh.boundary_mask)   # no-slip everywhere
    bc_mask[layout.dof_index("p", int(layout.node_ids("p")[0]))] = True  # pin
 
    bc_val = torch.zeros(layout.n_dofs, dtype=torch.float64)
-   bc_val[layout.dof_mask("u", is_top, component=0)] = 1.0   # moving lid
+   bc_val[layout.dof_mask("u", is_lid, component=0)] = 1.0   # moving lid
 
    condenser = Condenser(bc_mask, bc_val[bc_mask])
    sol = torch.zeros(layout.n_dofs, dtype=torch.float64)
@@ -137,7 +142,11 @@ A few details that matter:
   hand-rolled index arithmetic anywhere.
 * **The lid mask.** On the order-2 mesh the P2 velocity nodes are
   exactly the mesh points, so ``point_data={"w": w}`` and node masks
-  like ``is_top = mesh.points[:, 1] > 1 - 1e-6`` apply directly.
+  built from ``mesh.points`` apply directly. The lid mask leaves out
+  the two top corners: they belong to the side walls as well and keep
+  :math:`\mathbf{u} = \mathbf{0}`. With the corners on the lid, the
+  corner elements carry fluid through the side walls, and the
+  centreline velocities come out about 5 % off on the default grid.
 * **Quadrature.** The default degree (``2 * max(order) = 4``) is one
   shy of exact for the convection term — the standard, harmless
   choice; pass ``quadrature_order=`` to integrate it exactly.
@@ -145,6 +154,13 @@ A few details that matter:
 Picard converges geometrically at moderate Reynolds numbers — the
 relative update shrinks below :math:`10^{-4}` in 8 iterations at
 Re = 100 on the default :math:`30 \times 30` grid.
+
+The result matches the spectral benchmark of Botella and Peyret (1998)
+at Re = 100. On the default grid the minimum of :math:`u_x` on the
+vertical centreline is :math:`-0.21404` (reference :math:`-0.2140424`),
+and the extrema of :math:`u_y` on the horizontal centreline are
+:math:`0.17958` and :math:`-0.25380` (references :math:`0.1795728` and
+:math:`-0.2538030`).
 
 .. figure:: /_static/fluid/cavity_results.png
    :alt: Lid-driven cavity speed magnitude and pressure at Re=100
@@ -185,10 +201,12 @@ post-processing:
 
    x_u = layout.points("u")                                   # P2 node coordinates
    is_boundary = layout.split(layout.boundary_mask("u"))["u"][:, 0]
-   is_top = is_boundary & (x_u[:, 1] > 1.0 - 1e-6)
+   x, y, z = x_u[:, 0], x_u[:, 1], x_u[:, 2]
+   on_side_wall = (x < 1e-6) | (x > 1.0 - 1e-6) | (z < 1e-6) | (z > 1.0 - 1e-6)
+   is_lid = is_boundary & (y > 1.0 - 1e-6) & ~on_side_wall   # without the top edges
 
    bc_mask = layout.dof_mask("u", node_mask=is_boundary)      # no-slip walls
-   bc_val[layout.dof_mask("u", node_mask=is_top, component=0)] = 1.0
+   bc_val[layout.dof_mask("u", node_mask=is_lid, component=0)] = 1.0
 
    # Picard loop: the lagged velocity lives on the P2 field's own DOFs
    K = assembler(field_data={"w": ("u", w)})
@@ -201,7 +219,7 @@ topologically (facet incidence — no ``is_boundary`` point data
 needed for the edge-generated nodes), and the lagged velocity enters
 through ``field_data`` because it has no mesh-point representation.
 At ``chara_length=0.1`` the system has 24k DOFs (7.6k P2 velocity
-nodes on 1.1k mesh points) and converges in 13 Picard iterations.
+nodes on 1.1k mesh points) and converges in 14 Picard iterations.
 The output is volumetric: ``cavity_3d.vtu`` for ParaView plus a
 :math:`z = 0.5` mid-plane slice rendered via PyVista.
 
