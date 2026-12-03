@@ -1,5 +1,8 @@
+import contextlib
 import importlib
 import os
+import tempfile
+from typing import Optional
 from warnings import warn
 from ...mesh import Mesh
 from ...element import element_type2dimension, element_type2order
@@ -60,6 +63,12 @@ class MeshGen:
     chara_length : float, optional
         The characteristic length of the mesh. The smaller the value, the more dense 
         the mesh. Default is :math:`0.1`.
+    cache_path : str, optional
+        The ``.msh`` file that :meth:`gen` writes, reads back and deletes.
+        Default is ``None``: a new temporary file in the system temporary
+        directory (:func:`tempfile.gettempdir`), so builds that run at the
+        same time never share a file. The temporary file is deleted also when
+        :meth:`gen` fails; a given ``cache_path`` is then left in place.
 
     
     Examples
@@ -91,7 +100,7 @@ class MeshGen:
                  dimension:int=2,
                  order:int=1,
                  chara_length:float=0.1,
-                 cache_path:str="./tmp.msh",
+                 cache_path:Optional[str]=None,
                  verbose:bool = False):
         if element_type is not None:
             order     = element_type2order[element_type]
@@ -389,6 +398,38 @@ class MeshGen:
             the generated mesh
 
         """
+        path = self.cache_path  # None: a temporary file of this call's own
+        tmp_path = None
+        try:
+            try:
+                self._generate(show)
+                if path is None:
+                    # A fixed name (it was ./tmp.msh) is overwritten and deleted
+                    # by any other build in the same directory.
+                    fd, tmp_path = tempfile.mkstemp(suffix=".msh")
+                    os.close(fd)
+                    path = tmp_path
+                gmsh.write(path)
+            finally:
+                # gmsh is process-global: end the session also after an error,
+                # or its options (mesh sizes, element order, ...) stay in force
+                # for every later mesh built in this process.
+                gmsh.finalize()
+            mesh = Mesh.from_file(path, reorder=True)
+        finally:
+            # Remove the temporary file, also after an error, which this
+            # cleanup must never replace.
+            if tmp_path is not None:
+                with contextlib.suppress(OSError):
+                    os.remove(tmp_path)
+        if tmp_path is None:
+            # A given cache_path is removed after a successful read and left
+            # in place after an error, as before.
+            os.remove(path)
+        return mesh
+
+    def _generate(self, show):
+        """Set the meshing options and generate the mesh in the open gmsh session."""
         # for obj in self.quad_objects:
         #     gmsh.model.mesh.setRecombine(*self.objects[obj])
         # for obj in self.hex_objects:
@@ -484,16 +525,3 @@ class MeshGen:
 
         if show:
             gmsh.fltk.run()
-
-        # Save the mesh
-        gmsh.write(self.cache_path)
-
-        # Finalize Gmsh
-        gmsh.finalize()
-
-        mesh = Mesh.from_file(self.cache_path,  reorder=True)
-
-
-        os.remove(self.cache_path)
-
-        return mesh
