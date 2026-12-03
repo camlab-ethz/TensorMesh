@@ -111,7 +111,10 @@ out its amplitude; :class:`MultiModeWavePort` terminates several modes, each
 with its own admittance, and :class:`PortSystem` solves the bordered system
 of such ports for the S-parameters of all their modes.
 :func:`rectangular_te` and :func:`rectangular_modes` give the modes of a
-rectangular cross-section.
+rectangular cross-section; :func:`port_modes` computes the modes of any
+cross-section (dielectric loads, losses, interior conductors) in the port's
+own discrete trace space, as :class:`PortModes` for
+:class:`MultiModeWavePort`.
 
 .. autoclass:: tensormesh.space.WavePort
     :members:
@@ -130,6 +133,14 @@ rectangular cross-section.
     :exclude-members: kind, index, kc, profile, norm_hint
 
 .. autofunction:: tensormesh.space.rectangular_modes
+
+.. autofunction:: tensormesh.space.port_modes
+
+.. autoclass:: tensormesh.space.PortModes
+    :members:
+    :exclude-members: k0, n_modes, n_requested, degree, quadrature_order, facets, dirichlet, beta, gamma, propagating,
+        kinds, clusters, norms, biorthogonality, vectors, functionals, free_dofs, mesh2d, space_t, space_z, e_t, e_z,
+        frame, dtype, device, n_dofs
 
 .. autoclass:: tensormesh.space.PortSystem
     :members:

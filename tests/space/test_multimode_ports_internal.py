@@ -398,7 +398,7 @@ def test_bordered_matrix_schur_complement_and_layout():
     vol, S, M, pec = small()
     modes = modes_of(0.02, 0.01, 3)
     p1, p2, system = two_port(vol, S, modes, remainder="first")
-    assert system.border == ((0, 1), (0, 2), (1, 1), (1, 2)) and system.n_border == 4
+    assert system.border == ((0, 1, 0), (0, 2, 0), (1, 1, 0), (1, 2, 0)) and system.n_border == 4
     k0 = k0_of(11e9)
     A_vol = S - k0 ** 2 * M
     A = system.matrix(A_vol, k0)

@@ -43,7 +43,10 @@ out its amplitude (S-parameters), and :func:`rectangular_te` gives the
 terminates several modes (``TE`` and ``TM`` of a rectangle, from
 :func:`rectangular_modes`), each with its own admittance, and
 :class:`PortSystem` solves the bordered system of such ports and returns the
-S-parameters of all their modes.
+S-parameters of all their modes. :func:`port_modes` computes the modes of
+any cross-section (dielectric loads, losses, interior conductors) in the
+port's own discrete trace space, as :class:`PortModes` for
+:class:`MultiModeWavePort`.
 
 .. code-block:: python
 
@@ -82,9 +85,10 @@ from .assembler import SpaceAssembler, SpaceField, SpaceLayout
 from .facet_assembler import SpaceFacetAssembler
 from .forms import CurlCurl, FacetLoad, TangentialMass, TimeHarmonicMaxwell, VectorMass, tangential
 from .ports import MultiModeWavePort, PortMode, PortSystem, WavePort, rectangular_modes, rectangular_te
+from .port_modes import PortModes, port_modes
 
 __all__ = ["FunctionSpace", "SpaceEvaluator", "TraceEvaluator", "ElementFamily",
            "register_family", "get_family", "SpaceField", "SpaceAssembler", "SpaceLayout",
            "SpaceFacetAssembler", "tangential", "CurlCurl", "VectorMass", "TimeHarmonicMaxwell",
            "TangentialMass", "FacetLoad", "WavePort", "rectangular_te", "MultiModeWavePort", "PortSystem",
-           "PortMode", "rectangular_modes"]
+           "PortMode", "rectangular_modes", "port_modes", "PortModes"]
