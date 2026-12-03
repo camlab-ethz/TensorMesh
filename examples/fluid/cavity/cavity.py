@@ -48,7 +48,13 @@ class NavierStokesAssembler(MixedElementAssembler):
             - q * gradu.diagonal().sum()
 
 
-def solve_cavity(re=100, n_grid=30, max_iter=20, tol=1e-4):
+def solve_cavity(re=100, n_grid=30, max_iter=20, tol=1e-4, make_plot=True):
+    """Solve the cavity at Reynolds number ``re`` on an ``n_grid`` x ``n_grid`` mesh.
+
+    Returns ``(mesh, layout, sol)``: ``layout.split(sol)["u"]`` is the P2
+    velocity at the mesh points, ``[n_points, 2]``, and ``["p"]`` the P1
+    pressure. ``make_plot=False`` skips ``cavity_results.png``.
+    """
     print(f"Solving 2D lid-driven cavity at Re={re} on a {n_grid}x{n_grid} grid...")
 
     # --- Mesh (P2 geometry for the quadratic velocity space) ---
@@ -61,13 +67,19 @@ def solve_cavity(re=100, n_grid=30, max_iter=20, tol=1e-4):
     layout = assembler.layout
 
     # --- Boundary conditions ---
-    is_top = mesh.points[:, 1] > 1.0 - 1e-6
+    # The lid is the top wall without its two end points: the corners (0, 1)
+    # and (1, 1) belong to the side walls as well, which do not move, so they
+    # keep u = 0. A lid velocity there would carry fluid through the side
+    # walls in the two corner elements and put the centreline velocities
+    # about 5 % off on the default mesh (see README.md).
+    x, y = mesh.points[:, 0], mesh.points[:, 1]
+    is_lid = (y > 1.0 - 1e-6) & (x > 1e-6) & (x < 1.0 - 1e-6)
 
     bc_mask = layout.dof_mask("u", mesh.boundary_mask)  # no-slip on every wall
     bc_mask[layout.dof_index("p", int(layout.node_ids("p")[0]))] = True  # pin the pressure constant
 
     bc_val = torch.zeros(layout.n_dofs, dtype=torch.float64)
-    bc_val[layout.dof_mask("u", is_top, component=0)] = 1.0  # moving lid: u_x = 1 on top
+    bc_val[layout.dof_mask("u", is_lid, component=0)] = 1.0  # moving lid: u_x = 1
 
     condenser = Condenser(bc_mask, bc_val[bc_mask])
 
@@ -91,17 +103,19 @@ def solve_cavity(re=100, n_grid=30, max_iter=20, tol=1e-4):
             break
 
     # --- Post-processing ---
-    fields = layout.split(sol)
-    speed = torch.norm(fields["u"], dim=1)
-    pressure = layout.prolong("p", fields["p"])  # P1 pressure on all P2 mesh points
+    if make_plot:
+        fields = layout.split(sol)
+        speed = torch.norm(fields["u"], dim=1)
+        pressure = layout.prolong("p", fields["p"])  # P1 pressure on all P2 mesh points
 
-    mesh.plot(
-        {"speed": speed, "pressure": pressure},
-        save_path="cavity_results.png",
-        show_mesh=False,
-        cmap="jet",
-    )
-    print("Saved: cavity_results.png")
+        mesh.plot(
+            {"speed": speed, "pressure": pressure},
+            save_path="cavity_results.png",
+            show_mesh=False,
+            cmap="jet",
+        )
+        print("Saved: cavity_results.png")
+    return mesh, layout, sol
 
 
 if __name__ == "__main__":

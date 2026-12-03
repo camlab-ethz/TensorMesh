@@ -48,8 +48,13 @@ class NavierStokesAssembler(MixedElementAssembler):
             - q * gradu.diagonal().sum()
 
 
-def solve_cavity_3d(re=100, chara_length=0.1, max_iter=25, tol=1e-4):
-    setup_headless()
+def solve_cavity_3d(re=100, chara_length=0.1, max_iter=25, tol=1e-4, make_plot=True):
+    """Solve the cavity at Reynolds number ``re`` on a tetrahedral mesh of size ``chara_length``.
+
+    Returns ``(mesh, layout, sol)``: ``layout.split(sol)["u"]`` is the P2
+    velocity at the nodes ``layout.points("u")``, ``[n_u, 3]``.
+    ``make_plot=False`` writes neither ``cavity_3d.vtu`` nor ``cavity_3d.png``.
+    """
     print(f"Solving 3D lid-driven cavity at Re={re}, chara_length={chara_length}...")
 
     # --- Mesh (linear tets; the P2 velocity space is built topologically) ---
@@ -63,13 +68,19 @@ def solve_cavity_3d(re=100, chara_length=0.1, max_iter=25, tol=1e-4):
     # --- Boundary conditions on the P2 velocity space ---
     x_u = layout.points("u")
     is_boundary = layout.split(layout.boundary_mask("u"))["u"][:, 0]  # node level
-    is_top = is_boundary & (x_u[:, 1] > 1.0 - 1e-6)
+    # The lid is the open top face: its four edges belong to the side walls
+    # as well, which do not move, so they keep u = 0, like the two top
+    # corners in cavity.py. A lid velocity on the edges at x = 0 and x = 1
+    # would carry fluid through those two walls.
+    x, y, z = x_u[:, 0], x_u[:, 1], x_u[:, 2]
+    on_side_wall = (x < 1e-6) | (x > 1.0 - 1e-6) | (z < 1e-6) | (z > 1.0 - 1e-6)
+    is_lid = is_boundary & (y > 1.0 - 1e-6) & ~on_side_wall
 
     bc_mask = layout.dof_mask("u", node_mask=is_boundary)  # no-slip on every wall
     bc_mask[layout.dof_index("p", int(layout.node_ids("p")[0]))] = True  # pressure pin
 
     bc_val = torch.zeros(layout.n_dofs, dtype=torch.float64)
-    bc_val[layout.dof_mask("u", node_mask=is_top, component=0)] = 1.0  # moving lid
+    bc_val[layout.dof_mask("u", node_mask=is_lid, component=0)] = 1.0  # moving lid
 
     condenser = Condenser(bc_mask, bc_val[bc_mask])
 
@@ -99,6 +110,8 @@ def solve_cavity_3d(re=100, chara_length=0.1, max_iter=25, tol=1e-4):
     speed = torch.norm(velocity, dim=1)
     print(f"  Max speed: {speed.max().item():.4f}, "
           f"pressure range: [{pressure.min().item():.4f}, {pressure.max().item():.4f}]")
+    if not make_plot:
+        return mesh, layout, sol
 
     # Volumetric output: VTU for ParaView (full field) + a quick PyVista slice.
     out_dir = os.path.dirname(os.path.abspath(__file__))
@@ -112,6 +125,7 @@ def solve_cavity_3d(re=100, chara_length=0.1, max_iter=25, tol=1e-4):
     try:
         import pyvista as pv
 
+        setup_headless()
         grid = pv.read(vtu_path)
         slice_z = grid.slice(normal="z", origin=(0.5, 0.5, 0.5))  # mid-depth x-y plane
 
@@ -131,6 +145,7 @@ def solve_cavity_3d(re=100, chara_length=0.1, max_iter=25, tol=1e-4):
         print(f"Saved: {png_path}")
     except Exception as ex:
         print(f"Skip PyVista visualization: {type(ex).__name__}: {ex}")
+    return mesh, layout, sol
 
 
 if __name__ == "__main__":
