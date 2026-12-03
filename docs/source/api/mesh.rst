@@ -30,6 +30,26 @@ supported on them, and the classical assemblers and the mesh files ignore
 the identification.
 
 
+Structured meshes
+-----------------
+
+:func:`tensormesh.mesh.structured_box` builds triangle and tetrahedron
+meshes of boxes from connectivity alone, without a mesh generator, so they
+are identical on every platform: Kuhn simplices on a rectilinear grid (cell
+counts or a cell size per axis), with extra grid planes for material
+interfaces, box-shaped cutouts for steps, irises and posts, and side sets on
+the faces of the box and of every cutout.
+:func:`tensormesh.mesh.box_cells` selects the cells inside a box (a material
+region) and :func:`tensormesh.mesh.plane_facets` the facets on a coordinate
+plane, boundary or interior.
+
+.. autofunction:: tensormesh.mesh.structured_box
+
+.. autofunction:: tensormesh.mesh.box_cells
+
+.. autofunction:: tensormesh.mesh.plane_facets
+
+
 Exodus II I/O
 -------------
 
