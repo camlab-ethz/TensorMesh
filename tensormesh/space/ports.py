@@ -69,12 +69,30 @@ S-parameters of all their modes with one factorisation:
 
     S_par = system.sparameters(S - k0 ** 2 * M, k0, solve)     # [8, 8], receiver x driver
 
+Cross-sections with dielectric loads or interior conductors have no analytic
+modes: :func:`~tensormesh.space.port_modes` computes the modes of the port's
+own discrete trace space, and a :class:`MultiModeWavePort` built on the
+:class:`~tensormesh.space.PortModes` it returns launches and terminates them
+exactly (biorthogonal modes, no projection); :meth:`MultiModeWavePort.set_modes`
+replaces them for the next frequency of a sweep, with the same
+:class:`PortSystem` and ``Condenser``:
+
+.. code-block:: python
+
+    from tensormesh.space import port_modes
+
+    modes = port_modes(mesh, "port1", k0, eps=eps_r, n_modes=3)       # eps_r [E] per tetrahedron
+    p1 = MultiModeWavePort(vol, "port1", modes)                        # the modes' PEC rim, their facet rule
+    ...
+    p1.set_modes(port_modes(mesh, "port1", k0_next, eps=eps_r, n_modes=3))
+
 **Experimental:** the interface may still change.
 """
 import dataclasses
 import inspect
 import math
 import numbers
+import warnings
 from collections.abc import Mapping, Sequence
 from typing import Callable, Dict, List, Optional, Tuple
 
@@ -113,6 +131,22 @@ PIVOT_RTOL_POWER = 2.0 / 3.0
 
 #: seed of the start vector of the inverse iteration that checks the face factorisation for a null vector
 INVERSE_ITERATION_SEED = 20261202
+
+#: numerical modes: the Rayleigh admittance ``N_k / (x_kᵀ T x_k)`` is undefined when ``|x_kᵀ T x_k| <= 1e-8 x_kᴴ T x_k``
+RAYLEIGH_RTOL = 1e-8
+
+#: the default of ``eps`` and ``mu`` of :class:`MultiModeWavePort`: 1 for analytic modes, refused with PortModes
+_UNSET = object()
+
+#: apply the fixed congruence ``[[I, -I/2], [2 I, I]]`` to the 2K corner of a port on PortModes with a remainder, so
+#: that its diagonal has no zero block (for factorisations that pivot on the diagonal only)
+CORNER_CONGRUENCE = False
+
+
+def _port_modes_type():
+    """:class:`~tensormesh.space.PortModes`, imported on use (its module imports this one)."""
+    from .port_modes import PortModes
+    return PortModes
 
 
 def _pivot_rtol(dtype: torch.dtype) -> float:
@@ -1750,21 +1784,30 @@ class MultiModeWavePort(_PortBase):
     ``F`` (zero on the port's Dirichlet DOFs) and ``amplitudes(E)[0] ==
     sqrt(m_P) · WavePort.amplitude(E)``.
 
+    Built on the :class:`~tensormesh.space.PortModes` of
+    :func:`~tensormesh.space.port_modes` instead (any cross-section, also
+    inhomogeneous, lossy or with interior conductors), the port uses those
+    exact discrete modes: see *Numerical modes* in the notes.
+
     Parameters
     ----------
     asm : SpaceAssembler or SpaceFacetAssembler
         As in :class:`WavePort`.
     facets : None, str, torch.Tensor or sequence
-        The port's facets, as in :class:`WavePort`.
-    modes : sequence of PortMode
-        The ``K >= 1`` modes the port launches and terminates, typically from
-        :func:`rectangular_modes` (the order is the order of :meth:`gamma`,
-        :meth:`amplitudes` and the S-parameters).
+        The port's facets, as in :class:`WavePort` (with ``PortModes``, the
+        facets of the modes).
+    modes : sequence of PortMode, or PortModes
+        The ``K >= 1`` modes the port launches and terminates: analytic modes
+        of a homogeneously filled cross-section, typically from
+        :func:`rectangular_modes`, or the numerical modes of
+        :func:`~tensormesh.space.port_modes` (the order is the order of
+        :meth:`gamma`, :meth:`amplitudes` and the S-parameters).
     eps, mu : numbers.Number or torch.Tensor, optional
-        The relative permittivity and permeability of the (homogeneous) port
-        medium: Python numbers or 0-d tensors, real or complex (``Im εr < 0``
-        for a passive lossy medium), not zero; tensors may require grad.
-        Default 1.
+        Analytic modes only: the relative permittivity and permeability of the
+        (homogeneous) port medium: Python numbers or 0-d tensors, real or
+        complex (``Im εr < 0`` for a passive lossy medium), not zero; tensors
+        may require grad. Default 1. With ``PortModes`` they must not be given
+        (the materials are those of the modes).
     remainder : float, complex, str, torch.Tensor or Callable, optional
         The admittance ``γ_r`` that terminates the part of the tangential
         trace outside the listed modes. ``0.0`` (default): those modes see a
@@ -1777,28 +1820,37 @@ class MultiModeWavePort(_PortBase):
     field : str, optional
         As in :class:`WavePort`.
     quadrature_order : int, optional
-        As in :class:`WavePort`.
+        As in :class:`WavePort`. With ``PortModes``: default the modes' own
+        order; another one raises.
     dirichlet : None, ``False``, str, sequence of str or torch.Tensor, optional
         The Dirichlet DOFs of the port's rim, as in :class:`WavePort`; the
-        default infers them from all listed profiles (see the notes).
+        default infers them from all listed profiles (see the notes). With
+        ``PortModes``: default the PEC DOFs of the modes (their rim and
+        interior conductors); an explicit value (a mask, side-set names) must
+        agree with them on the port's own DOFs, otherwise
+        :class:`ValueError`.
 
     Attributes
     ----------
     columns : torch.Tensor
         ``[N, K]``: ``W``, the port functionals of the orthonormal discrete
         modes, real, in the port's precision, zero outside ``F`` (a new tensor
-        at every access, assembled from its entries on ``F``).
+        at every access, assembled from its entries on ``F``). With
+        ``PortModes``: ``R``, the functionals ``r_k`` of the modes, complex.
     gram : torch.Tensor
         ``[K, K]``: ``G = C_Fᵀ T_FF⁻¹ C_F``; its diagonal holds the norms
         ``m_P,k`` of the launched projections (``WavePort.norm`` of each mode).
+        With ``PortModes``: ``G = Xᵀ T X`` of the modes' DOF vectors ``X``,
+        complex and unconjugated (dense on inhomogeneous cross-sections).
     profile_norms : torch.Tensor
         ``[K]``: ``m_k = ∮ |n × e_k|²`` of the profiles at the port's points.
-    modes : tuple of PortMode
+        With ``PortModes``: the diagonal of :attr:`gram`.
+    modes : tuple of PortMode or PortModes
         The listed modes.
     n_modes : int
         ``K``.
     eps, mu, remainder
-        As given.
+        As given (``eps`` and ``mu`` are ``None`` with ``PortModes``).
     dirichlet, field, n_dofs, facets, x, normal, FxW, quadrature_order, dtype, device
         As in :class:`WavePort`.
 
@@ -1806,12 +1858,18 @@ class MultiModeWavePort(_PortBase):
     ------
     TypeError
         As :class:`WavePort`; for ``modes`` that is not a sequence of
-        :class:`PortMode` (a single ``PortMode`` included), for ``eps`` or
-        ``mu`` that are not numbers or numeric 0-d tensors (``bool``
-        included), for a ``remainder`` of another type.
+        :class:`PortMode` (a single ``PortMode`` included) or a
+        ``PortModes``, for ``eps`` or ``mu`` that are not numbers or numeric
+        0-d tensors (``bool`` included), for a ``remainder`` of another type.
     ValueError
         As :class:`WavePort`; for an empty ``modes``, ``eps`` or ``mu`` that
-        are zero or not 0-d, a string ``remainder`` other than ``"first"``;
+        are zero or not 0-d (or given with ``PortModes``), a string
+        ``remainder`` other than ``"first"``; with ``PortModes``, for a field
+        that is not ``"N1curl"`` of the modes' degree, other facets, another
+        mesh topology or other points than the modes', another
+        ``quadrature_order`` or ``dirichlet``, and for ``"first"`` when the
+        Rayleigh admittance of mode 0 is undefined or mode 0 belongs to a
+        degenerate cluster;
         for a profile whose tangential part vanishes (named); for a mode whose
         projection onto the port's free traces vanishes, ``G_kk <= ε ·
         m_k`` or ``G_kk`` zero in the port's precision (named: a mode the port
@@ -1869,6 +1927,51 @@ class MultiModeWavePort(_PortBase):
     :meth:`amplitudes` are differentiable in ``k0``, ``eps``, ``mu``, the
     remainder and their tensor arguments.
 
+    *Numerical modes (PortModes).* The modes of
+    :func:`~tensormesh.space.port_modes` live in the port's own trace space,
+    so the port uses them exactly: no projection, no orthonormalisation, no
+    rim inference. With ``X`` the DOF vectors ``x_k`` of the modes on the
+    port's free DOFs, ``R`` their functionals ``r_k = ∮ g_k · F`` (``g_k =
+    μr⁻¹ (iβ_k e_t,k + ∇_t e_z,k)``, ``∝ n × H``) and ``H = sym(Xᵀ R)`` (the
+    modes are biorthogonal, ``x_kᵀ r_l = 0`` for ``k ≠ l``, so ``H`` is
+    diagonal up to the accuracy of the eigenvectors, which
+    ``PortModes.biorthogonality`` reports; they are not orthogonal in ``L²``
+    on inhomogeneous cross-sections; ``N_k = H_kk``), the port term is ``R
+    H⁻¹ Rᵀ`` with the default remainder ``0``, the source of incident
+    amplitudes ``a`` is ``2 R a`` (an incident ``a_k`` puts ``a_k e_k`` on the
+    port) and the total amplitudes are ``t = H⁻¹ Rᵀ E``. A non-zero remainder
+    terminates the rest of the trace through the oblique projection ``Π = X
+    H⁻¹ Rᵀ`` onto the listed modes: ``γ_r (I − Π)ᵀ T (I − Π) + R H⁻¹ Rᵀ = γ_r
+    T + B M Bᵀ`` with ``B = [γ_r C, R]``, ``C = T X`` (zero at the port's
+    Dirichlet DOFs), ``G = Xᵀ T X`` and ``M = [[0, −H⁻¹], [−H⁻¹, H⁻¹ + γ_r H⁻¹
+    G H⁻¹]]``, which vanishes on the listed modes. ``"first"`` is the Rayleigh
+    admittance ``γ_r = N_0 / (x_0ᵀ T x_0)`` of mode 0 (its ``γ_0`` for a
+    ``TE``, ``TM`` or ``TEM`` mode; :class:`ValueError` when ``|x_0ᵀ T x_0|
+    <= 1e-8 x_0ᴴ T x_0`` and when mode 0 belongs to a degenerate cluster,
+    whose basis is arbitrary; a warning when mode 0 is evanescent: a real
+    remainder creates port resonances). :meth:`gamma` gives the Rayleigh
+    admittances of all modes (``nan`` where undefined) and
+    :meth:`propagating` the modes' own flags. Inside a degenerate cluster the
+    per-mode S-parameters depend on the cluster's basis (it may differ
+    between platforms); only invariants of the cluster compare.
+    **Passivity:** the default
+    remainder ``0`` is passive. A non-zero remainder with ``Im γ_r >= 0`` is
+    passive (with the port's Dirichlet DOFs among the ``Condenser``'s) when
+    ``Π`` is real: lossless real modes, and complete conjugate pairs. With
+    lossy modes ``Π`` is complex, and the remainder term is then not
+    passive in general: a lossy port with a non-zero remainder can be
+    active, so use the default remainder there. Every method that takes
+    ``k0`` checks that it equals the modes' ``k0`` (relative tolerance
+    ``max(1e-12, 10 ε)``, ``ε`` the larger machine epsilon of the two
+    values' precisions): numerical modes hold at one wavenumber.
+    :meth:`set_modes` replaces them for another ``k0`` (or for new mesh
+    points) with the same facets, PEC DOFs and count, so that one
+    :class:`PortSystem` and one ``Condenser`` serve a sweep;
+    :meth:`update_points` raises :class:`NotImplementedError`. The quantities
+    are differentiable through the modes (in ``k0``, the materials and the
+    points, see :func:`~tensormesh.space.port_modes`) and through the port's
+    face matrix in its points.
+
     Examples
     --------
     .. code-block:: python
@@ -1878,10 +1981,20 @@ class MultiModeWavePort(_PortBase):
         gamma = port.gamma(k0)                       # [3]: i beta for TE10, real positive for evanescent TE20, TE01
         b = port.source(k0, [1, 0, 0])               # TE10 incident
         t = port.amplitudes(E)                       # [3]: TE10 incident + reflected, TE20 and TE01 outgoing
+
+        # a dielectric-loaded guide: numerical modes, for one k0 at a time
+        port = MultiModeWavePort(vol, "port1", port_modes(mesh, "port1", k0, eps=eps_r, n_modes=3))
+        port.set_modes(port_modes(mesh, "port1", k0_next, eps=eps_r, n_modes=3))
     """
 
-    def __init__(self, asm, facets, modes, *, eps=1.0, mu=1.0, remainder=0.0, field: Optional[str] = None,
+    def __init__(self, asm, facets, modes, *, eps=_UNSET, mu=_UNSET, remainder=0.0, field: Optional[str] = None,
                  quadrature_order: Optional[int] = None, dirichlet=None):
+        self._numerical = None
+        if isinstance(modes, _port_modes_type()):
+            self._init_numerical(asm, facets, modes, eps, mu, remainder, field, quadrature_order, dirichlet)
+            return
+        eps = 1.0 if eps is _UNSET else eps
+        mu = 1.0 if mu is _UNSET else mu
         self._setup(asm, facets, field, quadrature_order)
         self._modes = self._check_modes(modes)
         self._eps = self._material(eps, "eps")
@@ -1970,7 +2083,294 @@ class MultiModeWavePort(_PortBase):
         return number, ("zero" if number == 0 else "number")
 
     def _mode_names(self, indices) -> str:
+        if self._numerical is not None:
+            kinds = self._numerical.kinds
+            return ", ".join(f"mode {k} ({kinds[k]})" for k in indices)
         return ", ".join(f"mode {k} ({self._modes[k].name})" for k in indices)
+
+    # ------------------------------------------------------------------ #
+    # numerical modes (PortModes)
+    # ------------------------------------------------------------------ #
+    def _init_numerical(self, asm, facets, modes, eps, mu, remainder, field, quadrature_order, dirichlet) -> None:
+        """The construction on :class:`~tensormesh.space.PortModes` (see the class notes)."""
+        if eps is not _UNSET or mu is not _UNSET:
+            raise ValueError("eps and mu are not taken with PortModes: the port's materials are those its modes were "
+                             "computed with (port_modes(..., eps=, mu=))")
+        if quadrature_order is None:
+            quadrature_order = modes.quadrature_order
+        elif quadrature_order != modes.quadrature_order:
+            raise ValueError(f"quadrature_order = {quadrature_order!r} differs from the order {modes.quadrature_order} "
+                             f"of the modes: a port on PortModes uses the facet rule its modes were computed with "
+                             f"(omit quadrature_order)")
+        self._setup(asm, facets, field, quadrature_order)
+        V = self._space
+        family = getattr(V.family, "name", V.family)
+        if family != "N1curl" or V.degree != modes.degree:
+            raise ValueError(f"the port's field is {family!r} of degree {V.degree}, the modes were computed for "
+                             f"'N1curl' of degree {modes.degree}")
+        self._check_against(modes, points=True)
+        self._numerical = self._modes = modes
+        self._eps = self._mu = None
+        self._remainder, self._remainder_kind = self._check_remainder(remainder)
+        self._bordered = tuple(range(modes.n_modes))
+        self._wf = self._gram = self._profile_norms = None
+        self._generation = 0
+        own = self._lift_dirichlet(modes)
+        given = self._dirichlet_argument(dirichlet)
+        if given is not None:
+            on_port = self._on_port()
+            if not np.array_equal(given & on_port, own):
+                count = int(((given & on_port) ^ own).sum())
+                raise ValueError(f"dirichlet differs from the PEC DOFs of the modes on {count} of the port's DOFs: a "
+                                 f"port on PortModes uses the essential conditions its modes were computed with "
+                                 f"(port_modes(..., pec=, natural=)); omit dirichlet to adopt them")
+        self._index_face(own)
+        if not np.array_equal(self._free_ids.detach().cpu().numpy() - self._offset, modes._section.free3):
+            raise RuntimeError("MultiModeWavePort: the port's free DOFs differ from those of its modes")
+        self._store_numerical(self._numerical_stage(modes))
+
+    def _on_port(self) -> np.ndarray:
+        """Bool NumPy ``[N]``: the DOFs of the port's field on the closure of its facets."""
+        on = np.zeros(self.n_dofs, dtype=bool)
+        on[self._offset + _closure_dofs(self._space, self._asm.facets.detach().cpu().numpy()).reshape(-1)] = True
+        return on
+
+    def _lift_dirichlet(self, modes) -> np.ndarray:
+        """Bool NumPy ``[N]``: the PEC DOFs of ``modes``, on the port's field (its offset applied)."""
+        mask = np.zeros(self.n_dofs, dtype=bool)
+        mask[self._offset + np.flatnonzero(modes._section.dirichlet3)] = True
+        return mask
+
+    def _check_against(self, modes, points: bool) -> None:
+        """``modes`` fit the port: the topology of its mesh, its facets and (with ``points``) its points."""
+        mesh, theirs = self._space.mesh, modes._mesh
+        if mesh is not theirs:
+            mine, other = mesh.elements(), theirs.elements()
+            same = (mesh.n_points == theirs.n_points and isinstance(mine, torch.Tensor)
+                    and isinstance(other, torch.Tensor) and tuple(mine.shape) == tuple(other.shape)
+                    and torch.equal(mine.detach().cpu(), other.detach().cpu()))
+            if not same:
+                raise ValueError("the modes were computed on a mesh of another topology than the port's")
+        facets = np.sort(self._asm.facets.detach().cpu().numpy())
+        if not np.array_equal(facets, modes._section.ids):
+            common = int(np.intersect1d(facets, modes._section.ids).size)
+            raise ValueError(f"the modes were computed on other facets than the port's ({modes._section.ids.size} "
+                             f"facets of the modes, {facets.size} of the port, {common} in common)")
+        if points:
+            held = self._asm._evaluators[0].points.detach()
+            given = _usable(modes._points).detach().to(device=held.device, dtype=held.dtype)
+            at = torch.from_numpy(modes._section.verts).to(held.device)
+            if not torch.equal(held[at], given[at]):
+                raise ValueError("the modes were computed at other points of the port than the port's own: build the "
+                                 "port and its modes on the same points (set_modes moves a port to its new modes' "
+                                 "points)")
+
+    def _numerical_stage(self, modes) -> dict:
+        """``X_F``, ``R_F``, ``H``, ``C_F = T_FF X_F``, ``G = X_Fᵀ T_FF X_F`` and ``x_kᴴ T x_k``, checked; nothing stored.
+
+        ``H = sym(X_Fᵀ R_F)`` is the biorthogonality matrix of the modes (its
+        diagonal the norms ``N_k``). ``T_FF`` is the port's own face matrix
+        (float64, in the graph of the points), the matrix of :meth:`operator`
+        on ``F``, so that the remainder ``γ_r T + B M Bᵀ`` vanishes on the
+        listed modes exactly.
+        """
+        device = self.device
+        twin = self._twin()
+        weights, normal, _ = twin._evaluators[0]._frame()
+        _, values = self._face_traces(twin, weights, normal)
+        X = _usable(modes._X).to(device=device, dtype=torch.complex128)
+        R = _usable(modes._R).to(device=device, dtype=torch.complex128)
+        H = (X.T @ R + R.T @ X) / 2
+        rows, cols = self._rows.to(device), self._cols.to(device)
+        TX = torch.zeros(X.shape, dtype=torch.complex128, device=device).index_add(
+            0, rows, values.to(torch.complex128)[:, None] * X.index_select(0, cols))
+        G = X.T @ TX
+        hermitian = (X.conj() * TX).sum(0).real
+        if self._remainder_kind == "first":
+            cluster = next((c for c in modes.clusters if 0 in c), None)
+            if cluster is not None:
+                raise ValueError(f"remainder='first' takes the Rayleigh admittance of mode 0, which belongs to the "
+                                 f"degenerate cluster {cluster} of the modes: the basis inside a cluster is arbitrary "
+                                 f"(it may differ between platforms), and so is that admittance; give the remainder as "
+                                 f"a number")
+            if not float(G[0, 0].detach().abs()) > RAYLEIGH_RTOL * float(hermitian[0].detach()):
+                raise ValueError(f"remainder='first' takes the Rayleigh admittance N_0 / (x_0ᵀ T x_0) of mode 0, whose "
+                                 f"denominator vanishes here (|x_0ᵀ T x_0| = {float(G[0, 0].detach().abs()):.3e} against "
+                                 f"x_0ᴴ T x_0 = {float(hermitian[0].detach()):.3e}: a complex mode); give the remainder "
+                                 f"as a number")
+            if not bool(modes.propagating[0]):
+                warnings.warn("remainder='first' with an evanescent mode 0 is a real remainder admittance, which "
+                              "creates spurious port resonances in 3-D; prefer the default remainder 0", stacklevel=3)
+        ctype = _complex_of(self.dtype)
+        return {"x": X.to(ctype), "r": R.to(ctype), "h": H.to(ctype), "c": TX.to(ctype), "g": G.to(ctype),
+                "hermitian": hermitian.to(self.dtype)}
+
+    def _store_numerical(self, stage: dict) -> None:
+        self._xf, self._rf, self._hk, self._cf = stage["x"], stage["r"], stage["h"], stage["c"]
+        self._nk = torch.diagonal(stage["h"])
+        self._gram, self._hermitian = stage["g"], stage["hermitian"]
+        self._profile_norms = torch.diagonal(stage["g"])
+        self._generation += 1
+
+    def set_modes(self, modes) -> None:
+        r"""Replace the modes of a port built on :class:`~tensormesh.space.PortModes`.
+
+        For another ``k0`` of a sweep, or for new mesh points (shape
+        optimisation: the port moves to the points of the new modes, so that
+        :class:`PortSystem` assembles its remainder operator there). The new
+        modes must have the port's facets, PEC DOFs, degree, facet rule and
+        count, so that the port's border in a :class:`PortSystem` and a
+        ``Condenser`` built on its matrices stay valid; the mesh may be
+        another object of the same topology. If a check fails, the port keeps
+        its modes and points.
+
+        Parameters
+        ----------
+        modes : PortModes
+            From :func:`~tensormesh.space.port_modes`.
+
+        Raises
+        ------
+        TypeError
+            On a port built on analytic modes (:class:`PortMode`), or for
+            ``modes`` that are not ``PortModes``.
+        ValueError
+            For other facets, PEC DOFs, degree, facet rule, mesh topology, or
+            another number of modes (a crossing of modes at the truncation
+            boundary changes the count, since degenerate clusters and
+            conjugate pairs are never cut: choose another ``n_modes`` for the
+            sweep); for ``remainder="first"`` with an undefined Rayleigh
+            admittance of mode 0, or with mode 0 in a degenerate cluster.
+        """
+        if self._numerical is None:
+            raise TypeError("set_modes replaces numerical modes (PortModes); this port was built on analytic modes "
+                            "(PortMode): build a new port")
+        if not isinstance(modes, _port_modes_type()):
+            raise TypeError(f"set_modes takes PortModes (from port_modes), got {type(modes).__name__}")
+        old = self._numerical
+        if modes.degree != old.degree or modes.quadrature_order != self.quadrature_order:
+            raise ValueError(f"the new modes have the degree {modes.degree} and the facet rule of order "
+                             f"{modes.quadrature_order}, the port {old.degree} and {self.quadrature_order}")
+        self._check_against(modes, points=False)
+        if not np.array_equal(self._lift_dirichlet(modes), self._dirichlet.detach().cpu().numpy()):
+            raise ValueError("the new modes have other PEC DOFs than the port (port_modes(..., pec=, natural=))")
+        if modes.n_modes != self.n_modes:
+            raise ValueError(f"the new modes count {modes.n_modes} modes at k0 = {modes.k0!r} ({list(modes.kinds)}), "
+                             f"the port {self.n_modes} (at k0 = {old.k0!r}): a crossing of modes at the truncation "
+                             f"boundary changed the count (degenerate clusters and conjugate pairs are never cut), and "
+                             f"the border of a PortSystem is fixed; compute the sweep with another n_modes")
+        held = self._asm._evaluators[0].points
+        source = _usable(modes._points)
+        # a converted copy keeps the kind of its source (§14.2, as in update_points): made from ordinary points it is
+        # an ordinary tensor also under inference mode, so that the port never holds inference points that a later
+        # call tracking gradients would use
+        with torch.inference_mode(source.is_inference()):
+            points = source.to(device=self.device, dtype=self.dtype)
+        moved = points is not held
+        if moved:
+            self._asm.update_points(points)
+        try:
+            stage = self._numerical_stage(modes)
+        except BaseException:
+            if moved:
+                self._asm.update_points(held)
+            raise
+        self._numerical = self._modes = modes
+        self._store_numerical(stage)
+
+    def _check_modes_k0(self, k0) -> torch.Tensor:
+        """``k0`` checked and equal to the modes' ``k0`` (relative ``max(1e-12, 10 ε)``); as :meth:`_wavenumber`."""
+        k = self._wavenumber(k0)
+        if isinstance(k0, torch.Tensor):
+            value, eps = float(k0.detach()), torch.finfo(k0.dtype).eps
+        else:
+            value, eps = float(k0), torch.finfo(torch.float64).eps
+        modes = self._numerical
+        ref = modes.k0
+        scale = max(abs(value), abs(ref))
+        rtol = max(1e-12, 10 * max(eps, modes._k0_eps))
+        if abs(value - ref) > rtol * scale:
+            raise ValueError(f"k0 = {value!r} differs from the k0 = {ref!r} of the port's modes (relative tolerance "
+                             f"{rtol:.1e}): numerical modes hold at one wavenumber; call "
+                             f"port.set_modes(port_modes(..., k0, ...)) first")
+        return k
+
+    def _rayleigh(self) -> torch.Tensor:
+        """``[K]``: ``N_k / (x_kᵀ T x_k)`` on the port's ``T``, ``nan`` where ``|x_kᵀ T x_k| <= 1e-8 x_kᴴ T x_k``."""
+        g = torch.diagonal(_usable(self._gram))
+        undefined = g.detach().abs() <= RAYLEIGH_RTOL * _usable(self._hermitian).detach()
+        safe = torch.where(undefined, torch.ones_like(g), g)
+        return torch.where(undefined, torch.full_like(g, complex(math.nan, math.nan)), _usable(self._nk) / safe)
+
+    # ------------------------------------------------------------------ #
+    # the protocol of PortSystem
+    # ------------------------------------------------------------------ #
+    def _border_tags(self, p: int) -> list:
+        """The entries ``(port, mode, block)`` of :attr:`PortSystem.border` for this port (index ``p``).
+
+        Block 0 for a port with one block of unknowns (analytic modes, or numerical modes with the default
+        remainder) and for the ``γ_r C`` block of a ``2K`` port, block 1 for its ``R`` block.
+        """
+        if self._numerical is None:
+            return [(p, k, 0) for k in self._bordered]
+        K = self.n_modes
+        if self._remainder_kind == "zero":
+            return [(p, k, 0) for k in range(K)]
+        return [(p, k, 0) for k in range(K)] + [(p, k, 1) for k in range(K)]
+
+    def _n_border(self) -> int:
+        return len(self._border_tags(0))
+
+    def _corner_pattern(self) -> Tuple[np.ndarray, np.ndarray]:
+        """Local rows and columns of the corner entries: diagonal (analytic modes), or dense (numerical modes)."""
+        m = self._n_border()
+        if self._numerical is not None:
+            rows, cols = np.meshgrid(np.arange(m), np.arange(m), indexing="ij")
+            return rows.reshape(-1), cols.reshape(-1)
+        return np.arange(m), np.arange(m)
+
+    def _border_blocks(self, k0) -> Tuple[torch.Tensor, torch.Tensor]:
+        r"""Numerical modes: the border columns ``[n_F, m]`` and the corner values on :meth:`_corner_pattern`.
+
+        Remainder ``0``: columns ``R S`` and the dense corner ``−S H S``, ``S =
+        diag(|H_kk|^{-1/2})`` detached (Schur complement ``R H⁻¹ Rᵀ`` in the
+        live ``H``). A remainder: columns ``[γ_r C D_1, R D_2]`` and the corner
+        ``S (−M⁻¹) S = S [[H + γ_r G, H], [H, 0]] S``, ``S = diag(D_1, D_2)``,
+        ``D_1 = diag(σ_k⁻¹ |H_kk|^{-1/2})``, ``D_2 = diag(σ_k |H_kk|^{-1/2})``,
+        ``σ_k = sqrt(max(1, |γ_r| x_kᴴ T x_k / |H_kk|))``, all detached (Schur
+        complement ``γ_r T + B M Bᵀ`` holomorphic in ``γ_r``, ``H``, ``G``).
+        """
+        self._check_modes_k0(k0)
+        R, H = self._free_columns(), _usable(self._hk)
+        size = torch.diagonal(H).detach().abs()
+        if self._remainder_kind == "zero":
+            s = size.rsqrt().to(H.dtype)
+            return R * s.to(R.dtype)[None, :], (-(s[:, None] * H * s[None, :])).reshape(-1)
+        gamma_r = self.remainder_gamma(k0)
+        dtype = torch.promote_types(R.dtype, gamma_r.dtype)
+        g = gamma_r.to(dtype)
+        R, H = R.to(dtype), H.to(dtype)
+        C, G = _usable(self._cf).to(dtype), _usable(self._gram).to(dtype)
+        hermitian = _usable(self._hermitian).detach()
+        sigma = torch.clamp(g.detach().abs() * hermitian / size, min=1.0).sqrt()
+        root = size.sqrt()
+        D1, D2 = (1.0 / (sigma * root)).to(dtype), (sigma / root).to(dtype)
+        columns = torch.cat([(g * C) * D1[None, :], R * D2[None, :]], 1)
+        top = D1[:, None] * (H + g * G) * D1[None, :]
+        side = D1[:, None] * H * D2[None, :]
+        corner = torch.cat([torch.cat([top, side], 1), torch.cat([side.T, torch.zeros_like(top)], 1)], 0)
+        if CORNER_CONGRUENCE:
+            eye = torch.eye(H.shape[0], dtype=dtype, device=H.device)
+            Q = torch.cat([torch.cat([eye, -0.5 * eye], 1), torch.cat([2 * eye, eye], 1)], 0)
+            columns, corner = columns @ Q, Q.T @ corner @ Q
+        return columns, corner.reshape(-1)
+
+    def _sparameter_norms(self, k0) -> torch.Tensor:
+        """The norms the S-parameters of :class:`PortSystem` divide by (``sqrt`` of each): ``γ`` or ``H_kk``."""
+        if self._numerical is None:
+            return self._admittances(k0)[0]
+        self._check_modes_k0(k0)
+        return torch.diagonal(_usable(self._hk))
 
     # ------------------------------------------------------------------ #
     # the profiles, the rim, the face solve and the orthonormal modes
@@ -2080,20 +2480,24 @@ class MultiModeWavePort(_PortBase):
     # ------------------------------------------------------------------ #
     @property
     def columns(self) -> torch.Tensor:
-        """``[N, K]``: ``W``, zero outside the port's free DOFs, real, in the port's precision (a new tensor)."""
+        """``[N, K]``: ``W``, zero outside the port's free DOFs, real, in the port's precision (a new tensor).
+
+        With ``PortModes``: ``R``, the functionals of the modes, complex.
+        """
         free = self._free_columns()
         W = torch.zeros(self.n_dofs, free.shape[1], dtype=free.dtype, device=free.device)
         return W.index_copy(0, self._free_ids, free)
 
     def _free_columns(self) -> torch.Tensor:
-        """``W_F`` ``[n_F, K]``; a copy outside inference mode when it was computed under it (:func:`_usable`)."""
-        return _usable(self._wf)
+        """``W_F`` (``R_F`` with ``PortModes``) ``[n_F, K]``; a copy outside inference mode when computed under it."""
+        return _usable(self._rf if self._numerical is not None else self._wf)
 
     @property
     def gram(self) -> torch.Tensor:
         """``[K, K]``: ``G = C_Fᵀ T_FF⁻¹ C_F``, real symmetric positive definite, in the port's precision.
 
-        Outside inference mode a copy when it was computed under it, like :attr:`columns`.
+        With ``PortModes``: ``G = Xᵀ T X``, complex, unconjugated. Outside
+        inference mode a copy when it was computed under it, like :attr:`columns`.
         """
         return _usable(self._gram)
 
@@ -2101,19 +2505,20 @@ class MultiModeWavePort(_PortBase):
     def profile_norms(self) -> torch.Tensor:
         """``[K]``: ``m_k = ∮ |n × e_k|²``, real, in the port's precision.
 
-        Outside inference mode a copy when it was computed under it, like :attr:`columns`.
+        With ``PortModes``: the diagonal of :attr:`gram`. Outside inference
+        mode a copy when it was computed under it, like :attr:`columns`.
         """
         return _usable(self._profile_norms)
 
     @property
-    def modes(self) -> Tuple[PortMode, ...]:
-        """The listed modes, in their order."""
+    def modes(self):
+        """The listed modes, in their order: a tuple of :class:`PortMode`, or the ``PortModes``."""
         return self._modes
 
     @property
     def n_modes(self) -> int:
         """``K``, the number of listed modes."""
-        return len(self._modes)
+        return self._numerical.n_modes if self._numerical is not None else len(self._modes)
 
     @property
     def eps(self):
@@ -2147,7 +2552,14 @@ class MultiModeWavePort(_PortBase):
         ------
         TypeError, ValueError
             As :meth:`WavePort.update_points` and the construction.
+        NotImplementedError
+            On a port built on ``PortModes``, which cannot recompute its modes:
+            call ``set_modes(port_modes(...))`` at the new points.
         """
+        if self._numerical is not None:
+            raise NotImplementedError("a port on PortModes cannot recompute its modes at new points: call "
+                                      "port.set_modes(port_modes(mesh, ...)) with the new points, which also moves "
+                                      "the port")
         asm = self._asm
         held = asm._evaluators[0].points
         asm.update_points(held if points is None else points)
@@ -2245,15 +2657,33 @@ class MultiModeWavePort(_PortBase):
             tensor (``bool``, complex and integer tensors included).
         ValueError
             For a ``k0`` that is not positive and finite, or not 0-d; when a
-            ``TM`` mode is at its cut-off (``|β| <= 1e-12 max(k0, kc)``).
+            ``TM`` mode is at its cut-off (``|β| <= 1e-12 max(k0, kc)``);
+            with ``PortModes``, for a ``k0`` other than the modes'.
+
+        Notes
+        -----
+        With ``PortModes``: the Rayleigh admittances ``N_k / (x_kᵀ T x_k)`` on
+        the port's operator ``T`` (``γ_k`` of a ``TE``, ``TM`` or ``TEM`` mode),
+        in the port's complex dtype; ``nan`` where ``|x_kᵀ T x_k| <= 1e-8
+        x_kᴴ T x_k`` (complex modes).
         """
+        if self._numerical is not None:
+            self._check_modes_k0(k0)
+            return self._rayleigh()
         return self._admittances(k0)[0]
 
     def propagating(self, k0) -> torch.Tensor:
         r"""``[K]`` bool: the modes that propagate at ``k0``, ``Re β² = Re(εr μr k0² − kc²) > 0``.
 
-        ``k0`` as in :meth:`gamma`; no mode raises here.
+        ``k0`` as in :meth:`gamma`; no mode raises here. With ``PortModes``:
+        the modes' own flags, after the ``k0`` check: for real materials
+        ``Re β² > 0`` and ``|Im β²| <= 1e-10 max(|β²|, k0²)`` (the complex modes
+        of a lossless guide are not propagating), for lossy materials ``Re β²
+        > 0`` (a classification only).
         """
+        if self._numerical is not None:
+            self._check_modes_k0(k0)
+            return self._numerical.propagating.to(self.device)
         return self._squared(k0)[1].real.detach() < 0
 
     def remainder_gamma(self, k0) -> torch.Tensor:
@@ -2268,12 +2698,23 @@ class MultiModeWavePort(_PortBase):
         TypeError, ValueError
             For an invalid ``k0``, as :meth:`gamma`; for a callable that does
             not return a number or a numeric 0-d tensor.
+
+        Notes
+        -----
+        With ``PortModes``, ``"first"`` is the Rayleigh admittance ``N_0 /
+        (x_0ᵀ T x_0)`` of mode 0, and ``k0`` must be the modes'.
         """
         kind = self._remainder_kind
-        if kind == "first":
-            return self.gamma(k0)[0]
-        k = self._wavenumber(k0)
-        dtype = self._complex_dtype(k, self._eps, self._mu)
+        if self._numerical is not None:
+            k = self._check_modes_k0(k0)
+            if kind == "first":
+                return self._rayleigh()[0]
+            dtype = _complex_of(torch.promote_types(self.dtype, k.dtype))
+        else:
+            if kind == "first":
+                return self.gamma(k0)[0]
+            k = self._wavenumber(k0)
+            dtype = self._complex_dtype(k, self._eps, self._mu)
         if kind in ("zero", "number"):
             return torch.tensor(complex(self._remainder), dtype=dtype, device=self.device)
         value = self._remainder if kind == "tensor" else self._remainder(k0)
@@ -2344,8 +2785,17 @@ class MultiModeWavePort(_PortBase):
         ValueError
             If ``E`` is 0-d or its trailing size is not :attr:`n_dofs`; as
             :meth:`gamma`.
+
+        Notes
+        -----
+        With ``PortModes``: ``R H⁻¹ Rᵀ E`` with the default remainder, ``γ_r T E
+        + B M Bᵀ E`` with another (``C`` zero at the port's Dirichlet DOFs, as
+        the border of :class:`PortSystem`): the Schur complement of the port's
+        part of :meth:`PortSystem.matrix` on every ``E``.
         """
         E = self._check_field(E, "apply")
+        if self._numerical is not None:
+            return self._apply_numerical(E, k0)
         gamma, _, _ = self._admittances(k0)
         gamma_r = self.remainder_gamma(k0)
         d = gamma - gamma_r
@@ -2358,6 +2808,26 @@ class MultiModeWavePort(_PortBase):
         if self._remainder_kind != "zero":
             out = out + gamma_r.to(dtype) * self._operator_apply(E)
         return out
+
+    def _apply_numerical(self, E: torch.Tensor, k0) -> torch.Tensor:
+        """:meth:`apply` with ``PortModes``: ``R H⁻¹ Rᵀ E``, or ``γ_r T E + B M Bᵀ E`` with a remainder."""
+        self._check_modes_k0(k0)
+        gamma_r = self.remainder_gamma(k0)
+        R = self._free_columns()
+        dtype = torch.promote_types(torch.promote_types(E.dtype, R.dtype), gamma_r.dtype)
+        E = E.to(device=self.device, dtype=dtype)
+        R, Hinv = R.to(dtype), torch.linalg.inv(_usable(self._hk).to(dtype))     # H symmetric: so is H⁻¹
+        EF = E.index_select(-1, self._free_ids)
+        u = (EF @ R) @ Hinv                                                    # H⁻¹ Rᵀ E, [..., K]
+        if self._remainder_kind == "zero":
+            return torch.zeros(E.shape, dtype=dtype, device=self.device).index_add(-1, self._free_ids, u @ R.T)
+        g = gamma_r.to(dtype)
+        C, G = _usable(self._cf).to(dtype), _usable(self._gram).to(dtype)
+        w = (g * (EF @ C)) @ Hinv                                              # H⁻¹ γ_r Cᵀ E
+        # B M Bᵀ E with M = [[0, −H⁻¹], [−H⁻¹, H⁻¹ + γ_r H⁻¹ G H⁻¹]] (G, H symmetric)
+        vF = g * ((-u) @ C.T) + (u - w + g * ((u @ G) @ Hinv)) @ R.T
+        out = torch.zeros(E.shape, dtype=dtype, device=self.device).index_add(-1, self._free_ids, vF)
+        return out + g * self._operator_apply(E)
 
     def source(self, k0, amplitudes=None) -> torch.Tensor:
         r"""The right-hand side ``2 W Γ a`` of incident modal amplitudes ``a``.
@@ -2390,11 +2860,21 @@ class MultiModeWavePort(_PortBase):
         ValueError
             For amplitudes of a shape other than ``[K]`` or ``[K, M]``; as
             :meth:`gamma`.
+
+        Notes
+        -----
+        With ``PortModes``: ``2 R a`` (an incident ``a_k`` puts ``a_k e_k`` on
+        the port), in the port's complex dtype promoted with a tensor of
+        amplitudes.
         """
-        gamma, _, _ = self._admittances(k0)
-        K = len(self._modes)
+        if self._numerical is not None:
+            self._check_modes_k0(k0)
+            base, K = self._free_columns().dtype, self.n_modes
+        else:
+            gamma, _, _ = self._admittances(k0)
+            base, K = gamma.dtype, len(self._modes)
         if amplitudes is None:
-            a = torch.zeros(K, dtype=gamma.dtype, device=self.device)
+            a = torch.zeros(K, dtype=base, device=self.device)
             a[0] = 1
         else:
             given = isinstance(amplitudes, torch.Tensor)
@@ -2405,11 +2885,14 @@ class MultiModeWavePort(_PortBase):
                 raise ValueError(f"the amplitudes must have the shape [K] or [K, M] with K = {K}, got "
                                  f"{list(a.shape)}")
             if not given:                        # Python numbers (or NumPy): the admittances' complex dtype
-                a = a.to(dtype=gamma.dtype)
-        dtype = _complex_of(torch.promote_types(gamma.dtype, a.dtype))
+                a = a.to(dtype=base)
+        dtype = _complex_of(torch.promote_types(base, a.dtype))
         a = a.to(device=self.device, dtype=dtype)
-        g = gamma.to(dtype)
-        coefficients = 2 * (g[:, None] * a if a.dim() == 2 else g * a)
+        if self._numerical is not None:
+            coefficients = 2 * a
+        else:
+            g = gamma.to(dtype)
+            coefficients = 2 * (g[:, None] * a if a.dim() == 2 else g * a)
         b = self._free_columns().to(dtype) @ coefficients                         # [n_F(, M)]
         out = torch.zeros((self.n_dofs,) + tuple(a.shape[1:]), dtype=dtype, device=self.device)
         return out.index_copy(0, self._free_ids, b)
@@ -2438,13 +2921,26 @@ class MultiModeWavePort(_PortBase):
             If ``E`` is not a floating or complex tensor.
         ValueError
             If ``E`` is 0-d or its trailing size is not :attr:`n_dofs`.
+
+        Notes
+        -----
+        With ``PortModes``: ``t = H⁻¹ Rᵀ E`` (complex), ``H = sym(Xᵀ R)``.
         """
         E = self._check_field(E, "amplitudes")
         W = self._free_columns()
         dtype = torch.promote_types(E.dtype, W.dtype)
-        return E.to(device=self.device, dtype=dtype).index_select(-1, self._free_ids) @ W.to(dtype)
+        t = E.to(device=self.device, dtype=dtype).index_select(-1, self._free_ids) @ W.to(dtype)
+        if self._numerical is not None:
+            return t @ torch.linalg.inv(_usable(self._hk).to(dtype))
+        return t
 
     def __repr__(self) -> str:
+        if self._numerical is not None:
+            return (f"MultiModeWavePort(field={self._field!r}, modes=PortModes({list(self._numerical.kinds)}, "
+                    f"k0={self._numerical.k0:.6g}), n_facet={int(self._asm.facets.shape[0])}, n_dofs={self.n_dofs}, "
+                    f"n_free={int(self._free_ids.shape[0])}, n_dirichlet={int(self._dirichlet.sum())}, "
+                    f"remainder={self._remainder!r}, quadrature_order={self.quadrature_order}, dtype={self.dtype}, "
+                    f"device={self.device})")
         names = ", ".join(mode.name for mode in self._modes)
         return (f"MultiModeWavePort(field={self._field!r}, modes=[{names}], n_facet={int(self._asm.facets.shape[0])}, "
                 f"n_dofs={self.n_dofs}, n_free={int(self._free_ids.shape[0])}, "
@@ -2501,6 +2997,22 @@ class PortSystem:
     :class:`~tensormesh.Condenser` built on the first matrix accepts every
     later one (``Condenser(system.mask(dirichlet_mask))``).
 
+    A port on :class:`~tensormesh.space.PortModes` (numerical modes, see
+    :class:`MultiModeWavePort`) brings its own dense block, with ``H =
+    sym(Xᵀ R)`` the biorthogonality matrix of its modes. With the default
+    remainder: ``K`` unknowns, columns ``R S`` and the corner ``−S H S`` (``S
+    = diag(|H_kk|^{-1/2})``, detached: the Schur complement is ``R H⁻¹ Rᵀ``).
+    With a remainder: ``2 K`` unknowns, columns ``[γ_r C D_1, R D_2]`` and the
+    corner ``S [[H + γ_r G, H], [H, 0]] S`` (``S = diag(D_1, D_2)`` a detached
+    equilibration; the Schur complement is ``γ_r T + B M Bᵀ``, holomorphic in
+    ``γ_r``, ``H`` and ``G``). The index tensors of these blocks are those of
+    the whole ``K × K`` or ``2K × 2K`` block. The S-parameters divide by
+    ``sqrt(H_kk)`` for such ports and by ``sqrt(γ)`` for the others
+    (orthonormal modes), so mixed systems stay reciprocal and, lossless,
+    unitary.
+    :meth:`MultiModeWavePort.set_modes` keeps the layout: one system and one
+    ``Condenser`` serve a frequency sweep.
+
     Parameters
     ----------
     S : SparseMatrix
@@ -2520,8 +3032,12 @@ class PortSystem:
         ``N``.
     n_border : int
         ``K'``, the number of extra unknowns.
-    border : tuple of (int, int)
-        ``(port index, mode index)`` of every extra unknown, in their order.
+    border : tuple of tuple of int
+        ``(port index, mode index, block)`` of every extra unknown, in their
+        order: block ``0`` for the unknowns of a port with one block
+        (analytic modes, or numerical modes with the default remainder) and
+        for the ``γ_r C`` block of a ``2K`` port, ``1`` for its ``R`` block
+        (``len(border) == n_border``).
     shape : tuple of int
         ``(N + K', N + K')``.
     mode_slices : list of slice
@@ -2605,7 +3121,7 @@ class PortSystem:
                 raise ValueError(f"ports[{i}] is listed twice")
         self._ports = ports
         self._n = N
-        self._border = tuple((p, k) for p, port in enumerate(ports) for k in port._bordered)
+        self._border = tuple(tag for p, port in enumerate(ports) for tag in port._border_tags(p))
         sizes = [port.n_modes for port in ports]
         starts = np.cumsum([0] + sizes).tolist()
         self._slices = [slice(starts[p], starts[p + 1]) for p in range(len(ports))]
@@ -2629,12 +3145,23 @@ class PortSystem:
                 self._rows_b, self._cols_b = rows, cols
                 return
             device = rows.device
-            free = [self._ports[p]._free_ids.to(device) for p, _ in self._border]
-            column = torch.cat([torch.full_like(f, N + j) for j, f in enumerate(free)])
-            line = torch.cat(free)
-            corner = torch.arange(N, N + len(self._border), dtype=rows.dtype, device=device)
-            self._rows_b = torch.cat([rows, line, column, corner])
-            self._cols_b = torch.cat([cols, column, line, corner])
+            line, column, corner_rows, corner_cols = [], [], [], []
+            start = N
+            for port in self._ports:                 # each port's unknowns, then its corner block (fixed patterns)
+                m = port._n_border()
+                if m == 0:
+                    continue
+                free = port._free_ids.to(device)
+                for j in range(m):
+                    line.append(free)
+                    column.append(torch.full_like(free, start + j))
+                r, c = port._corner_pattern()
+                corner_rows.append(torch.from_numpy(r + start).to(device=device, dtype=rows.dtype))
+                corner_cols.append(torch.from_numpy(c + start).to(device=device, dtype=rows.dtype))
+                start += m
+            line, column = torch.cat(line), torch.cat(column)
+            self._rows_b = torch.cat([rows, line, column, torch.cat(corner_rows)])
+            self._cols_b = torch.cat([cols, column, line, torch.cat(corner_cols)])
 
     # ------------------------------------------------------------------ #
     # state
@@ -2655,8 +3182,8 @@ class PortSystem:
         return len(self._border)
 
     @property
-    def border(self) -> Tuple[Tuple[int, int], ...]:
-        """``(port index, mode index)`` of every extra unknown."""
+    def border(self) -> Tuple[Tuple[int, int, int], ...]:
+        """``(port index, mode index, block)`` of every extra unknown."""
         return self._border
 
     @property
@@ -2775,17 +3302,20 @@ class PortSystem:
         for p, port in enumerate(self._ports):
             if port._remainder_kind != "zero":
                 extras.append(port.remainder_gamma(k0).to(device) * self._operator_values(p))
-        border = []
-        if self._border:
-            per_port = {}
-            for p, k in self._border:
-                if p not in per_port:
-                    port = self._ports[p]
-                    per_port[p] = (port._admittances(k0)[0].to(device), port.remainder_gamma(k0).to(device),
-                                   port._free_columns().to(device))
-                gamma, gamma_r, W = per_port[p]
-                border.append((gamma[k] - gamma_r, W[:, k]))
-        dtypes = [values.dtype] + [e.dtype for e in extras] + [d.dtype for d, _ in border]
+        # per port with extra unknowns, in their order: ("analytic", d [m], W [n_F, m]) with d = gamma - gamma_r, or
+        # ("numerical", columns [n_F, m], corner values on the port's corner pattern)
+        parts = []
+        for port in self._ports:
+            if port._numerical is None:
+                if port._bordered:
+                    index = list(port._bordered)
+                    gamma, gamma_r = port._admittances(k0)[0].to(device), port.remainder_gamma(k0).to(device)
+                    parts.append(("analytic", gamma[index] - gamma_r, port._free_columns().to(device)[:, index]))
+            else:
+                columns, corner = port._border_blocks(k0)
+                parts.append(("numerical", columns.to(device), corner.to(device)))
+        dtypes = [values.dtype] + [e.dtype for e in extras] + [part[1].dtype for part in parts] \
+            + [part[2].dtype for part in parts if part[0] == "numerical"]
         dtype = dtypes[0]
         for other in dtypes[1:]:
             dtype = torch.promote_types(dtype, other)
@@ -2793,17 +3323,24 @@ class PortSystem:
         values = values.to(dtype)
         for extra in extras:
             values = values + extra.to(dtype)
-        if not border:
+        if not parts:
             return SparseMatrix(values, self._rows, self._cols, (self._n, self._n))
-        d = torch.stack([dk for dk, _ in border]).to(dtype)
-        tiny = math.sqrt(torch.finfo(d.real.dtype).tiny)
-        zero = d.detach().abs() <= tiny
-        safe = torch.where(zero, torch.ones_like(d), d)
-        s = d.detach().abs().sqrt()
-        corner = torch.where(zero, -torch.ones_like(d), -(s * s) / safe)
-        columns = [torch.where(zero[j], torch.zeros_like(w, dtype=dtype), s[j] * w.to(dtype))
-                   for j, (_, w) in enumerate(border)]
-        column = torch.cat(columns)
+        column_values, corner_values = [], []
+        for kind, first, second in parts:
+            if kind == "analytic":
+                d, W = first.to(dtype), second
+                tiny = math.sqrt(torch.finfo(d.real.dtype).tiny)
+                zero = d.detach().abs() <= tiny
+                safe = torch.where(zero, torch.ones_like(d), d)
+                s = d.detach().abs().sqrt()
+                corner_values.append(torch.where(zero, -torch.ones_like(d), -(s * s) / safe))
+                column_values += [torch.where(zero[j], torch.zeros_like(W[:, j], dtype=dtype), s[j] * W[:, j].to(dtype))
+                                  for j in range(d.shape[0])]
+            else:
+                column_values += list(first.to(dtype).T)
+                corner_values.append(second.to(dtype))
+        column = torch.cat(column_values)
+        corner = torch.cat(corner_values)
         return SparseMatrix(torch.cat([values, column, column, corner]), self._rows_b, self._cols_b, self.shape)
 
     def rhs(self, k0, excitations) -> torch.Tensor:
@@ -2909,7 +3446,8 @@ class PortSystem:
         one factorisation for all excitations) and reads all ports:
         ``S_(q,l),(p,k) = (t_(q,l) − δ) sqrt(γ_(q,l)) / sqrt(γ_(p,k))``, principal
         square roots of each ``γ + 0j`` (so that a ``−0`` imaginary part does not
-        flip the branch). For lossless propagating modes this is the
+        flip the branch), with the norms ``N_k = x_kᵀ r_k`` in place of ``γ``
+        for a port on ``PortModes``. For lossless propagating modes this is the
         power-normalised S-parameter; for reciprocal structures the matrix is
         symmetric for every pair of modes, propagating or evanescent (the
         evanescent entries are generalised modal scattering parameters, see
@@ -2942,8 +3480,11 @@ class PortSystem:
             or ``solve`` returns another shape; as :meth:`matrix`.
         """
         device = self._rows.device
-        gammas, slices = [], []
+        gammas = []                                  # the norms of the S-parameters: gamma, or N of numerical modes
         for p, port in enumerate(self._ports):
+            if port._numerical is not None:          # N_k != 0 and beta_k != 0: checked by port_modes
+                gammas.append(port._sparameter_norms(k0).to(device))
+                continue
             gamma, beta, k = port._admittances(k0)
             k_value = float(k.detach())
             size = beta.detach().abs().tolist()
