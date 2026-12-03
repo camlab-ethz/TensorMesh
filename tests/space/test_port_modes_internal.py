@@ -549,7 +549,9 @@ def test_backward_waves_and_complex_clusters():
     assert bool((backward.norms[backward.propagating].imag > 0).all())    # power flows into the domain
     assert complex_.clusters[:2] == ((1, 2), (3, 4))                      # a complex cluster and its conjugate
     assert torch.allclose(complex_.beta[3:5], -complex_.beta[1:3].conj(), rtol=1e-12)
-    assert biorthogonality(backward) <= 1e-12 and biorthogonality(complex_) <= 1e-12
+    # Round-off of the cluster diagonalisations near degeneracies; it depends on the BLAS summation
+    # order (1.28e-12 with one thread per worker on the CI runners), far below the 1e-8 cluster rule.
+    assert biorthogonality(backward) <= 1e-10 and biorthogonality(complex_) <= 1e-10
     for modes in (backward, complex_):                                    # §19.4: real materials, real β² > 0
         b2 = modes.beta ** 2
         expected = (b2.real > 0) & (b2.imag.abs() <= 1e-10 * torch.clamp(b2.abs(), min=modes.k0 ** 2))
