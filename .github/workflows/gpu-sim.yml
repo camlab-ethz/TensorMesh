@@ -7,8 +7,19 @@ name: CUDA tests (simulated H100)
 # hardware-specific behavior or timing, so it complements real-GPU testing and
 # does not replace it.
 
+# The simulator is built from source unless setup-pantheonsim finds its cache (about 12 of the
+# job's minutes). A run on a pull request saves that cache under the pull request's own ref, where
+# later pull requests cannot read it; runs on pushes to main and dev save it under those branches,
+# which every pull request into them (and, for main, every branch) can restore.
 on:
   workflow_dispatch:
+  push:
+    branches: [main, dev]
+    paths:
+      - "tensormesh/**"
+      - "tests/**"
+      - "pyproject.toml"
+      - ".github/workflows/gpu-sim.yml"
   pull_request:
     paths:
       - "tensormesh/**"
