@@ -11,6 +11,7 @@ if __name__ == '__main__':
 else:
     from ...mesh import Mesh
     from ._boundary import boundary_tolerance, near, within, register_boundary_masks
+    from ._cache import atomic_write, gmsh_session
 
 def gen_sphere(chara_length=0.1,
              order=1,
@@ -47,38 +48,30 @@ def gen_sphere(chara_length=0.1,
     if cache_path is None:
         cache_path = f".gmsh_cache/sphere_{cx}_{cy}_{cz}_{r}_{chara_length}_{order}.msh"
 
-    if not os.path.exists(os.path.dirname(cache_path)):
-        os.makedirs(os.path.dirname(cache_path))
-
     if not os.path.exists(cache_path):
-        import gmsh
+        with gmsh_session() as gmsh:
+            gmsh.model.add("cube")
 
-        gmsh.initialize()
-        gmsh.model.add("cube")
+            sphere = gmsh.model.occ.addSphere(cx, cy, cz, r)
 
-        sphere = gmsh.model.occ.addSphere(cx, cy, cz, r)
+            gmsh.model.occ.synchronize()
 
-        gmsh.model.occ.synchronize()
+            # Set the element order to 2 to generate second-order elements
+            gmsh.option.setNumber("Mesh.ElementOrder", order)
 
-        # Set the element order to 2 to generate second-order elements
-        gmsh.option.setNumber("Mesh.ElementOrder", order)
+            gmsh.model.mesh.setSize(gmsh.model.getEntities(0), chara_length)
 
-        gmsh.model.mesh.setSize(gmsh.model.getEntities(0), chara_length)
+            gmsh.model.addPhysicalGroup(3, [sphere])
+            gmsh.model.setPhysicalName(3, 1, "domain")
 
-        gmsh.model.addPhysicalGroup(3, [sphere])
-        gmsh.model.setPhysicalName(3, 1, "domain")
+            # Generate the mesh
+            gmsh.model.mesh.generate(3)
 
-        # Generate the mesh
-        gmsh.model.mesh.generate(3)
+            if visualize:
+                gmsh.fltk.run()
 
-        if visualize:
-            gmsh.fltk.run()
-
-        # Save the mesh
-        gmsh.write(cache_path)
-
-        # Finalize Gmsh
-        gmsh.finalize()
+            # Save the mesh; atomic_write keeps a half-written file out of the cache
+            atomic_write(cache_path, gmsh.write)
 
     # reorder=True was missing here: at order=2 the tetra10 edge nodes
     # came out in gmsh order and every cell was silently distorted.
@@ -122,45 +115,37 @@ def gen_hollow_sphere(chara_length=0.1,
     if cache_path is None:
         cache_path = f".gmsh_cache/hollow_sphere_{cx}_{cy}_{cz}_{r_inner}_{r_outer}_{chara_length}_{order}.msh"
    
-    if not os.path.exists(os.path.dirname(cache_path)):
-        os.makedirs(os.path.dirname(cache_path))
-
     if not os.path.exists(cache_path):
-        import gmsh
+        with gmsh_session() as gmsh:
+            gmsh.model.add("cube")
 
-        gmsh.initialize()
-        gmsh.model.add("cube")
+            sphere_inner = gmsh.model.occ.addSphere(cx, cy, cz, r_inner)
+            sphere_outer = gmsh.model.occ.addSphere(cx, cy, cz, r_outer)
 
-        sphere_inner = gmsh.model.occ.addSphere(cx, cy, cz, r_inner)
-        sphere_outer = gmsh.model.occ.addSphere(cx, cy, cz, r_outer)
+            gmsh.model.occ.synchronize()
 
-        gmsh.model.occ.synchronize()
+            # occ.cut CONSUMES both inputs; work with the cut result only.
+            cut, _ = gmsh.model.occ.cut([(3, sphere_outer)], [(3, sphere_inner)])
+            gmsh.model.occ.synchronize()
+            volumes = [tag for dim, tag in cut if dim == 3]
 
-        # occ.cut CONSUMES both inputs; work with the cut result only.
-        cut, _ = gmsh.model.occ.cut([(3, sphere_outer)], [(3, sphere_inner)])
-        gmsh.model.occ.synchronize()
-        volumes = [tag for dim, tag in cut if dim == 3]
+            # Set the element order to 2 to generate second-order elements
+            gmsh.option.setNumber("Mesh.ElementOrder", order)
 
-        # Set the element order to 2 to generate second-order elements
-        gmsh.option.setNumber("Mesh.ElementOrder", order)
+            gmsh.model.mesh.setSize(gmsh.model.getEntities(0), chara_length)
 
-        gmsh.model.mesh.setSize(gmsh.model.getEntities(0), chara_length)
-
-        volume_group = gmsh.model.addPhysicalGroup(3, volumes)
-        gmsh.model.setPhysicalName(3, volume_group, "domain")
+            volume_group = gmsh.model.addPhysicalGroup(3, volumes)
+            gmsh.model.setPhysicalName(3, volume_group, "domain")
 
 
-        # Generate the mesh
-        gmsh.model.mesh.generate(3)
+            # Generate the mesh
+            gmsh.model.mesh.generate(3)
 
-        if visualize:
-            gmsh.fltk.run()
+            if visualize:
+                gmsh.fltk.run()
 
-        # Save the mesh
-        gmsh.write(cache_path)
-
-        # Finalize Gmsh
-        gmsh.finalize()
+            # Save the mesh; atomic_write keeps a half-written file out of the cache
+            atomic_write(cache_path, gmsh.write)
 
     mesh = Mesh.from_file(cache_path,  reorder=True)
 

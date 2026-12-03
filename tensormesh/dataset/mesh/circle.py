@@ -11,6 +11,7 @@ if __name__ == '__main__':
 else:
     from ...mesh import Mesh
     from ._boundary import boundary_tolerance, near, within, register_boundary_masks
+    from ._cache import atomic_write, gmsh_session
 
 def gen_circle(chara_length=0.1,
              order=1,
@@ -52,53 +53,45 @@ def gen_circle(chara_length=0.1,
     if cache_path is None:
         cache_path = f".gmsh_cache/circle_{cx}_{cy}_{r}_{chara_length}_{order}_{element_type}.msh"
 
-    if not os.path.exists(os.path.dirname(cache_path)):
-        os.makedirs(os.path.dirname(cache_path))
-
     if not os.path.exists(cache_path):
-        import gmsh
+        with gmsh_session() as gmsh:
+            gmsh.model.add("Circle")
 
-        gmsh.initialize()
-        gmsh.model.add("Circle")
+            if not verbose:
+                gmsh.option.setNumber("General.Terminal", 0)
+            else:
+                gmsh.option.setNumber("General.Terminal", 1)
 
-        if not verbose:
-            gmsh.option.setNumber("General.Terminal", 0)
-        else:
-            gmsh.option.setNumber("General.Terminal", 1)
+            circle = gmsh.model.occ.addDisk(cx, cy, 0, r, r)
 
-        circle = gmsh.model.occ.addDisk(cx, cy, 0, r, r)
+            gmsh.model.occ.synchronize()
 
-        gmsh.model.occ.synchronize()
+            if element_type == "quad":
+                # Set transfinite meshing
+                gmsh.model.mesh.setTransfiniteSurface(circle, "Right")
+                # Apply the recombine algorithm to generate quad elements
+                gmsh.model.mesh.setRecombine(2, circle)
 
-        if element_type == "quad":
-            # Set transfinite meshing
-            gmsh.model.mesh.setTransfiniteSurface(circle, "Right")
-            # Apply the recombine algorithm to generate quad elements
-            gmsh.model.mesh.setRecombine(2, circle)
-           
-        # Set the element order to 2 to generate second-order elements
-        gmsh.option.setNumber("Mesh.ElementOrder", order)
+            # Set the element order to 2 to generate second-order elements
+            gmsh.option.setNumber("Mesh.ElementOrder", order)
 
-        gmsh.model.mesh.setSize(gmsh.model.getEntities(0), chara_length)
+            gmsh.model.mesh.setSize(gmsh.model.getEntities(0), chara_length)
 
-        boundary_lines = gmsh.model.getBoundary([(2, circle)], oriented=False)
-        line_group = gmsh.model.addPhysicalGroup(1, [line[1] for line in boundary_lines])
-        gmsh.model.setPhysicalName(1, line_group, "boundary")
+            boundary_lines = gmsh.model.getBoundary([(2, circle)], oriented=False)
+            line_group = gmsh.model.addPhysicalGroup(1, [line[1] for line in boundary_lines])
+            gmsh.model.setPhysicalName(1, line_group, "boundary")
 
-        gmsh.model.addPhysicalGroup(2, [circle])
-        gmsh.model.setPhysicalName(2, 1, "domain")
+            gmsh.model.addPhysicalGroup(2, [circle])
+            gmsh.model.setPhysicalName(2, 1, "domain")
 
-        # Generate the mesh
-        gmsh.model.mesh.generate(2)
+            # Generate the mesh
+            gmsh.model.mesh.generate(2)
 
-        if visualize:
-            gmsh.fltk.run()
+            if visualize:
+                gmsh.fltk.run()
 
-        # Save the mesh
-        gmsh.write(cache_path)
-
-        # Finalize Gmsh
-        gmsh.finalize()
+            # Save the mesh; atomic_write keeps a half-written file out of the cache
+            atomic_write(cache_path, gmsh.write)
 
     mesh = Mesh.from_file(cache_path, reorder=True)
 
@@ -156,59 +149,51 @@ def gen_hollow_circle(chara_length=0.1,
     if cache_path is None:
         cache_path = f".gmsh_cache/hollow_circle_{cx}_{cy}_{r_inner}_{r_outer}_{chara_length}_{order}_{element_type}.msh"
 
-    if not os.path.exists(os.path.dirname(cache_path)):
-        os.makedirs(os.path.dirname(cache_path))
-
     if not os.path.exists(cache_path):
-        import gmsh
+        with gmsh_session() as gmsh:
+            gmsh.model.add("HollowCircle")
 
-        gmsh.initialize()
-        gmsh.model.add("HollowCircle")
+            if not verbose:
+                gmsh.option.setNumber("General.Terminal", 0)
+            else:
+                gmsh.option.setNumber("General.Terminal", 1)
 
-        if not verbose:
-            gmsh.option.setNumber("General.Terminal", 0)
-        else:
-            gmsh.option.setNumber("General.Terminal", 1)
+            circle_inner = gmsh.model.occ.addDisk(cx, cy, 0, r_inner, r_inner,)
+            circle_outer = gmsh.model.occ.addDisk(cx, cy, 0, r_outer, r_outer)
 
-        circle_inner = gmsh.model.occ.addDisk(cx, cy, 0, r_inner, r_inner,)
-        circle_outer = gmsh.model.occ.addDisk(cx, cy, 0, r_outer, r_outer)
+            gmsh.model.occ.synchronize()
 
-        gmsh.model.occ.synchronize()
+            # occ.cut CONSUMES both inputs; ``circle_outer`` / ``circle_inner``
+            # are stale after it. Work with the cut result only.
+            cut, _ = gmsh.model.occ.cut([(2, circle_outer)], [(2, circle_inner)])
+            gmsh.model.occ.synchronize()
+            surfaces = [tag for dim, tag in cut if dim == 2]
 
-        # occ.cut CONSUMES both inputs; ``circle_outer`` / ``circle_inner``
-        # are stale after it. Work with the cut result only.
-        cut, _ = gmsh.model.occ.cut([(2, circle_outer)], [(2, circle_inner)])
-        gmsh.model.occ.synchronize()
-        surfaces = [tag for dim, tag in cut if dim == 2]
+            if element_type == "quad":
+                # Apply the recombine algorithm to generate quad elements
+                for surface in surfaces:
+                    gmsh.model.mesh.setRecombine(2, surface)
 
-        if element_type == "quad":
-            # Apply the recombine algorithm to generate quad elements
-            for surface in surfaces:
-                gmsh.model.mesh.setRecombine(2, surface)
+            # Set the element order to 2 to generate second-order elements
+            gmsh.option.setNumber("Mesh.ElementOrder", order)
 
-        # Set the element order to 2 to generate second-order elements
-        gmsh.option.setNumber("Mesh.ElementOrder", order)
+            gmsh.model.mesh.setSize(gmsh.model.getEntities(0), chara_length)
 
-        gmsh.model.mesh.setSize(gmsh.model.getEntities(0), chara_length)
+            boundary_lines = gmsh.model.getBoundary([(2, s) for s in surfaces], oriented=False)
+            line_group = gmsh.model.addPhysicalGroup(1, [tag for dim, tag in boundary_lines if dim == 1])
+            gmsh.model.setPhysicalName(1, line_group, "boundary")
 
-        boundary_lines = gmsh.model.getBoundary([(2, s) for s in surfaces], oriented=False)
-        line_group = gmsh.model.addPhysicalGroup(1, [tag for dim, tag in boundary_lines if dim == 1])
-        gmsh.model.setPhysicalName(1, line_group, "boundary")
+            surface_group = gmsh.model.addPhysicalGroup(2, surfaces)
+            gmsh.model.setPhysicalName(2, surface_group, "domain")
 
-        surface_group = gmsh.model.addPhysicalGroup(2, surfaces)
-        gmsh.model.setPhysicalName(2, surface_group, "domain")
+            # Generate the mesh
+            gmsh.model.mesh.generate(2)
 
-        # Generate the mesh
-        gmsh.model.mesh.generate(2)
+            if visualize:
+                gmsh.fltk.run()
 
-        if visualize:
-            gmsh.fltk.run()
-
-        # Save the mesh
-        gmsh.write(cache_path)
-
-        # Finalize Gmsh
-        gmsh.finalize()
+            # Save the mesh; atomic_write keeps a half-written file out of the cache
+            atomic_write(cache_path, gmsh.write)
 
     mesh = Mesh.from_file(cache_path, reorder=True)
 
