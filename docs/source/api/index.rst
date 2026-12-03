@@ -28,6 +28,13 @@ Core Modules
       
       Matrix and vector assembly routines.
 
+   .. grid-item-card:: Space
+      :link: space
+      :link-type: doc
+
+      Nédélec, Raviart–Thomas and DG spaces, their assemblers, EM forms and
+      wave ports (experimental).
+
 
 Linear Algebra
 --------------
@@ -131,6 +138,7 @@ Visualization
    mesh
    element
    assemble
+   space
    operator
    sparse
    ode

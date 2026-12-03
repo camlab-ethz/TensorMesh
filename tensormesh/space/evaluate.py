@@ -12,8 +12,7 @@ copies of the canonical tables, the checks of DOF vectors and derivative
 names, and the contraction of local DOFs with reference tables grouped by
 table row, in both directions.
 
-**Experimental:** not part of the API reference yet; the interface may still
-change.
+**Experimental:** the interface may still change.
 """
 import numbers
 from typing import Dict, List, Optional, Sequence, Tuple
@@ -471,7 +470,7 @@ class SpaceEvaluator(EvaluatorBase):
     formed; :meth:`load`, their transpose, pulls data back and contracts it
     the same way; :meth:`basis` materialises mapped tables for chosen cells.
     Everything is differentiable with respect to the DOF vector and to the
-    points. Geometry is cached under the rules of :class:`EvaluatorBase`; on
+    points. Geometry is cached under the rules of ``EvaluatorBase``; on
     meshes of order 1 the Jacobian is computed once per cell. ``vmap`` over a
     batch of point sets is not supported (singular cells are detected with a
     data-dependent check); batch geometries as disjoint unions.

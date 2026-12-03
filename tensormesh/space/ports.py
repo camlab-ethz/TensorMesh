@@ -69,8 +69,7 @@ S-parameters of all their modes with one factorisation:
 
     S_par = system.sparameters(S - k0 ** 2 * M, k0, solve)     # [8, 8], receiver x driver
 
-**Experimental:** not part of the API reference yet; the interface may still
-change.
+**Experimental:** the interface may still change.
 """
 import dataclasses
 import inspect
@@ -717,7 +716,7 @@ class _PortBase:
 
     @property
     def dtype(self) -> torch.dtype:
-        """The port's precision: the real dtype of its points."""
+        """The port's precision, the real dtype of its points."""
         return self._asm.dtype
 
     @property
@@ -821,7 +820,7 @@ class WavePort(_PortBase):
         :meth:`SpaceFacetAssembler.from_spaces`: the name of a side set, a
         boolean mask, facet ids, or ``None`` (every boundary facet).
         Boundary facets only.
-    mode : callable or torch.Tensor
+    mode : Callable or torch.Tensor
         The real transverse profile ``e``: a callable ``x [..., D] → e [...,
         D]`` that takes points of any leading shape, in the port's dtype and
         on its device, and returns a real floating tensor of the same shape
@@ -838,7 +837,7 @@ class WavePort(_PortBase):
         Exactness degree of the facet rule. Default: that of
         :meth:`SpaceFacetAssembler.from_assembler` on the spaces of ``asm``,
         ``max(1, 2 * max degree)`` over its fields; not the order of ``asm``.
-    dirichlet : None, False, str, sequence of str or torch.Tensor, optional
+    dirichlet : None, ``False``, str, sequence of str or torch.Tensor, optional
         The Dirichlet DOFs of the problem (those the
         :class:`~tensormesh.Condenser` removes, with zero values) that the
         launched mode must vanish on. ``None`` (default): inferred from the
@@ -1244,7 +1243,7 @@ class WavePort(_PortBase):
 
         Parameters
         ----------
-        gamma : number or torch.Tensor
+        gamma : numbers.Number or torch.Tensor
             The coefficient of the mode (``i β / μr`` for a ``TE`` mode): a
             Python number or a 0-d tensor, real or complex, on any device
             (moved to the port's); it may require grad.
@@ -1276,9 +1275,9 @@ class WavePort(_PortBase):
 
         Parameters
         ----------
-        gamma : number or torch.Tensor
+        gamma : numbers.Number or torch.Tensor
             The coefficient of the mode, as in :meth:`matrix`.
-        amplitude : number or torch.Tensor, optional
+        amplitude : numbers.Number or torch.Tensor, optional
             The incident amplitude ``a``, a Python number or a 0-d tensor,
             real or complex; default 1.
 
@@ -1568,7 +1567,7 @@ class PortMode:
         ``(m, n)``: the half periods of the mode along ``u`` and ``v``.
     kc : float
         The cut-off wavenumber ``sqrt((mπ/a)² + (nπ/b)²)``.
-    profile : callable
+    profile : Callable
         The real transverse electric field of the mode, ``x [..., 3] → e
         [..., 3]`` in the dtype and on the device of ``x``, tangential to the
         plane of the rectangle.
@@ -1761,12 +1760,12 @@ class MultiModeWavePort(_PortBase):
         The ``K >= 1`` modes the port launches and terminates, typically from
         :func:`rectangular_modes` (the order is the order of :meth:`gamma`,
         :meth:`amplitudes` and the S-parameters).
-    eps, mu : number or torch.Tensor, optional
+    eps, mu : numbers.Number or torch.Tensor, optional
         The relative permittivity and permeability of the (homogeneous) port
         medium: Python numbers or 0-d tensors, real or complex (``Im εr < 0``
         for a passive lossy medium), not zero; tensors may require grad.
         Default 1.
-    remainder : float, complex, str, torch.Tensor or callable, optional
+    remainder : float, complex, str, torch.Tensor or Callable, optional
         The admittance ``γ_r`` that terminates the part of the tangential
         trace outside the listed modes. ``0.0`` (default): those modes see a
         natural boundary (the truncated modal Dirichlet-to-Neumann map; the
@@ -1779,7 +1778,7 @@ class MultiModeWavePort(_PortBase):
         As in :class:`WavePort`.
     quadrature_order : int, optional
         As in :class:`WavePort`.
-    dirichlet : None, False, str, sequence of str or torch.Tensor, optional
+    dirichlet : None, ``False``, str, sequence of str or torch.Tensor, optional
         The Dirichlet DOFs of the port's rim, as in :class:`WavePort`; the
         default infers them from all listed profiles (see the notes).
 
@@ -2128,7 +2127,7 @@ class MultiModeWavePort(_PortBase):
 
     @property
     def remainder(self):
-        """The remainder as given: ``0.0``, ``"first"``, a number, a 0-d tensor or a callable."""
+        """The remainder, as given (``0.0``, ``"first"``, a number, a 0-d tensor or a callable)."""
         return self._remainder
 
     def update_points(self, points: Optional[torch.Tensor] = None) -> None:
@@ -2814,7 +2813,7 @@ class PortSystem:
         ----------
         k0 : float or torch.Tensor
             As in :meth:`MultiModeWavePort.gamma`.
-        excitations : mapping
+        excitations : Mapping
             From ports (or their indices in :attr:`ports`) to amplitudes
             ``[K_p]`` or ``[K_p, M]`` (as :meth:`MultiModeWavePort.source`);
             ports left out are not driven. With ``[K_p, M]`` every entry has
@@ -2923,7 +2922,7 @@ class PortSystem:
             As in :meth:`matrix`.
         k0 : float or torch.Tensor
             As in :meth:`MultiModeWavePort.gamma`.
-        solve : callable
+        solve : Callable
             ``solve(A, B) -> X`` ``[N + K', K_all]``: the caller's linear
             solve, e.g. condensation of the Dirichlet DOFs with zero values
             (``Condenser(system.mask(...))``), ``A_.solve(B_)`` and recovery.
