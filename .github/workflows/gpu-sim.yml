@@ -63,6 +63,8 @@ jobs:
       # --preload makes the simulator's CUDA libraries win over the ones inside
       # the PyTorch wheel. Without it torch.cuda fails to initialize.
       - name: Run test suite on the simulated GPU
+        env:
+          OMP_NUM_THREADS: "1"
         run: |
-          vgpu run --preload python -m pytest tests/ -v -rs
+          vgpu run --preload python -m pytest tests/ -v -rs -n 4 --dist load
         # The multi-rank NCCL tests skip because the simulated machine has one GPU.

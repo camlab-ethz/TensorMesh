@@ -58,4 +58,8 @@ jobs:
         # CPU + float64 by convention; the CUDA-only tests carry
         # @pytest.mark.skipif(not torch.cuda.is_available()) and report as
         # skipped here rather than failing.
-        run: pytest tests/ -v
+        # Four workers (not -n auto, which counts physical cores through psutil and gives two on a
+        # hyper-threaded runner), one BLAS thread each.
+        env:
+          OMP_NUM_THREADS: "1"
+        run: pytest tests/ -v -n 4 --dist load
