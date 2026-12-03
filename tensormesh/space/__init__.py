@@ -39,7 +39,11 @@ and :class:`FacetLoad`, with static integrands that also serve as
 ``func=``, the tangential trace :func:`tangential`, and wave ports:
 :class:`WavePort` drives a port with a mode, absorbs that mode and reads
 out its amplitude (S-parameters), and :func:`rectangular_te` gives the
-``TE_mn`` profiles of a rectangular cross-section.
+``TE_mn`` profiles of a rectangular cross-section. :class:`MultiModeWavePort`
+terminates several modes (``TE`` and ``TM`` of a rectangle, from
+:func:`rectangular_modes`), each with its own admittance, and
+:class:`PortSystem` solves the bordered system of such ports and returns the
+S-parameters of all their modes.
 
 .. code-block:: python
 
@@ -78,9 +82,10 @@ from .space import FunctionSpace
 from .assembler import SpaceAssembler, SpaceField, SpaceLayout
 from .facet_assembler import SpaceFacetAssembler
 from .forms import CurlCurl, FacetLoad, TangentialMass, TimeHarmonicMaxwell, VectorMass, tangential
-from .ports import WavePort, rectangular_te
+from .ports import MultiModeWavePort, PortMode, PortSystem, WavePort, rectangular_modes, rectangular_te
 
 __all__ = ["FunctionSpace", "SpaceEvaluator", "TraceEvaluator", "ElementFamily",
            "register_family", "get_family", "SpaceField", "SpaceAssembler", "SpaceLayout",
            "SpaceFacetAssembler", "tangential", "CurlCurl", "VectorMass", "TimeHarmonicMaxwell",
-           "TangentialMass", "FacetLoad", "WavePort", "rectangular_te"]
+           "TangentialMass", "FacetLoad", "WavePort", "rectangular_te", "MultiModeWavePort", "PortSystem",
+           "PortMode", "rectangular_modes"]

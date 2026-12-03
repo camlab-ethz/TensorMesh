@@ -313,8 +313,12 @@ under refinement.
 (cell size \(h=a/n\)) into six tetrahedra per cell (Kuhn subdivision along
 the same diagonal in every cell, so the mesh is conforming), with grid
 planes at the faces of the plug, and registers the side sets `"port1"`,
-`"port2"` and `"pec"`. `solve_sweep` gives the cells between the plug planes
-the permittivity \(\varepsilon_r\) and refuses a plug whose planes cut cells.
+`"port2"` and `"pec"`. It is built by `tensormesh.mesh.structured_box`
+(which also takes a cell size, grid planes on every axis and box-shaped
+cutouts for steps, irises and posts), whose side sets `"zmin"`, `"zmax"` and
+the four walls it renames. `solve_sweep` gives the cells between the plug
+planes the permittivity \(\varepsilon_r\) and refuses a plug whose planes cut
+cells.
 
 ## Analytic reference
 

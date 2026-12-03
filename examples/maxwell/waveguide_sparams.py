@@ -38,16 +38,15 @@ Run::
 from __future__ import annotations
 
 import argparse
-import itertools
 import math
 import numbers
 from typing import Dict, Optional, Sequence, Tuple, Union
 
-import meshio
 import numpy as np
 import torch
 
 from tensormesh import Condenser, Mesh
+from tensormesh.mesh import structured_box
 from tensormesh.sparse import SparseMatrix
 from tensormesh.space import (CurlCurl, FunctionSpace, TimeHarmonicMaxwell, VectorMass, WavePort,
                               rectangular_te)
@@ -151,7 +150,10 @@ def box_mesh(a: float, b: float, L: float, n: int, planes: Sequence[float] = ())
     divided into ``max(1, round(l * n / a))`` equal layers. Every grid cell
     is split into the six tetrahedra of the Kuhn subdivision along its
     diagonal ``(0, 0, 0) → (1, 1, 1)``, the same in every cell, so the mesh
-    is conforming (the orientation of the tetrahedra varies).
+    is conforming (the orientation of the tetrahedra varies). The mesh is
+    built by :func:`tensormesh.mesh.structured_box`, whose side sets are
+    renamed: ``"zmin"`` is ``"port1"``, ``"zmax"`` is ``"port2"``, and the
+    four walls together are ``"pec"``.
 
     Parameters
     ----------
@@ -196,41 +198,21 @@ def box_mesh(a: float, b: float, L: float, n: int, planes: Sequence[float] = ())
             raise ValueError(f"the planes {lo} and {hi} are closer than {PLANE_RTOL} L")
 
     nx, ny = n, max(1, round(b * n / a))
-    x = np.linspace(0.0, a, nx + 1)
-    y = np.linspace(0.0, b, ny + 1)
     z = [np.zeros(1)]
     for lo, hi in zip(stops[:-1], stops[1:]):
         z.append(np.linspace(lo, hi, max(1, round((hi - lo) * n / a)) + 1)[1:])    # the planes exactly
     z = np.concatenate(z)
-    shape = (nx + 1, ny + 1, z.shape[0])
-
-    grid = np.stack(np.meshgrid(*(np.arange(s) for s in shape), indexing="ij"), -1).reshape(-1, 3)
-    points = np.stack([x[grid[:, 0]], y[grid[:, 1]], z[grid[:, 2]]], 1)
-    base = np.stack(np.meshgrid(*(np.arange(s - 1) for s in shape), indexing="ij"), -1).reshape(-1, 3)
-    tetrahedra = []
-    for axes in itertools.permutations(range(3)):              # a path (0,0,0) → (1,1,1) along the axes
-        corner = base.copy()
-        ids = [np.ravel_multi_index(corner.T, shape)]
-        for axis in axes:
-            corner[:, axis] += 1
-            ids.append(np.ravel_multi_index(corner.T, shape))
-        tetrahedra.append(np.stack(ids, 1))
-    cells = np.stack(tetrahedra, 1).reshape(-1, 4)               # the six tetrahedra of a grid cell in a row
-
-    # local facet m is opposite local vertex m; it lies on a side of the box iff its three vertices do
-    top = np.array(shape) - 1
-    sides = {"port1": [], "port2": [], "pec": []}
-    for m in range(4):
-        vertices = grid[cells[:, [q for q in range(4) if q != m]]]            # [n_cell, 3, 3] grid indices
-        low, high = (vertices == 0).all(1), (vertices == top).all(1)          # [n_cell, 3], per axis
-        on = {"port1": low[:, 2], "port2": high[:, 2],
-              "pec": low[:, 0] | high[:, 0] | low[:, 1] | high[:, 1]}
-        for name, selected in on.items():
-            ids = np.nonzero(selected)[0]
-            sides[name].append(np.stack([ids, np.full_like(ids, m)], 1))
-    mesh = Mesh(meshio.Mesh(points=points, cells=[("tetra", cells)]))
-    for name, pairs in sides.items():
-        mesh.register_side_set(name, {"tetra": torch.from_numpy(np.concatenate(pairs))})
+    # every z layer of the grid above is a plane of structured_box (which then adds no layer of its own), the
+    # Kuhn split and the numbering are those of structured_box
+    mesh = structured_box((0.0, 0.0, 0.0), (a, b, L), cells=(nx, ny, 1), planes=((), (), z[1:-1].tolist()))
+    walls = [mesh.side_sets[name]["tetra"] for name in ("xmin", "xmax", "ymin", "ymax")]
+    pairs = {"port1": mesh.side_sets["zmin"]["tetra"], "port2": mesh.side_sets["zmax"]["tetra"],
+             "pec": torch.cat(walls)}
+    for name in ("xmin", "xmax", "ymin", "ymax", "zmin", "zmax"):
+        del mesh.side_sets[name]
+    for name, pair in pairs.items():                         # (cell, local facet) pairs by local facet, then cell
+        order = np.lexsort((pair[:, 0].numpy(), pair[:, 1].numpy()))
+        mesh.register_side_set(name, {"tetra": pair[torch.from_numpy(order)]})
     return mesh
 
 
