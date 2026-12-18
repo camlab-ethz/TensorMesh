@@ -44,6 +44,11 @@ Thumbs.db
 **/*.vtp
 **/*.vtr
 
+# VTKHDF files
+*.vtkhdf
+# ...except the fixtures of the VTKHDF tests
+!tests/mesh/data/vtkhdf/*.vtkhdf
+
 # Data files
 *.csv
 # ...except material preset tables shipped as package data
@@ -94,6 +99,7 @@ examples/**/*.json
 examples/**/*.nc
 examples/**/*.xdmf
 examples/**/*.h5
+examples/**/*.vtkhdf
 !examples/**/*.md
 # committed COMSOL reference arrays for the phononic-crystal examples
 # (small, so the band-structure / transmission comparison reproduces offline)

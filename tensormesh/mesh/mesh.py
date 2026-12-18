@@ -416,13 +416,20 @@ class Mesh(nn.Module):
         with :attr:`point_sets` as node sets and :attr:`side_sets` as side
         sets; point/cell/field data are not written to them.
 
+        VTKHDF files (``.vtkhdf`` or ``file_format="vtkhdf"``) are written by
+        :func:`tensormesh.mesh.vtkhdf.write_vtkhdf`, with the point/cell/field
+        data in their own shapes and dtypes and with :attr:`point_sets`,
+        :attr:`side_sets` and :attr:`cell_sets`. This path needs the ``h5py``
+        package. For a time series see
+        :class:`tensormesh.mesh.vtkhdf.VTKHDFWriter`.
+
         Parameters
         ----------
         file_name: str
             the name of the file
         file_format: str
-            the format of the file, e.g., 'msh', 'vtk', 'obj', 'exodus'
-            default is the file extension
+            the format of the file, e.g., 'msh', 'vtk', 'obj', 'exodus',
+            'vtkhdf'; default is the file extension
 
         Returns
         -------
@@ -432,6 +439,10 @@ class Mesh(nn.Module):
         from .exodus import is_exodus, write_exodus
         if is_exodus(file_name, file_format):
             write_exodus(self, file_name)
+            return self
+        from .vtkhdf import is_vtkhdf, write_vtkhdf
+        if is_vtkhdf(file_name, file_format):
+            write_vtkhdf(self, file_name)
             return self
         do_reorder = file_name.endswith((".vtk", ".vtu"))
         mesh = self.to_meshio(reorder=do_reorder)
@@ -987,13 +998,20 @@ class Mesh(nn.Module):
         TensorMesh ordering, so ``reorder`` is ignored for them. This path
         needs the ``netCDF4`` package.
 
+        VTKHDF files (``.vtkhdf`` or ``file_format="vtkhdf"``) are read by
+        :func:`tensormesh.mesh.vtkhdf.read_vtkhdf`, which gives the mesh with
+        the data of the last time step and, for files written by TensorMesh,
+        its sets. The connectivity is always converted to TensorMesh
+        ordering, so ``reorder`` is ignored for them as well. This path needs
+        the ``h5py`` package.
+
         Parameters
         ----------
         file_name: str
             the name of the file
         file_format: str
-            the format of the file, e.g., 'msh', 'vtk', 'obj'
-            default is the file extension
+            the format of the file, e.g., 'msh', 'vtk', 'obj', 'exodus',
+            'vtkhdf'; default is the file extension
         reorder: bool
             whether to convert connectivity from Gmsh/VTK ordering to
             TensorMesh internal ordering (delegates to
@@ -1007,6 +1025,9 @@ class Mesh(nn.Module):
         from .exodus import is_exodus, read_exodus
         if is_exodus(file_name, file_format):
             return read_exodus(file_name)
+        from .vtkhdf import is_vtkhdf, read_vtkhdf
+        if is_vtkhdf(file_name, file_format):
+            return read_vtkhdf(file_name)
         return cls(meshio.read(file_name, file_format), reorder)
     
     from_file = read
