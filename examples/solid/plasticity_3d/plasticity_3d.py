@@ -65,6 +65,17 @@ def main():
     
     # Use imageio to write video
     writer = imageio.get_writer(output_file, fps=10)
+
+    # Results for ParaView, and a checkpoint: the displacement at the nodes and
+    # the history variables where they live, at the quadrature points
+    # (needs h5py: pip install "tensormesh-fem[vtkhdf]")
+    try:
+        from tensormesh.mesh.vtkhdf import VTKHDFWriter
+        results = VTKHDFWriter(os.path.join(script_dir, "plasticity_3d.vtkhdf"), mesh,
+                               quadrature=model, cell_average=False)
+    except ImportError as e:
+        print(f"No VTKHDF results are written: {e}")
+        results = None
     
     print("Starting Simulation...")
     
@@ -131,6 +142,13 @@ def main():
             u.data.copy_(u_final)
             model.update_state(u_final)
             
+            if results is not None:
+                results.write_step(step_num, point_data={'displacement': u_final},
+                                   quadrature_data={
+                                       'alpha': {etype: h['alpha'] for etype, h in model.history.items()},
+                                       'eps_p': {etype: h['eps_p'] for etype, h in model.history.items()}},
+                                   field_data={'reaction_force_x': torch.tensor(reaction_force_x)})
+
             # Visualization
             alpha_field = next(iter(model.history.values()))['alpha']
             alpha_elem = alpha_field.mean(dim=1).cpu().numpy()
@@ -182,10 +200,8 @@ def main():
             # Convert Matplotlib figure to image buffer
             fig.canvas.draw()
             
-            # Get the RGBA buffer from the figure
-            w, h = fig.canvas.get_width_height()
-            buf = np.frombuffer(fig.canvas.tostring_rgb(), dtype=np.uint8)
-            buf = buf.reshape((h, w, 3))
+            # Get the RGB pixels from the figure's RGBA buffer
+            buf = np.asarray(fig.canvas.buffer_rgba())[..., :3].copy()
             
             writer.append_data(buf)
             
@@ -194,6 +210,9 @@ def main():
     plotter.close()
     writer.close()
     print(f"Combined video saved to {output_file}")
+    if results is not None:
+        results.close()
+        print(f"Results saved to {results.file_name}")
 
 if __name__ == "__main__":
     main()
