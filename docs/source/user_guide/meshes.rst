@@ -355,6 +355,36 @@ mis-ordered linear quad/hex mesh still goes undetected — pass the flag.
 The built-in generators already handle this, so you only need
 ``reorder=True`` on external files.
 
+.. note::
+
+   **MSH files from gmsh 5.** gmsh 5 writes revision 4.2 of the MSH
+   format by default. meshio (5.3.5) reads revisions 2.2, 4.0 and 4.1
+   only, so ``Mesh.read`` fails on such a file with a ``ValueError``
+   ("string or file could not be read to its end due to unmatched
+   data") or an ``IndexError`` raised inside meshio; see `meshio issue
+   1615 <https://github.com/nschloe/meshio/issues/1615>`_. Until meshio
+   reads revision 4.2, write the file in revision 4.1 by setting one
+   option before ``gmsh.write``:
+
+   .. code-block:: python
+
+      gmsh.option.setNumber("Mesh.MshFileVersion", 4.1)
+      gmsh.write("plate_with_hole.msh")
+
+   An existing revision 4.2 file can be converted with gmsh itself:
+
+   .. code-block:: python
+
+      import gmsh
+      gmsh.initialize()
+      gmsh.open("plate_with_hole.msh")
+      gmsh.option.setNumber("Mesh.MshFileVersion", 4.1)
+      gmsh.write("plate_with_hole_41.msh")
+      gmsh.finalize()
+
+   The built-in generators and :class:`~tensormesh.MeshGen` set this
+   option themselves and work with gmsh 4 and gmsh 5.
+
 For a side-by-side visual of the two conventions — TensorMesh's
 internal numbering on top, Gmsh / VTK on the bottom, for triangles,
 quads, tets, and hexes at orders 2–4 — see

@@ -174,6 +174,7 @@ def build_mesh(problem: Coupler, msh_path: Optional[str] = None) -> Mesh:
     gmsh.initialize()
     try:
         gmsh.option.setNumber("General.Terminal", 0)
+        gmsh.option.setNumber("Mesh.MshFileVersion", 4.1)  # gmsh 5 writes MSH 4.2, which meshio cannot read
         occ = gmsh.model.occ
         sq = occ.addRectangle(0, 0, 0, L, L)
         wg = occ.addRectangle(problem.wg_x - problem.wg_width / 2, 0, 0, problem.wg_width, L)

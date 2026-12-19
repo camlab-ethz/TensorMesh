@@ -54,7 +54,7 @@ dependencies = [
     "matplotlib",
     "psutil",
     "toml",
-    "gmsh<5",
+    "gmsh",
 ]
 
 [project.optional-dependencies]

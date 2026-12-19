@@ -6,5 +6,5 @@ torch-sla>=0.4.0
 meshio
 matplotlib
 toml
-gmsh<5
+gmsh
 psutil

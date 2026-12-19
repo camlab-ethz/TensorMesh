@@ -12,6 +12,10 @@ import os
 import shutil
 import tempfile
 
+# The MSH revision the generators write. gmsh 5 writes revision 4.2 by
+# default, which meshio (5.3.5) cannot read; 4.1 is the default of gmsh 4.
+MSH_FILE_VERSION = 4.1
+
 
 @contextlib.contextmanager
 def gmsh_session():
@@ -22,6 +26,9 @@ def gmsh_session():
     would therefore keep its options (mesh sizes, element order, ...) for
     every later mesh built in the process.
 
+    The session writes ``.msh`` files in revision :data:`MSH_FILE_VERSION`,
+    which meshio can read, with gmsh 4 and with gmsh 5.
+
     Yields
     ------
     module
@@ -31,6 +38,7 @@ def gmsh_session():
 
     gmsh.initialize()
     try:
+        gmsh.option.setNumber("Mesh.MshFileVersion", MSH_FILE_VERSION)
         yield gmsh
     finally:
         gmsh.finalize()

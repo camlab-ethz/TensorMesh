@@ -133,6 +133,7 @@ def build_mesh(problem: TriangularCrystal):
     gmsh.initialize()
     try:
         gmsh.option.setNumber("General.Terminal", 0)
+        gmsh.option.setNumber("Mesh.MshFileVersion", 4.1)  # gmsh 5 writes MSH 4.2, which meshio cannot read
         gmsh.model.add("triangular_cell")
         occ = gmsh.model.occ
         p0 = occ.addPoint(0, 0, 0); p1 = occ.addPoint(a1[0], a1[1], 0)

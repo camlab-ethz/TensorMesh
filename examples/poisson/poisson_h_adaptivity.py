@@ -179,6 +179,7 @@ def remesh_L(centroids, sizes, h_min=0.002, h_max=0.15):
 
     gmsh.initialize()
     gmsh.option.setNumber("General.Terminal", 0)
+    gmsh.option.setNumber("Mesh.MshFileVersion", 4.1)  # gmsh 5 writes MSH 4.2, which meshio cannot read
     gmsh.model.add("L_adaptive")
 
     # geometry: [0,1]^2  minus  [0.5,1] × [0.5,1]
