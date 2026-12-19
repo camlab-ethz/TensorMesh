@@ -122,6 +122,7 @@ def build_mesh(problem: Waveguide, msh_path: Optional[str] = None) -> Mesh:
     gmsh.initialize()
     try:
         gmsh.option.setNumber("General.Terminal", 0)
+        gmsh.option.setNumber("Mesh.MshFileVersion", 4.1)  # gmsh 5 writes MSH 4.2, which meshio cannot read
         occ = gmsh.model.occ
         box = occ.addRectangle(-b, -b, 0, 2 * b, 2 * b)
         core = occ.addRectangle(-w / 2, -ht / 2, 0, w, ht)

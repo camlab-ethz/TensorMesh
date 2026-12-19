@@ -61,6 +61,26 @@ here for ``.e`` / ``.exo`` files; see :ref:`mesh-exodus`.
 .. autofunction:: tensormesh.mesh.exodus.write_exodus
 
 
+VTKHDF I/O
+----------
+
+:meth:`tensormesh.Mesh.read` and :meth:`tensormesh.Mesh.save` dispatch
+here for ``.vtkhdf`` files; see :ref:`mesh-vtkhdf`.
+
+.. automodule:: tensormesh.mesh.vtkhdf
+    :no-members:
+
+.. autofunction:: tensormesh.mesh.vtkhdf.read_vtkhdf
+
+.. autofunction:: tensormesh.mesh.vtkhdf.write_vtkhdf
+
+.. autoclass:: tensormesh.mesh.vtkhdf.VTKHDFWriter
+    :members:
+
+.. autoclass:: tensormesh.mesh.vtkhdf.VTKHDFReader
+    :members:
+
+
 Graph algorithms
 ----------------
 

@@ -191,6 +191,7 @@ def build_mesh(case, circle_radius, dtn_radius, mesh_size):
         gmsh.initialize()
         try:
             gmsh.option.setNumber("General.Terminal", 0)
+            gmsh.option.setNumber("Mesh.MshFileVersion", 4.1)  # gmsh 5 writes MSH 4.2, which meshio cannot read
             gmsh.model.add("circular_dtn")
             outer = gmsh.model.occ.addDisk(0.0, 0.0, 0.0, dtn_radius, dtn_radius)
             inner = gmsh.model.occ.addDisk(0.0, 0.0, 0.0, circle_radius, circle_radius)

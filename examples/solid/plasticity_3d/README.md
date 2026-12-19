@@ -25,5 +25,6 @@ python plasticity_3d.py
 
 ## Output
 
-- `plasticity_3d.mp4`: animation of deformed mesh + Von Mises stress + force-displacement curve
+- `plasticity_3d_combined.mp4`: animation of deformed mesh + Von Mises stress + force-displacement curve
+- `plasticity_3d.vtkhdf` (needs `h5py`): all load steps in one file for ParaView — the block `Mesh` with the displacement, the block `QuadraturePoints` with the equivalent plastic strain `alpha` and the plastic strain tensor `eps_p` at the quadrature points. It is also a checkpoint: `VTKHDFReader("plasticity_3d.vtkhdf").quadrature_data(step=-1)` gives the history variables back, and `.field_data("reaction_force_x", step)` the reaction force (ParaView does not show the field data of a two-block file)
 - Console: per-step force, displacement, max Von Mises stress

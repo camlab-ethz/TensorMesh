@@ -252,38 +252,15 @@ def create_animation(mesh, frames, save_path, fps=5, bc_info=None):
             return False
 
 
-def save_vtk(mesh, rho, u, filepath):
-    """Save solution to VTK file for visualization."""
+def open_history(mesh, filepath):
+    """Open a VTKHDF time series for the optimisation history (ParaView reads
+    it as an animation). Returns None if h5py is not installed."""
     try:
-        import meshio
-        
-        dim = 2
-        n_points = mesh.n_points
-        
-        # Reshape displacement to [n_points, dim]
-        u_reshaped = u.reshape(-1, dim).detach().cpu().numpy()
-        
-        # Pad to 3D
-        u_padded = np.hstack([u_reshaped, np.zeros((n_points, 1))])
-        
-        # Get mesh data
-        points = mesh.points.detach().cpu().numpy()
-        points = np.hstack([points, np.zeros((n_points, 1))])  # Pad to 3D
-        
-        cells = mesh.elements().cpu().numpy()
-        
-        # Create meshio mesh
-        mesh_out = meshio.Mesh(
-            points=points,
-            cells=[('quad', cells)],
-            point_data={'displacement': u_padded},
-            cell_data={'density': [rho.detach().cpu().numpy().flatten()]}
-        )
-        
-        mesh_out.write(filepath)
-        
-    except Exception as e:
-        print(f"Warning: Failed to save VTK: {e}")
+        from tensormesh.mesh.vtkhdf import VTKHDFWriter
+        return VTKHDFWriter(str(filepath), mesh)
+    except ImportError as e:
+        print(f"Warning: no VTKHDF history is written: {e}")
+        return None
 
 
 def run_topology_optimization(output_dir='output', vf=0.5, max_iters=51,
@@ -443,6 +420,8 @@ def run_topology_optimization(output_dir='output', vf=0.5, max_iters=51,
     history = {'compliance': [], 'volume': []}
     animation_frames = []
     iteration_times = []
+    # One file for the whole history: the mesh once, then density and displacement per frame
+    history_file = open_history(mesh, vtk_path / 'history.vtkhdf') if record_video else None
     
     opt_start = time.time()
     
@@ -492,14 +471,20 @@ def run_topology_optimization(output_dir='output', vf=0.5, max_iters=51,
                 'compliance': compliance_val
             })
         
-        # Save VTK for visualization every 5 iterations
-        if record_video and epoch % 5 == 0:
-            save_vtk(mesh, rho, u, vtk_path / f'sol_{epoch:03d}.vtu')
+        # Append a frame for visualization every 5 iterations
+        if history_file is not None and epoch % 5 == 0:
+            history_file.write_step(epoch,
+                                    point_data={'displacement': u.reshape(-1, 2)},
+                                    cell_data={'density': rho.flatten()},
+                                    field_data={'compliance': compliance.detach()})
         
         if epoch % 10 == 0:
             print(f"\n  Epoch {epoch}: compliance = {compliance_val:.6e}, volume = {rho.mean().item():.4f}")
     
     opt_time = time.time() - opt_start
+    if history_file is not None:
+        history_file.close()
+        print(f"\nOptimization history saved to {history_file.file_name}")
     
     # Compute reference compliance (full material)
     rho_full = torch.ones(n_elements, dtype=mesh.dtype, device=mesh.device)

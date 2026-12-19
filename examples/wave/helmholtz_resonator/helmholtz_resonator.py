@@ -138,6 +138,7 @@ def build_mesh(problem: Resonator, msh_path: Optional[str] = None) -> Mesh:
     gmsh.initialize()
     try:
         gmsh.option.setNumber("General.Terminal", 0)
+        gmsh.option.setNumber("Mesh.MshFileVersion", 4.1)  # gmsh 5 writes MSH 4.2, which meshio cannot read
         gmsh.model.add("helmholtz_resonator")
         occ = gmsh.model.occ
         duct = occ.addRectangle(0.0, 0.0, 0.0, problem.duct_length, problem.duct_height)

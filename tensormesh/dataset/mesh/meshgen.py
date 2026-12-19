@@ -5,6 +5,7 @@ import tempfile
 from typing import Optional
 from warnings import warn
 from ...mesh import Mesh
+from ._cache import MSH_FILE_VERSION
 from ...element import element_type2dimension, element_type2order
 
 
@@ -113,6 +114,8 @@ class MeshGen:
         self.element_type = element_type
         self.cache_path   = cache_path
         gmsh.initialize()
+        # gmsh 5 writes MSH 4.2 by default, which meshio cannot read
+        gmsh.option.setNumber("Mesh.MshFileVersion", MSH_FILE_VERSION)
         gmsh.model.add("geometry")
 
         self.objects = {}

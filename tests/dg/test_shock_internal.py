@@ -212,7 +212,9 @@ def test_sensor_against_my_projection(dim, order, p):
     for sensor, g in (("density", rho), ("pressure", pressure), ("density_pressure", rho * pressure),
                       (None, rho), (lambda w: w[..., -1] * w[..., 0], values[..., -1] * rho), (2, values[..., 2])):
         euler.shock_capturing = ArtificialViscosity(sensor=sensor)
-        _close(euler.sensor(state), _my_sensor(euler, g), 1e-10)
+        # log10 of a ratio that goes down to 1e-6.6 here: the round-off of the two top-mode
+        # energies is divided by that ratio (1.3e-9 was observed, on values up to 6.6).
+        _close(euler.sensor(state), _my_sensor(euler, g), 1e-9)
 
 
 @pytest.mark.parametrize("dim,p", [(2, 1), (2, 2), (2, 3), (3, 1), (3, 2)])

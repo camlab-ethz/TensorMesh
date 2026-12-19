@@ -32,12 +32,12 @@ python thermal_topology.py              # a few seconds; --device cuda, --n-iter
 python compliance_topology.py           # cantilever; --device, --vf, --max-iters, --nx, --ny
 ```
 
-`compliance_topology.py` additionally requires `meshio` and `tqdm`
-(VTK export + progress bar); the other two need only the core install
-plus `matplotlib`.
+`compliance_topology.py` additionally requires `tqdm` (progress bar) and,
+for the ParaView time series, `h5py` (`pip install "tensormesh-fem[vtkhdf]"`);
+the other two need only the core install plus `matplotlib`.
 
 ## Output
 
 - `coefficient_id_loss.png`, `coefficient_id_fields.png`: optimisation history and true/recovered/error $\kappa$ fields
 - `thermal_topology.png`: density-evolution snapshots and convergence
-- `output/`: `compliance_topology.py` writes its convergence plot, animation, and VTK frames here
+- `output/`: `compliance_topology.py` writes its convergence plot, animation, and `vtk/tensormesh/history.vtkhdf` (density and displacement every 5 iterations, one file that ParaView opens as a time series) here
