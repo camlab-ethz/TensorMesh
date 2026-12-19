@@ -39,8 +39,11 @@ change.
 """
 import contextlib
 import contextvars
+import hashlib
+import json
 import math
 import numbers
+import warnings
 import weakref
 from collections.abc import Mapping
 from functools import lru_cache
@@ -145,6 +148,83 @@ def _own_loaded_points(module, state_dict, prefix, local_metadata, strict, missi
 def _share_loaded_points(module, incompatible_keys):
     # one points tensor for every evaluator again, whether copied in place or assigned
     module._share_points()
+
+
+# ---------------------------------------------------------------------------
+# the boundary groups in the state_dict
+# ---------------------------------------------------------------------------
+#: the format and version of the description of the boundary groups that a law saves as its extra state
+_GROUPS_FORMAT = "tensormesh.dg.boundary_groups"
+_GROUPS_VERSION = 1
+#: the key of the description in the state_dict, relative to the law (PyTorch's key of the extra state)
+_EXTRA_STATE = "_extra_state"
+#: the submodules of a law whose state belongs to no boundary group (every evaluator holds the law's one points
+#: tensor, the boundary traces included)
+_GLOBAL_MODULES = ("evaluator", "interior", "_boundary_traces", "shock_capturing")
+
+
+def _facet_fingerprint(mesh, ids: torch.Tensor) -> Tuple[int, str]:
+    r"""``(count, digest)`` of a set of facets of ``mesh``, whatever the order of ``ids``.
+
+    ``digest`` is the SHA-256 (hex) of the corner point ids of the facets
+    (``mesh.entities.facets``: on a periodic mesh, the representatives) as
+    little-endian int64, ascending within a facet and the facets in
+    lexicographic order: it identifies the facets by the mesh points they
+    join, not by the numbering of the facets.
+    """
+    ids = ids.detach().to(device="cpu", dtype=torch.long)
+    with torch.inference_mode(False):
+        rows = mesh.entities.facets.detach().cpu()[ids].sort(dim=-1).values     # [F, D] corner point ids
+        for d in reversed(range(rows.shape[-1])):        # lexicographic: stable sorts, the last column first
+            rows = rows[rows[:, d].argsort(stable=True)]
+        data = rows.numpy().astype("<i8").tobytes()
+    return int(ids.numel()), hashlib.sha256(data).hexdigest()
+
+
+def _encode_groups(description: dict) -> torch.Tensor:
+    """The description as a ``uint8`` tensor of its UTF-8 JSON, so that the ``state_dict`` holds tensors only."""
+    data = json.dumps(description, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    with torch.inference_mode(False):
+        return torch.tensor(list(data), dtype=torch.uint8)
+
+
+def _decode_groups(value) -> dict:
+    """The description of the boundary groups encoded by :func:`_encode_groups`; ``ValueError`` if it is not one.
+
+    The tensor may have been cast to any real dtype or moved (a cast or a move
+    of the whole ``state_dict``).
+    """
+    if not isinstance(value, torch.Tensor) or value.dim() != 1 or value.dtype == torch.bool or value.is_complex():
+        got = f"a tensor of shape {list(value.shape)} and dtype {value.dtype}" if isinstance(value, torch.Tensor) \
+            else type(value).__name__
+        raise ValueError(f"expected a 1-D tensor of bytes, got {got}")
+    codes = value.detach().to(device="cpu", dtype=torch.float64)
+    if not bool(((codes >= 0) & (codes <= 255) & (codes == codes.round())).all()):
+        raise ValueError("expected a 1-D tensor of bytes, got values outside 0 ... 255")
+    try:
+        description = json.loads(bytes(codes.to(torch.uint8).tolist()).decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as error:
+        raise ValueError(f"the bytes are not a description of boundary groups: {error}") from None
+    if not isinstance(description, dict) or description.get("format") != _GROUPS_FORMAT:
+        raise ValueError("the bytes are not a description of boundary groups")
+    version = description.get("version")
+    if isinstance(version, bool) or not isinstance(version, int) or version < 1:
+        raise ValueError(f"the description has no valid version: {version!r}")
+    if version > _GROUPS_VERSION:
+        raise ValueError(f"the description has version {version}, newer than the version {_GROUPS_VERSION} that "
+                         f"this version of TensorMesh reads")
+    groups = description.get("groups")
+    if not isinstance(groups, list) or not all(
+            isinstance(g, dict) and isinstance(g.get("name"), str)
+            and (g.get("kind") is None or isinstance(g.get("kind"), str))
+            and isinstance(g.get("facets"), int) and isinstance(g.get("sha256"), str)
+            and isinstance(g.get("state"), dict)
+            and all(isinstance(k, str) and isinstance(v, str) for k, v in g["state"].items()) for g in groups):
+        raise ValueError("the description of the groups is malformed")
+    names = [g["name"] for g in groups]
+    if len(set(names)) != len(names):
+        raise ValueError(f"the description repeats a group name: {names}")
+    return description
 
 
 def _reject_bool(name: str, value) -> None:
@@ -580,6 +660,33 @@ class ConservationLaw(nn.Module):
     of order 1 the residual's evaluator serves it). Calling a method never
     changes ``state_dict().keys()``.
 
+    *Checkpoints.* The constants of a boundary group (the constant exterior
+    states and wall data of the ready-made laws) are stored under the
+    position of the group, ``_condition_0``, ``_wall_temperature_1``, …, and
+    the ``state_dict`` describes the groups in its entry ``_extra_state``
+    (:meth:`get_extra_state`): their names in order, the kinds of their
+    conditions, their facets (identified by their corner points) and the
+    keys of their constants. ``load_state_dict`` gives every constant of a
+    group of the checkpoint to the group of the same name, so that a law
+    built with its groups in another order restores the same conditions,
+    with ``assign`` false or true; a constant of a group that the law keeps
+    outside its ``state_dict`` (a tensor used as it is, a callable) is an
+    unexpected key, never a value for another group. Whatever ``strict``,
+    it raises :class:`RuntimeError`, before anything of the law changes, if
+    the groups differ (a name in one but not in the other, another kind of
+    condition, other facets) or if they are in another order and the law
+    has state of its own that may belong to a group by position (the
+    buffers, parameters and submodules a subclass adds; the ready-made laws
+    have none). A checkpoint without the description, saved by an earlier
+    version, holds the constants of each group under its position only, so
+    its groups cannot be matched: if it has entries under the keys of the
+    law's constants of the groups or of such state of its own, it loads
+    only when it and the law have one boundary group each (with a
+    :class:`UserWarning` when it loads constants of that group), and raises
+    otherwise; without such entries it loads as before. When such a
+    checkpoint is known to have the law's groups in the law's order,
+    ``state[prefix + "_extra_state"] = law.get_extra_state()`` lets it load.
+
     Chunking is not provided: the residual forms the flux at every quadrature
     point of the mesh, ``[..., E, Q, C, D]``.
 
@@ -655,6 +762,10 @@ class ConservationLaw(nn.Module):
             self._boundary_traces = nn.ModuleList([space.trace(ids, self.facet_quadrature_order)
                                                    for ids in groups])
         self._boundary_names: Tuple[str, ...] = tuple(names)
+        # for the description of the boundary groups in the state_dict: the facets of every group (their number and
+        # the digest of their corner points), and the constants of the groups, {name: (group, field)}
+        self._boundary_facets: Tuple[Tuple[int, str], ...] = tuple(_facet_fingerprint(mesh, ids) for ids in groups)
+        self._group_constants: Dict[str, Tuple[int, str]] = {}
         self._n_cells = int(space.cell_dofs.shape[0])
         self._affine = m == 1
         # derived state, never part of the module tree: the evaluator of the mass rule on curved meshes
@@ -970,6 +1081,9 @@ class ConservationLaw(nn.Module):
 
     def _load_from_state_dict(self, state_dict, prefix, local_metadata, strict, missing_keys, unexpected_keys,
                               error_msgs):
+        # The boundary groups first, before anything of the law changes: the constants of the checkpoint's groups
+        # are matched to the law's groups by name, or the load raises (see _match_groups).
+        state_dict = self._match_groups(state_dict, prefix, unexpected_keys)
         # With assign=True a load assigns the loaded tensors through setattr: while it does, a constant keeps
         # its kind (a buffer stays a buffer, a parameter a parameter), whatever the dtype of the loaded tensor,
         # so the state_dict keys are unchanged by a load and later casts still move the constant.
@@ -979,6 +1093,227 @@ class ConservationLaw(nn.Module):
                                           unexpected_keys, error_msgs)
         finally:
             self.__dict__.pop("_loading_state", None)
+
+    # ------------------------------------------------------------------ #
+    # the boundary groups in the state_dict
+    # ------------------------------------------------------------------ #
+    def get_extra_state(self) -> torch.Tensor:
+        r"""The description of the boundary groups, saved in the ``state_dict`` as ``_extra_state``.
+
+        A ``uint8`` tensor on the CPU, the UTF-8 JSON of ``{"format":
+        "tensormesh.dg.boundary_groups", "version": 1, "groups": [...]}`` with,
+        for every boundary group in order, its ``name``, the ``kind`` of its
+        condition (``None`` for a law without kinds of conditions), the number
+        of its ``facets``, the SHA-256 of their corner point ids
+        (``sha256``) and the keys of its constants in the ``state_dict``
+        (``state``, by field). :meth:`load_state_dict` reads it to restore the
+        constants of the groups by name (see the class notes on checkpoints).
+        """
+        return _encode_groups(self._groups_description())
+
+    def set_extra_state(self, state) -> None:
+        r"""Accept the description of the law's own boundary groups.
+
+        :meth:`load_state_dict` checks the description of a checkpoint and
+        matches its groups to the law's before it loads anything, then passes
+        the law's own description here.
+
+        Raises
+        ------
+        RuntimeError
+            For a description of other boundary groups or of the groups in
+            another order, and for anything that is not such a description.
+        """
+        try:
+            theirs = _decode_groups(state)
+        except ValueError as error:
+            raise RuntimeError(f"{type(self).__name__}.set_extra_state: not a description of boundary groups: "
+                               f"{error}") from None
+        def strip(groups):                                 # the groups without the keys of their constants
+            return [{k: v for k, v in g.items() if k != "state"} for g in groups]
+
+        if strip(theirs["groups"]) != strip(self._groups_description()["groups"]):
+            raise RuntimeError(f"{type(self).__name__}.set_extra_state: the description is not that of the law's "
+                               f"boundary groups {list(self._boundary_names)}; load a checkpoint with "
+                               f"load_state_dict, which matches the groups by name")
+
+    def _boundary_kinds(self) -> Tuple[Optional[str], ...]:
+        r"""The kind of condition of every boundary group, in order; ``None`` for a law without kinds.
+
+        Part of the description of the boundary groups in the ``state_dict``,
+        checked group by group by a load. The ready-made laws return the kinds
+        of their ``conditions``.
+        """
+        return (None,) * len(self._boundary_names)
+
+    def _store_group_constant(self, group: int, field: str, value) -> None:
+        r"""Store ``value``, the constant ``field`` of the boundary group ``group``, as ``_{field}_{group}``.
+
+        By the parameter rule (:meth:`_store_constant`), and recorded as
+        state of that group: a load gives it the value of the constant
+        ``field`` of the checkpoint's group of the same name.
+        """
+        name = f"_{field}_{group}"
+        self._store_constant(name, value)
+        self._group_constants[name] = (group, field)
+
+    def _persistent(self) -> set:
+        """The names of the law's own parameters and persistent buffers: its own entries of the ``state_dict``."""
+        return ({name for name, p in self._parameters.items() if p is not None}
+                | {name for name, b in self._buffers.items()
+                   if b is not None and name not in self._non_persistent_buffers_set})
+
+    def _unattributed_state(self) -> List[str]:
+        r"""State of the law that may belong to a boundary group by position: its keys, ``"name."`` for modules.
+
+        The law's own parameters and persistent buffers other than the
+        constants of the class (``_CONSTANTS``) and of the boundary groups
+        (:meth:`_store_group_constant`), and the submodules with state other
+        than the evaluators and the shock capturing: what a subclass stores,
+        which a load cannot attribute (a buffer or a network per group, kept
+        by position, say).
+        """
+        known = set(type(self)._CONSTANTS) | set(self._group_constants)
+        own = sorted(name for name in self._persistent() if name not in known)
+        modules = [f"{name}." for name, module in self._modules.items()
+                   if module is not None and name not in _GLOBAL_MODULES
+                   and next(iter(module.state_dict()), None) is not None]
+        return own + modules
+
+    def _groups_description(self) -> dict:
+        """The description of the boundary groups (see :meth:`get_extra_state`)."""
+        persistent = self._persistent()
+        state = [{} for _ in self._boundary_names]
+        for name, (group, field) in self._group_constants.items():
+            if name in persistent:
+                state[group][field] = name
+        groups = [{"name": name, "kind": kind, "facets": count, "sha256": digest, "state": entries}
+                  for name, kind, (count, digest), entries in zip(self._boundary_names, self._boundary_kinds(),
+                                                                  self._boundary_facets, state)]
+        return {"format": _GROUPS_FORMAT, "version": _GROUPS_VERSION, "groups": groups}
+
+    def _load_error(self, prefix: str, problems: List[str]) -> RuntimeError:
+        where = f" (the entries {prefix}*)" if prefix else ""
+        return RuntimeError(f"Error(s) in loading state_dict for {type(self).__name__}{where}; the law is unchanged:"
+                            + "".join(f"\n\t{problem}" for problem in problems))
+
+    def _match_groups(self, state_dict, prefix: str, unexpected_keys: list):
+        r"""The entries to load, with the constants of the checkpoint's boundary groups under the keys of the law's.
+
+        The groups of the checkpoint (its ``_extra_state``) must be those of
+        the law, by name, kind and facets, in any order; every constant of a
+        group is loaded into the constant of the same field of the law's group
+        of the same name (none by position), and a constant of a group that the
+        law does not keep in its ``state_dict`` is an unexpected key. Raises
+        :class:`RuntimeError`, before anything is loaded, for groups that do
+        not match, for groups in another order when the law has state it
+        cannot attribute (:meth:`_unattributed_state`) and for a description
+        that is not readable. A checkpoint without the description goes to
+        :meth:`_match_unnamed_groups`.
+        """
+        key = prefix + _EXTRA_STATE
+        if key not in state_dict:
+            return self._match_unnamed_groups(state_dict, prefix)
+        try:
+            theirs = _decode_groups(state_dict[key])["groups"]
+        except ValueError as error:
+            raise self._load_error(prefix, [f"the description of the boundary groups, {key!r}, is not readable: "
+                                            f"{error}"]) from None
+        names = list(self._boundary_names)
+        their_names = [g["name"] for g in theirs]
+        mine = {name: (kind, count, digest)
+                for name, kind, (count, digest) in zip(names, self._boundary_kinds(), self._boundary_facets)}
+        problems = []
+        extra = [name for name in their_names if name not in mine]
+        missing = [name for name in names if name not in their_names]
+        if extra:
+            problems.append(f"the checkpoint has the boundary groups {extra}, which the law does not have")
+        if missing:
+            problems.append(f"the law has the boundary groups {missing}, which the checkpoint does not have")
+        for g in theirs:
+            if g["name"] not in mine:
+                continue
+            kind, count, digest = mine[g["name"]]
+            if g["kind"] != kind:
+                problems.append(f"the group {g['name']!r} has the condition {g['kind']!r} in the checkpoint and "
+                                f"{kind!r} in the law")
+            if (g["facets"], g["sha256"]) != (count, digest):
+                problems.append(f"the group {g['name']!r} has other facets in the checkpoint than in the law "
+                                f"({g['facets']} and {count} facets)")
+        if problems:
+            raise self._load_error(prefix, problems + [
+                f"the boundary groups of the checkpoint are {their_names}, those of the law {names}; a checkpoint "
+                f"loads into a law with the same groups (names, kinds of conditions and facets), in any order"])
+        if their_names != names:
+            unattributed = self._unattributed_state()
+            if unattributed:
+                raise self._load_error(prefix, [
+                    f"the checkpoint has the boundary groups in another order, {their_names}, than the law, {names}, "
+                    f"and the law has state that may belong to a group by position: {unattributed}; build the law "
+                    f"with its boundary groups in the order of the checkpoint"])
+        out = dict(state_dict)
+        taken = {}                                         # (group name, field) -> (key, value), from the checkpoint
+        for g in theirs:
+            for field, entry in g["state"].items():
+                if prefix + entry in out:
+                    taken[(g["name"], field)] = (prefix + entry, out.pop(prefix + entry))
+        for entry in self._group_constants:                # never loaded by position
+            if prefix + entry in out:
+                unexpected_keys.append(prefix + entry)
+                del out[prefix + entry]
+        persistent = self._persistent()
+        for entry, (group, field) in self._group_constants.items():
+            if entry in persistent and (names[group], field) in taken:
+                out[prefix + entry] = taken.pop((names[group], field))[1]
+        unexpected_keys.extend(k for k, _ in taken.values())
+        out[key] = self.get_extra_state()
+        return out
+
+    def _match_unnamed_groups(self, state_dict, prefix: str):
+        r"""The entries of a checkpoint without the description of its boundary groups (saved before it existed).
+
+        Its constants of the groups carry the position of their group only.
+        If it holds entries under the keys of the law's constants of the
+        groups or of its unattributed state (:meth:`_unattributed_state`), it
+        loads only when it and the law have one boundary group each (the
+        groups of the checkpoint counted by the entries of their traces), with
+        a :class:`UserWarning` if constants of the group are loaded, and
+        raises :class:`RuntimeError` otherwise, before anything is loaded.
+        Without such entries it loads as before. A checkpoint without any
+        entry of the law is returned as it is.
+        """
+        persistent = self._persistent()
+        modules = tuple(prefix + name + "." for name, module in self._modules.items() if module is not None)
+        if not any(k.startswith(modules) or k[len(prefix):] in persistent for k in state_dict if k.startswith(prefix)):
+            return state_dict
+        positional = sorted(prefix + entry for entry in self._group_constants
+                            if entry in persistent and prefix + entry in state_dict)
+        unattributed = [prefix + entry for entry in self._unattributed_state()
+                        if (prefix + entry in state_dict if not entry.endswith(".")
+                            else any(k.startswith(prefix + entry) for k in state_dict))]
+        names = list(self._boundary_names)
+        if positional or unattributed:
+            traces = prefix + "_boundary_traces."
+            theirs = {k[len(traces):].split(".", 1)[0] for k in state_dict if k.startswith(traces)}
+            if len(names) != 1 or theirs != {"0"}:
+                count = (f"{len(theirs)} boundary group{'s' if len(theirs) > 1 else ''}"
+                         if theirs and all(i.isdigit() for i in theirs) else "an unknown number of boundary groups")
+                raise self._load_error(prefix, [
+                    f"the checkpoint has no description of its boundary groups (it was saved by an earlier version "
+                    f"of TensorMesh), so its groups cannot be matched to those of the law, {names}, and it holds "
+                    f"entries that may belong to a group by position: {positional + unattributed}; such a checkpoint "
+                    f"loads only when it and the law have one boundary group each, and it has {count}",
+                    f"if the checkpoint is known to have the law's groups in the law's order, add their description "
+                    f"before loading it: state_dict[{prefix + _EXTRA_STATE!r}] = law.get_extra_state(); then save "
+                    f"it again"])
+            if positional:
+                warnings.warn(f"{type(self).__name__}.load_state_dict: the checkpoint has no description of its "
+                              f"boundary groups (it was saved by an earlier version of TensorMesh); the constants "
+                              f"{positional} of its only group are loaded into the law's only group, {names[0]!r}. "
+                              f"Save the law again to add the description.", UserWarning, stacklevel=2)
+        out = dict(state_dict)
+        out[prefix + _EXTRA_STATE] = self.get_extra_state()
+        return out
 
     # ------------------------------------------------------------------ #
     # constants of the ready-made laws
