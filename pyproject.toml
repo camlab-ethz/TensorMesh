@@ -85,6 +85,11 @@ Documentation = "https://docs.tensor-mesh.com/"
 Repository = "https://github.com/camlab-ethz/TensorMesh"
 Issues = "https://github.com/camlab-ethz/TensorMesh/issues"
 
+[tool.pytest.ini_options]
+markers = [
+    "cuda: needs a CUDA device; added by tests/conftest.py to tests with a CUDA skipif guard (select with -m cuda)",
+]
+
 [tool.setuptools.dynamic]
 version = {attr = "tensormesh._version.__version__"}
 
