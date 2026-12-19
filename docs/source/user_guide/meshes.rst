@@ -355,6 +355,36 @@ mis-ordered linear quad/hex mesh still goes undetected — pass the flag.
 The built-in generators already handle this, so you only need
 ``reorder=True`` on external files.
 
+.. note::
+
+   **MSH files from gmsh 5.** gmsh 5 writes revision 4.2 of the MSH
+   format by default. meshio (5.3.5) reads revisions 2.2, 4.0 and 4.1
+   only, so ``Mesh.read`` fails on such a file with a ``ValueError``
+   ("string or file could not be read to its end due to unmatched
+   data") or an ``IndexError`` raised inside meshio; see `meshio issue
+   1615 <https://github.com/nschloe/meshio/issues/1615>`_. Until meshio
+   reads revision 4.2, write the file in revision 4.1 by setting one
+   option before ``gmsh.write``:
+
+   .. code-block:: python
+
+      gmsh.option.setNumber("Mesh.MshFileVersion", 4.1)
+      gmsh.write("plate_with_hole.msh")
+
+   An existing revision 4.2 file can be converted with gmsh itself:
+
+   .. code-block:: python
+
+      import gmsh
+      gmsh.initialize()
+      gmsh.open("plate_with_hole.msh")
+      gmsh.option.setNumber("Mesh.MshFileVersion", 4.1)
+      gmsh.write("plate_with_hole_41.msh")
+      gmsh.finalize()
+
+   The built-in generators and :class:`~tensormesh.MeshGen` set this
+   option themselves and work with gmsh 4 and gmsh 5.
+
 For a side-by-side visual of the two conventions — TensorMesh's
 internal numbering on top, Gmsh / VTK on the bottom, for triangles,
 quads, tets, and hexes at orders 2–4 — see
@@ -417,6 +447,115 @@ node sets and the side sets as side sets, one element block per element
 type and ``block_id``. Point and cell data are not written. Sets can also
 be added by hand with :meth:`~tensormesh.Mesh.register_point_set` and
 :meth:`~tensormesh.Mesh.register_side_set`.
+
+.. _mesh-vtkhdf:
+
+VTKHDF: time series, partitions and quadrature-point data
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+VTKHDF (``.vtkhdf``) is the HDF5-based format of VTK and ParaView, the
+successor of ``.vtu`` / ``.pvtu`` / ``.pvd``. One file holds a whole time
+series on a mesh that is written once, and any step or array of it can be
+read without the rest. It needs the ``h5py`` package
+(``pip install "tensormesh-fem[vtkhdf]"``).
+
+A single mesh goes through ``save`` and ``read`` like any other format.
+Unlike a ``.vtu`` file it comes back as it was written: TensorMesh node
+ordering (no ``reorder`` flag), boolean and complex arrays, 2-D
+coordinates, and the point sets, side sets and cell sets of the mesh.
+
+.. code-block:: python
+
+   mesh.register_point_data("u", u_solution)
+   mesh.save("solution.vtkhdf")
+   mesh = Mesh.read("solution.vtkhdf")
+
+**Time series.** :class:`~tensormesh.mesh.vtkhdf.VTKHDFWriter` appends one
+step at a time; ParaView opens the file as an animation:
+
+.. code-block:: python
+
+   from tensormesh.mesh.vtkhdf import VTKHDFWriter, VTKHDFReader
+
+   with VTKHDFWriter("run.vtkhdf", mesh) as writer:
+       for t in times:
+           ...
+           writer.write_step(t, point_data={"u": u},
+                             cell_data={"rho": rho},
+                             field_data={"energy": energy})
+
+The data registered on the mesh (masks, material ids, …) is stored once;
+every step holds the same arrays as the first one. A step is on disk when
+``write_step`` returns, so a run that is killed leaves a file that is valid
+up to its last complete step, and ``VTKHDFWriter("run.vtkhdf", mesh, "a")``
+continues it. HDF5 locks the file while the writer is open; pass
+``locking=False`` to look at a run in ParaView while it goes on.
+``dtype=torch.float32`` and
+``compression="gzip"`` make the file smaller.
+
+:class:`~tensormesh.mesh.vtkhdf.VTKHDFReader` reads steps and arrays one at
+a time, which is what a checkpoint or a ``torch.utils.data.Dataset`` needs:
+
+.. code-block:: python
+
+   with VTKHDFReader("run.vtkhdf") as reader:
+       reader.times                          # tensor of the step times
+       u = reader.point_data("u", step=-1)   # one array of the last step
+       mesh = reader.read_step(10)           # the mesh with all data of a step
+
+``Mesh.read("run.vtkhdf")`` gives the last step.
+
+**Quadrature-point data.** Stresses, plastic strains and other history
+variables live at the quadrature points, as tensors of shape
+``[n_element, n_quadrature, ...]`` (the ``quadrature_data`` of the
+assemblers). Pass the assembler they belong to, which fixes the quadrature
+rule:
+
+.. code-block:: python
+
+   with VTKHDFWriter("run.vtkhdf", mesh, quadrature=assembler) as writer:
+       for t in times:
+           ...
+           writer.write_step(t, point_data={"u": u},
+                             quadrature_data={"sigma": sigma, "alpha": alpha})
+
+   with VTKHDFReader("run.vtkhdf") as reader:
+       reader.check_quadrature(assembler)            # same rule as in the file?
+       state = reader.quadrature_data(step=-1)       # {name: {element_type: tensor}}
+
+VTK has no quadrature-point fields, so the file gets a second dataset next
+to the mesh: the cloud of the quadrature points, with the fields on its
+points — unprojected, at the places they belong to — and with the cell
+(``cell_id``) of every point. In ParaView the file shows
+the two blocks ``Mesh`` and ``QuadraturePoints``; render the second one as
+*Point Gaussian* to look at it. ``cell_average=True`` also writes the
+average over each cell as cell data ``<name>_avg`` on the mesh. ParaView
+does not show the ``field_data`` of such a two-block file (the reader of
+VTK skips it); ``VTKHDFReader.field_data`` returns it as usual.
+
+:meth:`~tensormesh.mesh.vtkhdf.VTKHDFReader.check_quadrature` raises if an
+assembler uses another rule than the file — restart from history variables
+only after it passed.
+
+**Partitions.** ``partition=`` writes the mesh in several pieces (VTK
+partitions), given as one label per cell or as the submeshes of
+``partition_mesh`` or a
+:class:`~tensormesh.distributed.DistributedMesh`. Fields are still passed
+for the whole mesh, and one process writes the file: in a multi-process
+run, gather the fields on one rank and write there. The reader merges the pieces back into the original
+mesh and numbering; ``reader.read_pieces()`` returns them one by one.
+
+.. code-block:: python
+
+   dmesh = mesh.partition(num_parts=4)
+   with VTKHDFWriter("run.vtkhdf", mesh, partition=dmesh) as writer:
+       writer.write_step(0.0, point_data={"u": u})
+
+Elements of order 1 and 2 are supported, except ``pyramid14``, for which
+VTK has no cell type; other elements raise ``NotImplementedError``. Array
+names must not contain ``/`` or ``.``. ``UnstructuredGrid`` files written
+by VTK or ParaView can be read as well; of a composite file, one block
+(``VTKHDFReader(path, block=...)``).
 
 
 Inspecting and visualizing
