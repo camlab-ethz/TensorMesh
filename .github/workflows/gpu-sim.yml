@@ -11,7 +11,19 @@ name: CUDA tests (simulated H100)
 # tests/conftest.py); the main CI already runs the others on the CPU. A manual
 # run with the `full_suite` input runs every test on the simulated GPU.
 
+# The simulator comes prebuilt from its release (see the setup step). If that
+# ever falls back to a build from source, about 12 to 17 minutes, the build is
+# cached. A run on a pull request saves that cache under the pull request's own
+# ref, where no other pull request can read it; the runs on pushes to main save
+# it under main, which every branch and pull request can restore.
 on:
+  push:
+    branches: [main]
+    paths:
+      - "tensormesh/**"
+      - "tests/**"
+      - "pyproject.toml"
+      - ".github/workflows/gpu-sim.yml"
   workflow_dispatch:
     inputs:
       full_suite:
@@ -50,8 +62,15 @@ jobs:
 
       # The toolkit's nvcc is used by PyTorch's JIT-compiled reduction kernels
       # (torch.prod on CUDA tensors).
+      #
+      # This is the simulator's own action at a release tag, not the
+      # setup-pantheonsim wrapper: a release carries the simulator prebuilt for
+      # ubuntu-24.04 with CUDA 13.0, which the action downloads and checks
+      # (sha256 and build provenance) in place of building it. No release of the
+      # wrapper pins such a simulator commit yet (v0.1.10 does not); go back to
+      # the wrapper once one does.
       - name: Set up the simulated GPU and CUDA toolkit
-        uses: pantheongpu/setup-pantheonsim@ca87fe3143b29166822b923d6050945c5179408c # v0.1.5
+        uses: pantheongpu/pantheonsim@4a6a9e506e3beceee2a76166680a41e812589184 # v0.2.3
         with:
           gpu: nvidia/h100
           cuda-toolkit: "13.0"
