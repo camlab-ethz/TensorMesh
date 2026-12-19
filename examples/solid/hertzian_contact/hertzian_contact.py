@@ -36,6 +36,7 @@ def gen_circle_indenter(r=1.0, chara_length=0.1, order=2):
     
     if not os.path.exists(cache_path):
         gmsh.initialize()
+        gmsh.option.setNumber("Mesh.MshFileVersion", 4.1)  # gmsh 5 writes MSH 4.2, which meshio cannot read
         gmsh.model.add("circle")
         
         # Disk centered at (-r, 0), radius r. 
@@ -99,6 +100,7 @@ def main():
         
         if not os.path.exists(cache_path):
             gmsh.initialize()
+            gmsh.option.setNumber("Mesh.MshFileVersion", 4.1)  # gmsh 5 writes MSH 4.2, which meshio cannot read
             gmsh.model.add("rectangle_sym")
             
             # Create rectangle

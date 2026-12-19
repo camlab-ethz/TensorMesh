@@ -91,6 +91,7 @@ def build_mesh(problem: SquareCrystal):
     gmsh.initialize()
     try:
         gmsh.option.setNumber("General.Terminal", 0)
+        gmsh.option.setNumber("Mesh.MshFileVersion", 4.1)  # gmsh 5 writes MSH 4.2, which meshio cannot read
         gmsh.model.add("square_cell")
         occ = gmsh.model.occ
         occ.addRectangle(0.0, 0.0, 0.0, a, a)

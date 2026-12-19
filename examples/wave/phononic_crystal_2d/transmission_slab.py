@@ -121,6 +121,7 @@ def build_mesh(problem: TransmissionSlab):
     gmsh.initialize()
     try:
         gmsh.option.setNumber("General.Terminal", 0)
+        gmsh.option.setNumber("Mesh.MshFileVersion", 4.1)  # gmsh 5 writes MSH 4.2, which meshio cannot read
         gmsh.model.add("transmission_slab")
         occ = gmsh.model.occ
         rect = occ.addRectangle(0.0, 0.0, 0.0, problem.lx, problem.ly)

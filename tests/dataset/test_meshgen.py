@@ -220,3 +220,20 @@ def test_failed_build_cleans_up(stage, workdir, monkeypatch):
     assert len(written) == (0 if stage == "generate" else 1)
     assert not any(os.path.exists(path) for path in written)
     assert _msh_files(workdir) == []
+
+
+def test_mesh_file_is_msh_4_1(workdir, monkeypatch):
+    """``MeshGen`` writes MSH revision 4.1, which meshio reads. gmsh 5 writes
+    revision 4.2 by default, and meshio 5.3.5 fails on such a file."""
+    real_write = gmsh.write
+    headers = []
+
+    def write(path):
+        real_write(path)
+        with open(path, "rb") as f:   # the build removes the file afterwards
+            headers.append((f.readline().strip(), f.readline().split()[0]))
+
+    monkeypatch.setattr(gmsh, "write", write)
+    _assert_spans(_rectangle(1.0, 1.0), 1.0, 1.0)
+
+    assert headers == [(b"$MeshFormat", b"4.1")]
