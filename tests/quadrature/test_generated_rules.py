@@ -101,7 +101,7 @@ def test_generated_rule_layouts_dtype_and_facets(dtype):
     torch.testing.assert_close(weights.sum(-1), torch.ones(3, dtype=dtype))
 
 
-@pytest.mark.parametrize("device", ["mps", "cuda"])
+@pytest.mark.parametrize("device", ["mps", pytest.param("cuda", marks=pytest.mark.cuda)])
 @pytest.mark.parametrize("rule", [quadrature.tri_quadrature, quadrature.tet_quadrature])
 def test_generated_accelerator_rules(rule, device):
     available = torch.backends.mps.is_available() if device == "mps" else torch.cuda.is_available()

@@ -1,14 +1,23 @@
 name: CUDA tests (simulated H100)
 
 # Optional, non-required check. The hosted runners have no GPU, so the CUDA-only
-# tests in the main CI skip. This workflow runs the test suite with the CUDA build
-# of PyTorch on a simulated NVIDIA H100 with PantheonSim
+# tests in the main CI skip. This workflow runs them with the CUDA build of
+# PyTorch on a simulated NVIDIA H100 with PantheonSim
 # (https://github.com/pantheongpu/pantheonsim). A simulator cannot reproduce
 # hardware-specific behavior or timing, so it complements real-GPU testing and
 # does not replace it.
+#
+# Pull requests run the tests that carry the `cuda` marker (see
+# tests/conftest.py); the main CI already runs the others on the CPU. A manual
+# run with the `full_suite` input runs every test on the simulated GPU.
 
 on:
   workflow_dispatch:
+    inputs:
+      full_suite:
+        description: "Run the whole test suite, not only the tests marked cuda"
+        type: boolean
+        default: false
   pull_request:
     paths:
       - "tensormesh/**"
@@ -62,7 +71,10 @@ jobs:
 
       # --preload makes the simulator's CUDA libraries win over the ones inside
       # the PyTorch wheel. Without it torch.cuda fails to initialize.
-      - name: Run test suite on the simulated GPU
+      - name: Run the CUDA tests on the simulated GPU
+        env:
+          FULL_SUITE: ${{ inputs.full_suite }}
         run: |
-          vgpu run --preload python -m pytest tests/ -v -rs
+          if [ "$FULL_SUITE" = "true" ]; then select=(); else select=(-m cuda); fi
+          vgpu run --preload python -m pytest tests/ "${select[@]}" -v -rs
         # The multi-rank NCCL tests skip because the simulated machine has one GPU.
