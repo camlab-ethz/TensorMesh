@@ -36,6 +36,7 @@ def get_grid_graph(n=10):
     adj = sparse.SparseMatrix(edata, row, col, (N, N))
     return adj
 
+@pytest.mark.cuda  # runs on CUDA when there is a device
 def test_graph_coloring():
     """Test greedy coloring on a grid graph."""
     if not torch.cuda.is_available():
@@ -67,6 +68,7 @@ def test_graph_coloring():
     print(f"Grid {n}x{n} colored with {n_colors} colors.")
     assert n_colors >= 2
 
+@pytest.mark.cuda  # runs on CUDA when there is a device
 def test_graph_partition():
     """Test spectral partitioning."""
     if not torch.cuda.is_available():
