@@ -66,7 +66,9 @@ def test_modal_energies_of_known_fields():
     et, ea = S.modal_energies(vals[None], xi, w, D, p)
     assert abs(float(et) - 0.09) < 1e-13 and abs(float(ea) - (0.49 + 0.09 + 0.04)) < 1e-13
     et, ea = S.modal_energies((0.7 + 0.2 * P[:, 2])[None], xi, w, D, p)
-    assert float(et) < 1e-28
+    # E_top is the square of a top-mode coefficient that is zero up to round-off, so the
+    # bound is the square of the 1e-13 used for the energies above (1.1e-28 was observed).
+    assert float(et) < 1e-26
     assert float(S.sensor_value(et, ea)) == pytest.approx(-16.0, abs=1e-12)
     assert float(S.sensor_value(torch.zeros(()), torch.zeros(()))) == pytest.approx(-16.0, abs=1e-12)
     assert float(S.sensor_value(torch.zeros(()), torch.zeros(()), torch.float32)) == pytest.approx(-12.0, abs=1e-12)
