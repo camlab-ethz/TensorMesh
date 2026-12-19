@@ -69,11 +69,14 @@ gpu = ["torch-sla[all]>=0.4.0"]
 example = ["plotly"]
 # Exodus II mesh I/O (Mesh.read / Mesh.save on .e / .exo files)
 exodus = ["netCDF4"]
+# VTKHDF I/O (Mesh.read / Mesh.save on .vtkhdf files, VTKHDFWriter / VTKHDFReader)
+vtkhdf = ["h5py"]
 test = [
     "pytest",
     "pytest-cov",
     "scikit-fem",
     "netCDF4",
+    "h5py",
 ]
 
 [project.urls]

@@ -44,7 +44,7 @@ Core Strengths
 
 - **Comprehensive Element & Mesh Support**: Triangular, tetrahedral,
   pyramid, and prismatic elements with automated mesh generation for
-  common geometries and seamless Gmsh / VTK-HDF5 I/O.
+  common geometries and seamless Gmsh / VTK / VTKHDF / Exodus II I/O.
 
 - **Flexible Solvers**: Powered by `torch-sla <https://www.torchsla.com/>`_,
   our companion library for differentiable sparse linear algebra. Linear,

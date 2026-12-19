@@ -10,7 +10,16 @@ upgrading.
 
 ## [Unreleased]
 
+### Added
+
+- VTKHDF I/O (`tensormesh.mesh.vtkhdf`), the HDF5-based format of VTK and ParaView. `Mesh.save` and `Mesh.read` handle `.vtkhdf` files (or `file_format="vtkhdf"`) through `write_vtkhdf` / `read_vtkhdf`; such a file reads back as it was written, in TensorMesh node ordering, with boolean and complex arrays, 2-D coordinates, point sets, side sets and cell sets. Elements of order 1 and 2 are supported (not `pyramid14`). Needs h5py: `pip install "tensormesh-fem[vtkhdf]"`. ([#110])
+- `VTKHDFWriter` writes a time series to one VTKHDF file: the mesh once, then the point, cell and field data of every `write_step`. A file is valid up to its last complete step, and `mode="a"` continues it; `locking=False` lets ParaView open a run in progress. `VTKHDFReader` reads steps and arrays one at a time (`point_data`, `cell_data`, `field_data`, `read_step`), also from `UnstructuredGrid` files written by VTK or ParaView. ([#110])
+- Quadrature-point data in VTKHDF files: `VTKHDFWriter(..., quadrature=assembler)` and `write_step(..., quadrature_data=...)` store tensors of shape `[n_element, n_quadrature, ...]` on a cloud of the quadrature points, a second dataset of the file that ParaView shows next to the mesh. `VTKHDFReader.quadrature_data` returns them in the form the assemblers take, and `check_quadrature` raises when an assembler uses another quadrature rule than the file. `cell_average=True` also writes cell averages. ([#110])
+- Partitioned VTKHDF files: `partition=` (cell labels, the submeshes of `partition_mesh`, or a `DistributedMesh`) writes the mesh as VTK partitions; the reader merges them back into the original mesh, and `read_pieces` returns them one by one. ([#110])
+
 ### Fixed
+
+- The README and the documentation front page listed VTKHDF among the supported file formats before the library could read or write it. ([#110])
 
 - `Condenser` keeps the imaginary part of complex Dirichlet values and right-hand sides when the matrix, or in `condense_rhs` the right-hand side, is real: the condensed right-hand side is complex whenever an operand is complex, with the precision of the matrix, and `recover` returns a complex solution when the Dirichlet values are complex. Before, `__call__` and `condense_rhs` cast these values to a real dtype and overwrote the stored `dirichlet_value` with the truncated values, so the condensed right-hand side and the boundary values written by `recover` were wrong, and `recover` of a real solution raised an error. Results for real data are unchanged. A real `K_inner` cannot be solved against the complex `f_inner` directly (torch-sla requires equal dtypes): cast it first, `K_inner.to(dtype=f_inner.dtype).solve(f_inner)`. ([#83])
 - `Condenser` no longer replaces the stored Dirichlet values by a copy cast to the dtype and device of the matrix or of the right-hand side: `__call__`, `condense_rhs` and `recover` each cast a local copy, and `cond.dirichlet_value` keeps the dtype and device it was given. Before, once a call had made that copy, in-place updates of the boundary-length tensor passed to the condenser (an optimiser stepping on boundary values, say) were ignored, a first call under `torch.no_grad()` cut the gradient with respect to the Dirichlet values for all later calls, and double-precision values used once with a single-precision matrix stayed rounded to single precision in later double-precision calls and in `recover`. `condense_rhs` also works with a right-hand side on another device than the matrix, and `recover` with a solution on another device than the stored values. ([#85])
@@ -166,3 +175,4 @@ First public release, as `tensormesh-fem` on PyPI (import name `tensormesh`).
 [#96]: https://github.com/camlab-ethz/TensorMesh/pull/96
 [#102]: https://github.com/camlab-ethz/TensorMesh/pull/102
 [#106]: https://github.com/camlab-ethz/TensorMesh/pull/106
+[#110]: https://github.com/camlab-ethz/TensorMesh/pull/110

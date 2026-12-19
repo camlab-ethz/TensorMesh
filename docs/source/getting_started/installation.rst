@@ -138,6 +138,10 @@ A couple of smaller extras for optional functionality:
      - Install command
    * - Plotly for example notebooks
      - ``pip install "tensormesh-fem[example]"``
+   * - Exodus II mesh I/O (netCDF4)
+     - ``pip install "tensormesh-fem[exodus]"``
+   * - VTKHDF I/O, time series and checkpoints (h5py)
+     - ``pip install "tensormesh-fem[vtkhdf]"``
    * - Test suite (pytest, pytest-cov)
      - ``pip install "tensormesh-fem[test]"``
 
