@@ -170,9 +170,10 @@ def _operator_integrand(trial: str, test: str) -> Callable:
     r"""``(n × E) · (n × F)`` with ``E`` and ``F`` named ``trial`` and ``test`` (dispatch by name).
 
     The integrand receives its arguments as keywords, named by its
-    ``__signature__``. Every integrand made here shares one code object,
-    which keys the verdict of the bilinearity probe; they differ only in the
-    names, so the verdict holds for all of them.
+    ``__signature__``. Every integrand made here shares one code object and
+    differs only in the names its closure captures; the verdict of the
+    bilinearity probe is kept per code object and captured values, and each
+    port builds its integrands once, so its assembler probes them once.
     """
     def integrand(**arguments):
         n = arguments["n"]

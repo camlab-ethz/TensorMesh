@@ -6,9 +6,9 @@
   uses the names the port would pick first).
 * The integrands: keyword-only signatures named after the port's field, the
   private test name and ``n``; every port shares one code object per
-  integrand, so the probe's verdict, cached per code object, kind of form,
-  precision and ``complex_basis`` in each port's own assembler, holds for
-  all of them; a change of precision probes again.
+  integrand, and the probe's verdict is cached in each port's own assembler
+  per code object with the names its closure captures, kind of form,
+  precision and ``complex_basis``; a change of precision probes again.
 * ``update_points`` keeps the previous points, vector and norms when the new
   profile fails its checks.
 * With points that require grad (nothing geometric is cached), the profile
@@ -130,20 +130,24 @@ def test_integrand_signatures_and_probe_verdicts(setup):
         assert list(operator) == [trial, test, "n"]
         assert all(p.kind is inspect.Parameter.KEYWORD_ONLY for p in operator.values())
         assert list(inspect.signature(port._vector_form).parameters) == [test, "n", port._profile]
-    # one code object per integrand for every port; the verdicts are kept per port
+    # one code object per integrand for every port, the names captured by its closure; the verdicts are
+    # kept per port, under the code object and those names
     assert p1._operator_form.__code__ is p2._operator_form.__code__
     assert p1._operator_form is not p2._operator_form
     code = p1._operator_form.__code__
     p1.operator()
-    assert (code, False, DT, False) in p1._asm._probed
-    assert (p1._vector_form.__code__, True, DT, False) in p1._asm._probed
-    assert all(key[0] is not code for key in p2._asm._probed)          # p2 has not assembled its operator yet
+    key = p1._asm._probe_key(p1._operator_form, False)
+    assert key[0][0] is code and set(key[0][1]) == {"E", type(p1._asm).fields[0].test}
+    assert key == ((code, key[0][1], None), False, DT, False) and key in p1._asm._probed
+    assert p1._asm._probe_key(p1._vector_form, True) in p1._asm._probed
+    assert all(key[0][0] is not code for key in p2._asm._probed)       # p2 has not assembled its operator yet
     p2.operator()
-    assert (code, False, DT, False) in p2._asm._probed
+    assert p2._asm._probe_key(p2._operator_form, False) in p2._asm._probed
+    assert p2._asm._probe_key(p2._operator_form, False) != key         # other names: E / e
     # another precision: probed again under its own key
     p1.update_points(mesh.points.float())
     p1.operator()
-    assert (code, False, torch.float32, False) in p1._asm._probed
+    assert ((code, key[0][1], None), False, torch.float32, False) in p1._asm._probed
     p1.update_points(mesh.points)
 
 
