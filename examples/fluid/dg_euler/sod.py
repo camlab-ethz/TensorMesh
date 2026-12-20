@@ -351,18 +351,19 @@ def run(n: int, degree: int, rotated: bool = False, t_end: float = T_END, cfl: f
     try:
         while t_end - t > 1e-12 * t_end:
             dt = float(law.time_step(u, t, cfl))
-            ratio += float(plain.time_step(u, t, cfl, check=False)) / dt      # u was checked by the hook
+            reduction = float(plain.time_step(u, t, cfl, check=False)) / dt   # u was checked by the hook
             dt = min(dt, t_end - t)
             u = stepper.step(t, u, dt)
             t += dt
             steps += 1
+            ratio += reduction
     except InadmissibleStateError as error:          # a stage value left the admissible set: stop there
         failure = error.report
     seconds = time.perf_counter() - clock
     out = _profiles(law, u, e_s, n, t)
     out.update(time=t, failure=failure, min_density=check.minima.get("density", math.nan),
                min_pressure=check.minima.get("pressure", math.nan), steps=steps, n_dofs=law.n_dofs,
-               dt_reduction=ratio / max(steps, 1), seconds=seconds)
+               dt_reduction=ratio / steps if steps else math.nan, seconds=seconds)
     return out
 
 

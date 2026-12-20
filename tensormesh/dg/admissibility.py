@@ -156,9 +156,10 @@ class AdmissibilityCheck:
     law : ConservationLaw
     minima : dict
         ``{quantity: smallest value}`` over every point set of every state
-        checked so far (``reset`` clears it).
+        that passed the check so far (``reset`` clears it; the values of a
+        state that fails are in the ``report`` of the error).
     checks : int
-        The number of states checked so far.
+        The number of states that passed the check so far.
 
     Notes
     -----

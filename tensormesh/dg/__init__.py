@@ -42,8 +42,9 @@ stepping: :class:`tensormesh.ode.SSPRK3` or :class:`tensormesh.ode.RK4`.
         dt = law.time_step(u, t)
         u, t = stepper.step(t, u, dt), t + float(dt)
 
-    # a compressible flow: check every stage value (InadmissibleStateError where one fails)
-    stepper = SSPRK3(lambda t, u: euler.rhs(u, t), stage_hook=tensormesh.dg.AdmissibilityCheck(euler))
+    # a compressible law: check every stage value (InadmissibleStateError where one fails)
+    gas = tensormesh.dg.CompressibleEuler.from_space(V, riemann="hllc", conditions={"boundary": "wall"})
+    stepper = SSPRK3(lambda t, u: gas.rhs(u, t), stage_hook=tensormesh.dg.AdmissibilityCheck(gas))
 
 The subpackage is imported explicitly (``import tensormesh.dg``); it is not
 part of the top-level namespace.
