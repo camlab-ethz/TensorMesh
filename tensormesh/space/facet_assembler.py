@@ -185,6 +185,10 @@ class SpaceFacetAssembler(_SpaceFormAssembler):
         with a complex one (``cross`` not even ``float32`` with ``float64``):
         with complex data and real basis arguments write
         ``torch.linalg.cross(n.to(g.dtype), g)`` or contract elementwise.
+    always_probe : bool
+        Class attribute, also settable on an assembler, as in
+        :class:`~tensormesh.space.SpaceAssembler`: ``True`` probes
+        bilinearity on every call instead of keeping the verdict.
     facets : torch.Tensor
         ``[F]`` long, the selected facet ids, on the assembler's device.
     x : torch.Tensor
@@ -257,6 +261,7 @@ class SpaceFacetAssembler(_SpaceFormAssembler):
 
     fields: List[SpaceField] = []
     complex_basis: bool = False
+    always_probe: bool = False
 
     _ITEM = "the facet at position"
     _ITEM_CHANNEL = "facet_data"
