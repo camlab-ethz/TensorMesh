@@ -55,6 +55,9 @@ import torch.nn as nn
 from ..space.evaluate import SpaceEvaluator, _version_counter
 from ..space.facet_assembler import _select_facets
 from ..space.space import FunctionSpace
+from ..space.tables import adjugate as _adjugate
+from ..space.tables import geometry_tables as _geometry_tables
+from ..space.tables import jacobian as _jacobian
 from ..space.tables import positive_order as _positive_order
 from .shock import ArtificialViscosity, modal_sensor, modal_table
 
@@ -331,6 +334,16 @@ def _neighbour_max(values: torch.Tensor, table: torch.Tensor) -> torch.Tensor:
     """
     gathered = values.index_select(-1, table.reshape(-1))
     return gathered.reshape(tuple(values.shape[:-1]) + tuple(table.shape)).amax(-1)
+
+
+def _lattice(dim: int, degree: int) -> torch.Tensor:
+    """``[P, D]`` float64: the equispaced lattice of ``degree`` on the reference simplex, vertices included."""
+    k = max(1, int(degree))
+    if dim == 2:
+        pts = [(i / k, j / k) for i in range(k + 1) for j in range(k + 1 - i)]
+    else:
+        pts = [(i / k, j / k, l / k) for i in range(k + 1) for j in range(k + 1 - i) for l in range(k + 1 - i - j)]
+    return torch.tensor(pts, dtype=torch.float64)
 
 
 class ConservationLaw(nn.Module):
@@ -704,6 +717,9 @@ class ConservationLaw(nn.Module):
     components: Optional[int] = None
     #: ``c_v``, the constant of the diffusive term of :meth:`time_step` (see its notes for the measurements)
     viscous_step_factor: float = 1.25
+    #: a law with viscous terms on a curved mesh warns when a cell has a :attr:`scaled_jacobian` below this value
+    #: (see the notes of :meth:`time_step` for its calibration; ``0`` never warns)
+    distortion_warning: float = 0.5
     #: attributes that follow the parameter rule of the ready-made laws (see :meth:`_store_constant`)
     _CONSTANTS: Tuple[str, ...] = ()
     #: the named sensors of shock capturing the law evaluates (:meth:`_named_indicator`)
@@ -769,6 +785,7 @@ class ConservationLaw(nn.Module):
                                       f"degree 0")
         if shock_capturing is not None:
             self.shock_capturing = shock_capturing       # validated by __setattr__
+        self._warn_distortion()
 
     @classmethod
     def from_space(cls, space, *args, boundary=None, quadrature_order: Optional[int] = None,
@@ -933,6 +950,62 @@ class ConservationLaw(nn.Module):
     def h(self) -> torch.Tensor:
         """``[E]``: ``2 D |K| / |∂K|``, the diameter of the inscribed ball of a straight simplex."""
         return self._cell_size()
+
+    @property
+    def scaled_jacobian(self) -> torch.Tensor:
+        r"""``[E]``: ``min det J / max det J`` of every cell, a measure of its distortion; 1 on straight cells.
+
+        Sampled at the equispaced lattice of degree ``2 D (m − 1)`` of the
+        reference cell (its vertices included; ``m`` the order of the mesh),
+        ``det J`` signed by the orientation of the cell, so that a folded cell
+        has a value ``<= 0``; without gradients, cached for the current
+        points. On curved cells the BR2 viscous terms lose the symmetry and
+        the definiteness that they have on straight cells, and the step of
+        :meth:`time_step`, calibrated on straight and mildly curved cells,
+        can be unstable: a law with viscous terms warns when a cell is below
+        :attr:`distortion_warning` (see the notes of :meth:`time_step`).
+        """
+        return self._scaled_jacobian()
+
+    def _scaled_jacobian(self) -> torch.Tensor:
+        value = self._derived_get("scaled_jacobian")
+        if value is not None:
+            return value
+        ev = self.evaluator
+        points = ev.points
+        with torch.no_grad():
+            if self._affine or self._n_cells == 0:
+                value = torch.ones(self._n_cells, dtype=points.dtype, device=points.device)
+            else:
+                dim, m = self.space.dim, self.space.mesh_order
+                ref = _lattice(dim, 2 * dim * (m - 1))
+                _, dN = _geometry_tables(self.space.cell, m, ref)
+                coords = points.detach()[ev.elements]                                   # [E, n_geom, D]
+                _, det = _adjugate(_jacobian(coords, dN.to(dtype=points.dtype, device=points.device)))   # [E, P]
+                det = torch.where(det.sum(-1, keepdim=True) < 0, -det, det)
+                value = det.amin(-1) / det.amax(-1)
+        self._derived_put("scaled_jacobian", value)
+        return value
+
+    def _warn_distortion(self) -> None:
+        """Warn once per law when it has viscous terms on cells below :attr:`distortion_warning`."""
+        self._distortion_checked = True
+        if self._affine or self._n_cells == 0 or not self.has_viscous or self.__dict__.get("_distortion_warned"):
+            return
+        threshold = float(self.distortion_warning)
+        if not threshold > 0:
+            return
+        sj = self._scaled_jacobian()
+        bad = sj < threshold
+        count = int(bad.sum())
+        if count:
+            self._distortion_warned = True
+            worst = int(sj.argmin())
+            warnings.warn(f"{type(self).__name__}: {count} of {self._n_cells} curved cells have a scaled Jacobian "
+                          f"(min det J / max det J) below {threshold:g}, the smallest {float(sj[worst]):.3g} (cell "
+                          f"{worst}); on such cells the BR2 viscous terms can be unstable for the default penalty "
+                          f"and the step of time_step can be unstable (see the notes of ConservationLaw.time_step)",
+                          RuntimeWarning, stacklevel=3)
 
     @property
     def has_viscous(self) -> bool:
@@ -1346,6 +1419,8 @@ class ConservationLaw(nn.Module):
                 raise ValueError(f"{type(self).__name__}: the sensor component {sensor} is out of range for "
                                  f"{self.components} components")
         self._modules["shock_capturing"] = value
+        if value is not None and "_distortion_checked" in self.__dict__:
+            self._warn_distortion()
 
     def _check_constant(self, name: str, value):
         """Validate the new value of a constant; override in laws with constants. Returns the value to store."""
