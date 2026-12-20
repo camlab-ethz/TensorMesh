@@ -34,8 +34,7 @@ is ``M⁻¹ R``. Everything is batched over leading dimensions of the state and
 differentiable in the state, in the parameters of the fluxes and in the mesh
 points; no matrix is assembled.
 
-**Experimental:** not part of the API reference yet; the interface may still
-change.
+**Experimental:** the interface may still change.
 """
 import contextlib
 import contextvars
@@ -381,20 +380,22 @@ class ConservationLaw(nn.Module):
     functions, with gradients ``grad_u [*batch, *points, C, D]`` (the
     derivative axis last):
 
-    ===============================================  ===============================  ===============================
-    method                                           result                           default
-    ===============================================  ===============================  ===============================
-    ``viscous_flux(u, grad_u, x, t)``                ``[*batch, *points, C, D]``,     not overridden: no viscous
-                                                     ``G``                            terms
-    ``viscous_boundary_state(name, u, n, x, t)``     ``[*batch, *points, C]``, the    ``boundary_state(name, u, n,
-                                                     state ``u_b`` the viscous        x, t)``
-                                                     terms see on the boundary
-    ``boundary_viscous_flux(name, u, ub, grad_u,     ``[*batch, *points, C]``, the    ``viscous_flux(ub, grad_u, x,
-    n, x, t)``                                       viscous flux ``G · n`` into      t) · n``
-                                                     the boundary facet
-    ``diffusivity(u, x, t)``                         ``[*batch, *points]``, ``>= 0``  required by :meth:`time_step`
-                                                                                      of a viscous law
-    ===============================================  ===============================  ===============================
+    =======================================================  ============================  ============================
+    method                                                   result                        default
+    =======================================================  ============================  ============================
+    ``viscous_flux(u, grad_u, x, t)``                        ``[*batch, *points, C, D]``,  not overridden: no viscous
+                                                             ``G``                         terms
+    ``viscous_boundary_state(name, u, n, x, t)``             ``[*batch, *points, C]``,     ``boundary_state(name, u,
+                                                             the state ``u_b`` the         n, x, t)``
+                                                             viscous terms see on the
+                                                             boundary
+    ``boundary_viscous_flux(name, u, ub, grad_u, n, x, t)``  ``[*batch, *points, C]``,     ``viscous_flux(ub, grad_u,
+                                                             the viscous flux ``G · n``    x, t) · n``
+                                                             into the boundary facet
+    ``diffusivity(u, x, t)``                                 ``[*batch, *points]``,        required by
+                                                             ``>= 0``                      :meth:`time_step` of a
+                                                                                           viscous law
+    =======================================================  ============================  ============================
 
     ``viscous_flux`` returns the full shape; the other three may return
     anything that broadcasts to their target from the right. The viscous
@@ -455,7 +456,7 @@ class ConservationLaw(nn.Module):
         Passed to :meth:`__post_init__`.
     boundary : Mapping[str, selector], optional
         Boundary groups: names (any strings) to facet selectors as in
-        :meth:`FunctionSpace.boundary_dofs` (``None`` for every boundary
+        :meth:`~tensormesh.space.FunctionSpace.boundary_dofs` (``None`` for every boundary
         facet, a side-set name, a boolean facet mask, facet ids). Every
         boundary facet must be in exactly one group; a group may be empty.
         Default: one group ``"boundary"`` with every boundary facet (no group
@@ -901,7 +902,7 @@ class ConservationLaw(nn.Module):
     # ------------------------------------------------------------------ #
     @property
     def dtype(self) -> torch.dtype:
-        """The precision of the law: the dtype of its points."""
+        """The precision of the law, the dtype of its points."""
         return self.evaluator.points.dtype
 
     @property
@@ -1038,7 +1039,7 @@ class ConservationLaw(nn.Module):
 
         :meth:`torch.nn.Module.type` would cast the integer index tensors of
         the evaluators too. The geometry stays real for a complex
-        ``dst_type``, as for :meth:`to`.
+        ``dst_type``, as for :meth:`~torch.nn.Module.to`.
 
         Raises
         ------
@@ -1086,7 +1087,7 @@ class ConservationLaw(nn.Module):
         condition (``None`` for a law without kinds of conditions), the number
         of its ``facets``, the SHA-256 of their corner point ids
         (``sha256``) and the keys of its constants in the ``state_dict``
-        (``state``, by field). :meth:`load_state_dict` reads it to restore the
+        (``state``, by field). :meth:`~torch.nn.Module.load_state_dict` reads it to restore the
         constants of the groups by name (see the class notes on checkpoints).
         """
         return _encode_groups(self._groups_description())
@@ -1094,7 +1095,7 @@ class ConservationLaw(nn.Module):
     def set_extra_state(self, state) -> None:
         r"""Accept the description of the law's own boundary groups.
 
-        :meth:`load_state_dict` checks the description of a checkpoint and
+        :meth:`~torch.nn.Module.load_state_dict` checks the description of a checkpoint and
         matches its groups to the law's before it loads anything, then passes
         the law's own description here.
 
@@ -1532,7 +1533,7 @@ class ConservationLaw(nn.Module):
         return self._artificial_viscosity(self._cell_state(u) if uq is None else uq, t)
 
     def _context_epsilon(self, context) -> Optional[torch.Tensor]:
-        """``ε [*batch, E]`` of a context of :meth:`_viscous_context` (``None`` without shock capturing)."""
+        """``ε [*batch, E]`` of a context of ``_viscous_context`` (``None`` without shock capturing)."""
         if self.shock_capturing is None:
             return None
         epsilon = context if isinstance(context, torch.Tensor) else getattr(context, "epsilon", None)
@@ -1557,7 +1558,7 @@ class ConservationLaw(nn.Module):
 
         ``cells`` is ``None`` at the cell quadrature points and the ``[F]``
         cells of the side being evaluated at facet points (the minus cell on
-        boundary facets); ``context`` is that of :meth:`_viscous_context`.
+        boundary facets); ``context`` is that of ``_viscous_context``.
         """
         return self.viscous_flux(u, grad_u, x, t)
 
@@ -2066,7 +2067,7 @@ class ConservationLaw(nn.Module):
         alone. Available on any law (any degree, viscous or not) whose
         boundary groups have a viscous boundary state; ``t`` reaches the
         boundary states. It does not evaluate the artificial viscosity of
-        shock capturing (nor :meth:`_viscous_context`).
+        shock capturing (nor ``_viscous_context``).
 
         Raises
         ------
@@ -2098,7 +2099,7 @@ class ConservationLaw(nn.Module):
     @contextlib.contextmanager
     def _viscous_scope(self, u: torch.Tensor, t: torch.Tensor, uq: Optional[torch.Tensor] = None,
                        context: bool = True):
-        r"""The call in progress: its context (:meth:`_viscous_context`, computed once) and its memo.
+        r"""The call in progress: its context (``_viscous_context``, computed once) and its memo.
 
         A method called from another one with the same state and time tensors
         (the objects the outer call checked and converted) in the same grad
@@ -2113,7 +2114,7 @@ class ConservationLaw(nn.Module):
         that needs it computes it later. ``uq`` (the state at the cell points
         of a law with shock capturing, when the caller has it) is kept in the
         entry for :meth:`_cell_state` and passed on to
-        :meth:`_viscous_context`. The calls in progress are kept per thread
+        ``_viscous_context``. The calls in progress are kept per thread
         (and per :mod:`contextvars` context), keyed by the law, never on the
         law itself; an entry holds its law and is closed, its fields released,
         when the method that made it returns, so a context copied during a
@@ -2142,7 +2143,7 @@ class ConservationLaw(nn.Module):
             entry.close()
 
     def _entry_context(self, entry: "_Call"):
-        """:meth:`_viscous_context` of a call entry, given its cell values ``uq`` when it has them (shock capturing)."""
+        """``_viscous_context`` of a call entry, given its cell values ``uq`` when it has them (shock capturing)."""
         if entry.cells is None:
             return self._viscous_context(entry.u, entry.t)
         return self._viscous_context(entry.u, entry.t, uq=entry.cells)
@@ -2913,7 +2914,7 @@ class ConservationLaw(nn.Module):
     def mass(self, u: torch.Tensor) -> torch.Tensor:
         r"""The block-diagonal mass matrix applied per component: ``(M u)_i = Σ_j ∫ φ_i φ_j u_j``, ``[..., n_dofs, C]``.
 
-        With ``|det J|`` and the rule of :attr:`mass_order` (exact on valid
+        With ``|det J|`` and the rule of ``mass_order`` (exact on valid
         straight and curved cells). Cached: on a mesh of order 1 one
         reference matrix and ``|det J|`` per cell, on curved meshes a matrix
         per cell.
@@ -2937,14 +2938,14 @@ class ConservationLaw(nn.Module):
 
         Parameters
         ----------
-        fn : callable
+        fn : collections.abc.Callable
             ``fn(x [E, Q, D]) → [E, Q, C]`` (``[E, Q]`` is accepted for ``C =
             1``), converted to the law's precision and device.
         quadrature_order : int, optional
             The cell rule of the right-hand side ``∫ fn φ_i``, used as it is;
             default ``P(max(mass_order, 2p + 2))``. The mass matrix uses
-            :attr:`mass_order`. A function of the space is reproduced to
-            round-off when the order is at least :attr:`mass_order`.
+            ``mass_order``. A function of the space is reproduced to
+            round-off when the order is at least ``mass_order``.
 
         Returns
         -------
@@ -2970,7 +2971,7 @@ class ConservationLaw(nn.Module):
         return self._apply_mass(b, inverse=True)
 
     def integral(self, u: torch.Tensor) -> torch.Tensor:
-        r"""``∫_Ω u_h`` per component, ``[..., C]``, with the rule of :attr:`mass_order` (exact)."""
+        r"""``∫_Ω u_h`` per component, ``[..., C]``, with the rule of ``mass_order`` (exact)."""
         u = self._check_state(u)
         lead = tuple(u.shape[:-2])
         if self._n_cells == 0:
@@ -2989,7 +2990,7 @@ class ConservationLaw(nn.Module):
         ----------
         u : torch.Tensor
             ``[..., n_dofs, C]``.
-        fn : callable
+        fn : collections.abc.Callable
             As in :meth:`project`; its result is broadcast over the batch
             dimensions of ``u``.
         quadrature_order : int, optional

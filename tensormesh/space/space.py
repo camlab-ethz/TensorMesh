@@ -14,10 +14,9 @@ from typing import Dict, List, Optional, Tuple
 
 import torch
 
-from ..assemble.topology import lagrange_dofmap
 from ..element import element_type2element, element_type2order
 from .evaluate import SpaceEvaluator
-from .families import LagrangeFamily, get_family
+from .families import LagrangeFamily, _lagrange_layout, get_family
 from .tables import (CPU, DERIVATIVES, FLOAT64, FRAMES, MAPPINGS, adjugate, cell_tables, embed,
                      embeds, facet_tables, geometry, geometry_tables, jacobian, matvec, perms,
                      push_derivative, push_value, select_cells, to_float64)
@@ -51,6 +50,34 @@ def _check_degree(degree) -> int:
     if isinstance(degree, bool) or not isinstance(degree, numbers.Integral) or degree < 0:
         raise ValueError(f"degree must be a non-negative integer, got {degree!r}")
     return int(degree)
+
+
+@functools.lru_cache()
+@_normal_tensors
+def _perm_lookup(d: int) -> torch.Tensor:
+    """Lookup table from the base-``(d + 1)`` code of a permutation of ``range(d + 1)`` to its index in ``perms(d)``."""
+    table = torch.full(((d + 1) ** (d + 1),), -1, dtype=torch.long)
+    for index, p in enumerate(perms(d)):
+        code = 0
+        for a in p:
+            code = code * (d + 1) + a
+        table[code] = index
+    return table
+
+
+def _orientation_codes(rank: torch.Tensor) -> torch.Tensor:
+    """``perms(d).index(argsort(rank))`` over the last axis: ``rank [..., d + 1]`` of distinct values.
+
+    For the vertices of a ``d``-entity listed in a cell's local order, entry
+    ``a`` of the permutation is the position in that list of the vertex with
+    the ``a``-th smallest rank (the entity's canonical vertex ``a``).
+    """
+    d = rank.shape[-1] - 1
+    p = torch.argsort(rank, dim=-1)
+    code = p[..., 0]
+    for a in range(1, d + 1):
+        code = code * (d + 1) + p[..., a]
+    return _perm_lookup(d)[code]
 
 
 def _family_attributes(family, dim: int):
@@ -111,7 +138,7 @@ class FunctionSpace:
         As in Basix / DOLFINx: ``"N1curl"`` (Nédélec, first kind) and
         ``"RT"`` exist for degrees 1 to 4, degree 1 being the lowest order;
         ``"DG"`` of degree ``k >= 0`` (at most 4 on tetrahedra) is the full
-        ``P_k``; ``"Lagrange"`` has degree >= 1 (at most 2 on tetrahedra).
+        ``P_k``; ``"Lagrange"`` has degree >= 1 (at most 4 on tetrahedra).
         Default 1.
 
     Attributes
@@ -153,9 +180,9 @@ class FunctionSpace:
         ``degree`` is not a non-negative integer, or the family object is
         malformed.
     NotImplementedError
-        The family does not support the cell and degree (``"Lagrange"`` of
-        degree >= 3 and ``"DG"`` of degree >= 5 on tetrahedra, ``"N1curl"`` /
-        ``"RT"`` of degree 0 or above 4, …), the mesh is not a single-type
+        The family does not support the cell and degree (``"Lagrange"`` and
+        ``"DG"`` of degree >= 5 on tetrahedra, ``"N1curl"`` / ``"RT"`` of
+        degree 0 or above 4, …), the mesh is not a single-type
         triangle or tetrahedron mesh, or ``"Lagrange"`` on a mesh with a
         point identification (checked before ``mesh.entities`` is built).
 
@@ -176,8 +203,18 @@ class FunctionSpace:
     from every cell. ``"Lagrange"`` keeps the numbering of the existing
     assemblers: the mesh nodes for degree 1 on a linear mesh and for the
     mesh order, the compact corner numbering of ``mesh.entities.vertices``
-    for degree 1 on a higher-order mesh, and
-    ``tensormesh.assemble.topology.lagrange_dofmap`` otherwise.
+    for degree 1 on a higher-order mesh, and otherwise the rule above with
+    the nodes of the degree-``k`` lattice as DOFs, which is the numbering of
+    ``tensormesh.assemble.topology.lagrange_dofmap`` wherever that exists
+    (triangles, and tetrahedra up to degree 2). The DOFs of an edge or face
+    are its lattice nodes in the canonical frame of the entity (vertices in
+    ascending global id: on an edge from the lower to the higher vertex id;
+    on a face the order of the interior nodes of ``Triangle.get_basis(k)``
+    with the reference triangle's vertices placed at the face's, so that at
+    degree 4 DOF ``j`` is the node nearest the face's ``j``-th vertex), so a
+    cell that runs along an edge backwards sees its DOFs reversed, and the
+    three DOFs of a face at degree 4 permuted by the orientation of the face
+    in the cell; the DOFs of a cell follow the order of the reference nodes.
 
     *Dual functionals.* DOF ``i`` of an entity of dimension ``d >= 1`` with
     canonical parameters ``r`` (vertices in ascending global id) and
@@ -344,20 +381,54 @@ class FunctionSpace:
 
     def _number_lagrange(self, ent) -> None:
         mesh, degree = self.mesh, self.degree
-        elements = mesh.elements().detach().cpu().long()
         if degree == self.mesh_order:
             self._lagrange_kind = "nodes"
-            cell_dofs, n_dofs = elements.clone(), mesh.n_points
-        elif degree == 1:
-            self._lagrange_kind = "vertices"
-            cell_dofs, n_dofs = ent.vertex_g2l.detach().cpu()[self._corners()], ent.n_vertex
+            cell_dofs, n_dofs = mesh.elements().detach().cpu().long().clone(), mesh.n_points
         else:
-            self._lagrange_kind = "dofmap"
-            dofmap = lagrange_dofmap({self.element_type: elements}, mesh.n_points, degree)
-            cell_dofs, n_dofs = dofmap.conn[self.element_type], dofmap.n_dofs
+            # degree 1 on a higher-order mesh: the compact corner numbering, the case of
+            # _number_lagrange_entities without edge, face and cell DOFs
+            self._lagrange_kind = "vertices" if degree == 1 else "entities"
+            cell_dofs, n_dofs = self._number_lagrange_entities(ent)
         self.cell_dofs = cell_dofs.long()
         self.n_dofs = int(n_dofs)
         self.nb = int(self.cell_dofs.shape[1])
+
+    def _number_lagrange_entities(self, ent) -> Tuple[torch.Tensor, int]:
+        """``dof = offset[d] + entity_id · k_d + j`` with ``j`` in the entity's canonical frame.
+
+        The layout of :func:`~tensormesh.assemble.topology.lagrange_dofmap`
+        (vertices, edges, cells), with the faces of a tetrahedral mesh between
+        edges and cells. A cell reaches the DOF ``j`` of its local edge or face
+        ``m`` at the slot ``entity_slots[m, c, j]`` of the layout, ``c`` the
+        orientation of the entity in the cell (the order of its vertex ids).
+        """
+        dim, k, n_cell = self.dim, self.dofs_per_entity, ent.n_cell
+        layout = _lagrange_layout(self.cell, self.degree)
+        offsets = [0]
+        for k_d, n_d in zip(k[:-1], self._n_entity[:-1]):
+            offsets.append(offsets[-1] + k_d * n_d)
+        self._offsets = tuple(offsets)
+        rank = ent.vertex_g2l.detach().cpu()[self._corners()]          # [E, D + 1], ascending in the vertex id
+        cell_dofs = torch.empty(n_cell, layout.lattice.shape[0], dtype=torch.long)
+        cell_dofs[:, layout.vertex_slots] = rank
+        for d in range(1, dim):
+            if not k[d]:
+                continue
+            loc, ids = self._local_entities(d, ent)                       # [n_local, d + 1], [E, n_local]
+            code = _orientation_codes(rank[:, loc])                       # [E, n_local]
+            slots = layout.entity_slots[d - 1][_arange(loc.shape[0])[None, :], code]       # [E, n_local, k_d]
+            values = offsets[d] + ids[..., None] * k[d] + _arange(k[d])
+            cell_dofs.scatter_(1, slots.flatten(1), values.flatten(1))        # flatten: n_cell may be 0
+        if k[dim]:
+            cell_dofs[:, layout.cell_slots] = offsets[dim] + _arange(n_cell)[:, None] * k[dim] + _arange(k[dim])
+        return cell_dofs, offsets[-1] + k[dim] * n_cell
+
+    def _local_entities(self, d: int, ent) -> Tuple[torch.Tensor, torch.Tensor]:
+        """The local vertices ``[n_local, d + 1]`` of the edges (``d = 1``) or faces (``d = 2``) of the
+        reference cell, in the order of ``cell.edge`` / ``cell.face``, and their global ids ``[E, n_local]``."""
+        if d == 1:
+            return self.cell.edge.clone(), ent.cell_edges.detach().cpu()
+        return torch.tensor(self.cell.face, dtype=torch.long), ent.cell_faces.detach().cpu()
 
     # ------------------------------------------------------------------ #
     # entity and boundary DOFs
@@ -377,8 +448,9 @@ class FunctionSpace:
             Long ``[n_entity, k]`` on the CPU, one row per entity, one column
             per DOF on it, in the order of the family's dual functionals in
             the entity's canonical frame (edge DOFs of Lagrange spaces run
-            from the lower to the higher vertex id). ``k = 0`` where the
-            family has no DOF.
+            from the lower to the higher vertex id, face DOFs follow the
+            canonical frame of the face, see the class notes). ``k = 0``
+            where the family has no DOF.
 
         Raises
         ------
@@ -394,40 +466,26 @@ class FunctionSpace:
         return self._offsets[dim] + _arange(self._n_entity[dim])[:, None] * k + _arange(k)[None, :]
 
     def _lagrange_entity_dofs(self, d: int) -> torch.Tensor:
-        ent = self.mesh.entities
-        kind, degree, cell = self._lagrange_kind, self.degree, self.cell
+        ent, k = self.mesh.entities, self.dofs_per_entity[d]
+        if not k:                       # no DOF on the entities: no connectivity to gather
+            return torch.zeros(self._n_entity[d], 0, dtype=torch.long)
+        if self._lagrange_kind != "nodes":
+            return self._offsets[d] + _arange(self._n_entity[d])[:, None] * k + _arange(k)[None, :]
+        # mesh nodes: read the nodes of an edge or face in one incident cell, in its canonical frame
         if d == 0:
-            if kind == "nodes":
-                return ent.vertices.detach().cpu().clone()[:, None]
-            return _arange(ent.n_vertex)[:, None]
-        slots, n_interior = cell.classify_nodes(degree)
+            return ent.vertices.detach().cpu().clone()[:, None]
+        layout = _lagrange_layout(self.cell, self.degree)
+        elements = self.mesh.elements().detach().cpu().long()
+        if d == self.dim:
+            return elements[:, layout.cell_slots]
         if d == 1:
-            n_edge = ent.n_edge
-            if degree == 1:
-                return torch.zeros(n_edge, 0, dtype=torch.long)
-            if kind == "dofmap":
-                return ent.n_vertex + _arange(n_edge)[:, None] * (degree - 1) + _arange(degree - 1)[None, :]
-            # mesh nodes: read the edge nodes in one incident cell, along the canonical direction
-            column = {(a, j): i for i, (what, a, j) in enumerate(slots) if what == "edge"}
-            table = torch.tensor([[column[a, j] for j in range(1, degree)] for a in range(cell.n_edge)],
-                                 dtype=torch.long)
-            elements = self.mesh.elements().detach().cpu().long()
             cells, local = ent.edge_cell.detach().cpu(), ent.edge_local.detach().cpu()
-            ga = elements[cells, cell.edge[local, 0]]
-            gb = elements[cells, cell.edge[local, 1]]
-            j = _arange(1, degree)[None, :]
-            position = torch.where((ga < gb)[:, None], j, degree - j)        # local slot positions
-            return elements[cells[:, None], table[local[:, None], position - 1]]
-        if self.dim == 3 and d == 2:
-            return torch.zeros(ent.n_face, 0, dtype=torch.long)
-        interior = [i for i, (what, _, _) in enumerate(slots) if what == "interior"]
-        n_cell = ent.n_cell
-        if not interior:
-            return torch.zeros(n_cell, 0, dtype=torch.long)
-        if kind == "nodes":
-            return self.mesh.elements().detach().cpu().long()[:, interior]
-        base = ent.n_vertex + ent.n_edge * (degree - 1)
-        return base + _arange(n_cell)[:, None] * len(interior) + _arange(len(interior))[None, :]
+        else:
+            cells, local = ent.facet_cells[:, 0].detach().cpu(), ent.facet_local[:, 0].detach().cpu()
+        loc, _ = self._local_entities(d, ent)
+        rank = ent.vertex_g2l.detach().cpu()[elements[cells[:, None], loc[local]]]       # [n, d + 1]
+        slots = layout.entity_slots[d - 1][local, _orientation_codes(rank)]              # [n, k_d]
+        return elements[cells[:, None], slots]
 
     def boundary_dofs(self, selector=None) -> torch.Tensor:
         r"""Mask of the DOFs on the closure of a set of facets.
@@ -466,15 +524,15 @@ class FunctionSpace:
         facets = self._select_facets(selector, ent)
         mask = torch.zeros(self.n_dofs, dtype=torch.bool)
 
-        def mark(d, ids):
-            rows = self.entity_dofs(d)
-            if rows.shape[1] and ids.numel():
-                mask[rows[ids].reshape(-1)] = True
+        def mark(d, ids):                   # ids: a callable, not called when entity d holds no DOF
+            if not self.dofs_per_entity[d] or not facets.numel():
+                return
+            mask[self.entity_dofs(d)[ids()].reshape(-1)] = True
 
-        mark(self.dim - 1, facets)
+        mark(self.dim - 1, lambda: facets)
         if self.dim == 3:
-            mark(1, ent.face_edges.detach().cpu()[facets].reshape(-1))
-        mark(0, ent.vertex_g2l.detach().cpu()[ent.facets.detach().cpu()[facets].reshape(-1)])
+            mark(1, lambda: ent.face_edges.detach().cpu()[facets].reshape(-1))
+        mark(0, lambda: ent.vertex_g2l.detach().cpu()[ent.facets.detach().cpu()[facets].reshape(-1)])
         return mask
 
     @staticmethod
@@ -669,7 +727,7 @@ class FunctionSpace:
         return groups
 
     def _pull_back(self, d: int, g: torch.Tensor, Jt: torch.Tensor, jac: torch.Tensor) -> torch.Tensor:
-        """Entity-intrinsic pull-back ``ĝ`` of ``g [n, Q, *value_shape]`` (section 3.3)."""
+        """Entity-intrinsic pull-back ``ĝ`` of ``g [n, Q, *value_shape]``."""
         if self.mapping == "identity":
             return g
         Je = torch.einsum("nqij,ia->nqja", Jt, jac)           # J_e = ∂x/∂r = J ∂ξ/∂r, [n, Q, D, d]

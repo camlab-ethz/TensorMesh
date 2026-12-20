@@ -1,23 +1,22 @@
-"""Problem tests of the shock capturing of ``tensormesh.dg`` (unit 7c): section 4, tests 3 to 7, with the changes of
-sections 6.9, 6.10, 7.1, 7.2 and 8 of ``dg-shock-capturing-design.md`` (draft 3).
+"""Problem tests of the shock capturing of ``tensormesh.dg``.
 
-* Smooth flows (test 3, 7.1): the isentropic vortex of unit 5 on [-3, 3]^2 (k = 48 at p = 1, k = 16 at p = 2, 3) and
-  the density wave of the unit-5 rate tests (k = 16 in 2-D, k = 6 in 3-D) with the default shock capturing: eps = 0
+* Smooth flows: the isentropic vortex on [-3, 3]^2 (k = 48 at p = 1, k = 16 at p = 2, 3) and
+  the density wave of the Euler rate tests (k = 16 in 2-D, k = 6 in 3-D) with the default shock capturing: eps = 0
   exactly at every step, the states equal those without shock capturing to round-off; the rate p + 1 on a resolved
   pair.
-* A square wave advected by ``LinearAdvection`` (test 4, 6.10): mass conserved, overshoot below a bound measured on the
-  verifier's mock and below the control without shock capturing.
-* A Burgers law of my own (test 5, 6.10): a ramp that steepens into a shock; after the shock forms, the shock position
+* A square wave advected by ``LinearAdvection``: mass conserved, overshoot below a bound measured on
+  an independent implementation and below the control without shock capturing.
+* A Burgers law of my own: a ramp that steepens into a shock; after the shock forms, the shock position
   within O(h) of the exact one and the ``L1`` error decreasing at a rate near 1, two resolutions.
-* Sod (tests 6 and 7, 6.9, 6.10): a strip of triangles, aligned and rotated, ``p = 1, 2``, HLLC, exterior states equal
+* Sod: a strip of triangles, aligned and rotated, ``p = 1, 2``, HLLC, exterior states equal
   to the initial states at the ends, slip walls on the long sides, the default shock capturing and the default
-  ``cfl``, started from the cell means of a ``tanh`` profile of the step (section 8.1): no negative density or
+  ``cfl``, started from the cell means of a ``tanh`` profile of the step: no negative density or
   pressure, the ``L1`` errors of density, velocity and pressure decrease with ``h`` (no rate asserted), the rotated
   strip gives the aligned errors; the star state of my exact solver is checked against an independent computation
   first.
 
 The strips of one test are disjoint parts of one mesh, so that one run (the time step of the finest) serves every
-resolution and orientation. Bounds are measured on the verifier's mock (the discrete operator is fixed by the design
+resolution and orientation. Bounds are measured on an independent implementation (the discrete operator is fixed
 when the parameters are given explicitly; Sod uses the defaults and asserts only what holds for any admissible
 default threshold). Every test skips while the feature does not exist.
 """
@@ -156,7 +155,7 @@ class Strips:
 
 
 # ======================================================================================
-# test 3, 7.1: smooth flows
+# smooth flows
 # ======================================================================================
 SMOOTH = [("vortex", 2, 1, 48), ("vortex", 2, 2, 16), ("vortex", 2, 3, 16), ("wave", 2, 1, 16), ("wave", 2, 2, 16),
           ("wave", 3, 1, 6), ("wave", 3, 2, 6)]
@@ -169,9 +168,9 @@ def _smooth_problem(kind, D, k):
     return R.unit_grid(D, k, seed=60 + k, kind="sheared"), (lambda x, t: G.density_wave(x, t, kv, vel))
 
 
-# pins (1 constraint 3, 3.2.2, 4 test 3, 6.8, 7.1): with the default shock capturing, eps is exactly zero on the smooth
-# calibration targets (the isentropic vortex of unit 5 on [-3, 3]^2, k = 48 at p = 1 and k = 16 at p = 2, 3; the density
-# wave of the unit-5 rate tests, k = 16 in 2-D and k = 6 in 3-D) at every step, and the states equal those of the law
+# pins: with the default shock capturing, eps is exactly zero on the smooth
+# calibration targets (the isentropic vortex on [-3, 3]^2, k = 48 at p = 1 and k = 16 at p = 2, 3; the density
+# wave of the Euler rate tests, k = 16 in 2-D and k = 6 in 3-D) at every step, and the states equal those of the law
 # without shock capturing to round-off
 # catches: threshold-p (at p = 2, 3), an offset calibrated too low
 @pytest.mark.parametrize("kind, D, p, k", SMOOTH)
@@ -197,7 +196,7 @@ def test_smooth_flows_unchanged(kind, D, p, k):
     close(W, U, rtol=1e-12, atol=1e-12, what="with and without shock capturing")
 
 
-# pins (3.2.2, 7.1): the rate p + 1 with the default shock capturing on a resolved pair (the density wave, k = 16 and
+# pins: the rate p + 1 with the default shock capturing on a resolved pair (the density wave, k = 16 and
 # 32, a short time): eps = 0 on both levels
 @pytest.mark.parametrize("p, interval", [(1, (1.6, 2.4)), (2, (2.5, 3.5))])   # measured 1.834, 2.781
 def test_smooth_rate_with_shock_capturing(p, interval):
@@ -219,15 +218,16 @@ def test_smooth_rate_with_shock_capturing(p, interval):
 
 
 # ======================================================================================
-# test 4: a square wave
+# a square wave
 # ======================================================================================
-#: (p, bound of the overshoot and undershoot with shock capturing): 1.25 times the largest measured on the mock
+#: (p, bound of the overshoot and undershoot with shock capturing): 1.25 times the largest measured on
+#: an independent implementation
 #: (strip [0, 2]: p = 1 0.0762 / 0.0789, p = 2 0.0849 / 0.0445; the controls without: 0.0912 / 0.0954 and
 #: 0.1159 / 0.1167; mass change 1e-17)
 SQUARE = [(1, 0.10), (2, 0.108)]
 
 
-# pins (4 test 4, 6.10): a square wave (2 on [0.2, 0.4), 1 elsewhere, inflow 1) advected by LinearAdvection with shock
+# pins: a square wave (2 on [0.2, 0.4), 1 elsewhere, inflow 1) advected by LinearAdvection with shock
 # capturing (explicit threshold_offset): mass conserved to round-off; overshoot and undershoot below a measured bound
 # and below the control without shock capturing. (On a background 0 the sensor, which is relative, switches the
 # viscosity on in the round-off noise ahead of the wave, which then leaks mass through the outflow: 2e-8 measured at
@@ -260,9 +260,9 @@ def test_square_wave(p, bound):
 
 
 # ======================================================================================
-# test 5: Burgers
+# Burgers
 # ======================================================================================
-# pins (4 test 5, 6.10): a Burgers law of my own (flux u^2/2 along x), the ramp u0 = 1, 1 - x/w, 0 steepening into a
+# pins: a Burgers law of my own (flux u^2/2 along x), the ramp u0 = 1, 1 - x/w, 0 steepening into a
 # shock at t = w; at t = 0.25 (> w = 0.1) the 1/2-crossing of the column averages is within 0.25 h of the exact shock
 # position and the L1 error decreases between h and h/2 at a rate in an interval around 1 (two strips, one run; the
 # parameters explicit: strength 0.25, threshold_offset 1.4)
@@ -304,16 +304,16 @@ def test_burgers_shock(p):
 
 
 # ======================================================================================
-# tests 6 and 7: Sod
+# Sod
 # ======================================================================================
-#: (p, n coarse, largest fine / coarse L1 ratio of rho, u, p measured on the mock with the margin of the report)
+#: (p, n coarse, largest fine / coarse L1 ratio of rho, u, p measured on an independent implementation, with a margin)
 SOD = [(1, 11, 0.85), (2, 11, 0.85)]
 
 
-# pins (4 tests 6 and 7, 3.2.4 as corrected by 6.9, 6.10, 7.2, 8.1, 8.2): Sod on strips of triangles (aligned, and
+# pins: Sod on strips of triangles (aligned, and
 # rotated by an angle not aligned with the axes), HLLC, the initial left and right states as exterior states at the
 # ends, slip walls on the long sides, the default shock capturing and the default cfl (time_step at every step),
-# started (8.1) from the cell means of a tanh profile of the step of width one cell: the run is stable, no negative
+# started from the cell means of a tanh profile of the step of width one cell: the run is stable, no negative
 # density or pressure at my points every five steps; the L1 errors of density, velocity and pressure against my exact
 # solution of the sharp step decrease from h to h/2 (no rate); the rotated strip has the errors of the aligned one; my
 # exact solver is first checked against the independent shock-Mach computation

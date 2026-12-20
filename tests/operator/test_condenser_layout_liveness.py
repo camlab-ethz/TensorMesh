@@ -14,14 +14,13 @@ plain attributes, so their memory cannot be reused while the condenser lives,
 and also requires the index tensors of a matrix to have the shapes and strides
 of the held ones (the signature has no strides); a condenser without references
 (a copy, or after a failed layout computation) shows no signature and
-recomputes its layout from the matrix of its next call. The tests below pin, in
-the order of the specification (sections 4 and 5):
+recomputes its layout from the matrix of its next call. The tests below pin:
 
 1. the defect, deterministically. (a) The central test, with no allocator and
-   no write into any memory (section 5.1): two live matrices on views of the
+   no write into any memory: two live matrices on views of the
    same storages from the same addresses with other strides have equal
    signatures (control) and other patterns; the second is rejected. (b) The
-   freed-memory defect of section 1 with the test playing the allocator: the
+   freed-memory defect described above with the test playing the allocator: the
    index tensors are views of storages the test keeps, like the ``edges``
    buffer of an assembler; only once nothing holds that memory does the test
    reuse it, writing another pattern into it through ``.data``, which leaves
@@ -36,13 +35,13 @@ the order of the specification (sections 4 and 5):
    alive; neither the layout matrix nor its values are kept; they survive
    every call that does not recompute the layout, rejections included, follow
    a recomputed layout, and for an assembler's matrix lie in the assembler's
-   own index memory; a failed layout computation leaves no signature (5.2);
+   own index memory; a failed layout computation leaves no signature;
 4. copies (``copy.deepcopy``, ``copy.copy``, a pickle round trip) carry no
-   references and show no signature (5.2), recompute their layout from the
+   references and show no signature, recompute their layout from the
    matrix of their next call, also when that matrix has the signature the
    original stored (a live strided view, or reused freed memory); they keep
    ``condense_rhs`` and ``recover`` and leave the original intact; a shallow
-   copy has its own buffer dictionary and its own non-persistent names (5.4);
+   copy has its own buffer dictionary and its own non-persistent names;
 5. unchanged behaviour, which the code before the fix already has: the same
    matrix again, matrices sharing the index tensors, ``update_dirichlet`` +
    ``condense_rhs``, ``recover``, re-assembly by an assembler; a matrix whose
@@ -52,10 +51,10 @@ the order of the specification (sections 4 and 5):
 
 The test never writes into memory that the condenser holds: through ``.data``
 that would be an untracked change of the index tensors of the layout matrix
-itself, which no signature sees and which is outside the fix (section 5.5).
+itself, which no signature sees and which is outside the fix.
 In 1 (a) the write goes only into memory that nothing holds any more, as the
 allocator would reuse it; with the fix that memory is held and is not touched.
-The distributed bridge (5.3) and the known limits of 5.6 are not tested here.
+The distributed bridge and the other known limits of the fix are not tested here.
 
 Expected values come from dense linear algebra done here (the dense matrix of a
 pattern and its values, blocks selected with the Dirichlet mask) or from a
@@ -190,7 +189,7 @@ MASK_LARGE  = _mask(N_LARGE, OUTER_LARGE)
 A_LARGE     = _Pattern.random(seed=1, n=N_LARGE, outer=OUTER_LARGE, density=0.45)
 B_LARGE     = A_LARGE.shifted(1, 2)
 
-# Strided views (section 5.1 of the specification). A, its first entry inner in
+# Strided views. A, its first entry inner in
 # both row and column, so that the expanded view below has inner entries.
 A_ROT = A.rotated(next(e for e in range(A.nnz) if A.rows[e] not in OUTER and A.cols[e] not in OUTER))
 
@@ -510,7 +509,7 @@ class TestDefect:
     @pytest.mark.parametrize("device", DEVICES)
     @pytest.mark.parametrize("case", list(STRIDED))
     def test_live_views_with_other_strides(self, case, device):
-        """The central deterministic test (section 5.1), without any allocator
+        """The central deterministic test, without any allocator
         and without writing into any memory: the layout matrix and another
         matrix are both alive, on views of the same two storages that start at
         the same addresses with other strides (``[:m]``, ``[::2]``, rows
@@ -554,7 +553,7 @@ class TestDefect:
     @pytest.mark.parametrize("device", DEVICES)
     @pytest.mark.parametrize("scenario", list(SCENARIOS))
     def test_freed_layout_memory_reused_for_another_pattern(self, scenario, device):
-        """The freed-memory defect of section 1, made deterministic by playing
+        """The freed-memory defect, made deterministic by playing
         the allocator. A condenser computes its layout from a matrix on views
         of storages the test keeps; the matrix and the test's own views are
         dropped. Only if nothing holds that memory any more (before the fix)
@@ -563,7 +562,7 @@ class TestDefect:
         their version counters at 0, and the new matrix has the stored layout
         signature (control). If the condenser holds that memory (the fix), the
         test does not touch it (writing there would be the known limit of
-        section 5.5, not this defect): the other pattern goes to fresh memory
+        untracked writes, not this defect): the other pattern goes to fresh memory
         and its signature differs (control). Either way the condenser must not
         return the stale system. Covers both index tensors in one storage (an
         assembler's ``edges``), in two, and only one of them in the freed
@@ -810,7 +809,7 @@ class TestReferences:
         assert all(w() is None for w in w_old), "the index tensors of the old layout matrix are still kept alive"
 
     def test_no_signature_after_a_failed_layout_computation(self):
-        """Section 5.2: a layout computation that fails (a matrix with a row
+        """A layout computation that fails (a matrix with a row
         index out of range for the mask; on the CPU, since on CUDA that is a
         device-side assert) leaves no signature, on a condenser whose layout
         was invalidated (``inner_row`` back to ``None``) and on a copy; the
@@ -880,7 +879,7 @@ COPIERS = {
     "pickle":    lambda cond: pickle.loads(pickle.dumps(cond)),
 }
 
-# What section 5.4 says a shallow copy may do without changing the original.
+# What a shallow copy may do without changing the original.
 SHALLOW_CHANGES = {
     "update_dirichlet":                  lambda c: c.update_dirichlet(_values(N_OUTER, F64, 85)),
     "register_buffer":                   lambda c: c.register_buffer("extra", torch.ones(3)),
@@ -961,7 +960,7 @@ class TestCopies:
     @pytest.mark.parametrize("device", DEVICES)
     @pytest.mark.parametrize("copier", list(COPIERS))
     def test_copy_after_the_original_and_its_matrix_are_gone(self, copier, device):
-        """The deterministic construction of test 1 through a copy: a condenser
+        """The deterministic construction of 1 (b) through a copy: a condenser
         condenses a matrix on views of a storage the test keeps and is copied;
         the original and the matrix are dropped. The views must then be free
         (the copy does not hold them), so the test writes another pattern into
@@ -1004,7 +1003,7 @@ class TestCopies:
     @pytest.mark.parametrize("device", DEVICES)
     @pytest.mark.parametrize("copier", list(COPIERS))
     def test_copy_recomputes_for_a_live_matrix_with_the_stored_signature(self, copier, device):
-        """The strided construction of section 5.1 through a copy, without any
+        """The strided construction of 1 (a) through a copy, without any
         allocator: a condenser condenses a matrix on contiguous views and is
         copied; another live matrix, on stride-2 views of the same storages,
         has the signature the original stores (control). The copy holds no
@@ -1037,7 +1036,7 @@ class TestCopies:
 
     @pytest.mark.parametrize("change", SHALLOW_PARAMS)
     def test_shallow_copy_has_its_own_buffers(self, change):
-        """Section 5.4: right after ``copy.copy`` the copy shares the tensors of
+        """Right after ``copy.copy`` the copy shares the tensors of
         the original but has its own buffer dictionary and its own set of
         non-persistent buffer names, so ``update_dirichlet``,
         ``register_buffer`` (persistent or not), a cast and a move on the copy

@@ -407,8 +407,8 @@ lossy plug, \(\varepsilon_r=1.5-0.2i\), the power sum
 
 `degree=2` (`--degree 2`) puts Nédélec elements of degree 2 on the same
 meshes; the volume assembly and the ports then use their default quadrature
-order 4. The same errors (8, 9 and 10 GHz, the largest of the three, CPU,
-float64):
+orders, 5 on the cells (15 points) and 4 on the ports. The same errors (8, 9
+and 10 GHz, the largest of the three, CPU, float64):
 
 | `n` | DOFs (empty) | empty \(\lvert S_{11}\rvert\) | empty \(\lvert S_{21}-e^{-i\beta_1L}\rvert\) | plug \(\lvert\Delta S_{11}\rvert\) | plug \(\lvert\Delta S_{21}\rvert\) | lost power |
 |---:|---:|---:|---:|---:|---:|---:|
@@ -487,15 +487,25 @@ pair of fields (at degree 2 \(Q = 15\) and \(n_b = 20\), about 48 kB in
 float64; at degree 3 \(Q = 24\), \(n_b = 45\), about 390 kB), so pass
 `batch_size` to `solve_sweep` on meshes beyond about \(10^5\) tetrahedra at
 degree 2 and \(10^4\) at degree 3. Curl-curl plus mass on a unit-cube mesh of
-\(10^5\) tetrahedra, on one GH200 GPU with chunks of 20,000 cells at degree 2
-and 2,000 at degree 3, takes 1.5 s and 7.6 s for the first assembly (index
-tensors and bilinearity probe included) and 0.04 s and 0.37 s for a repeated
-one, with 4.8 GB and 10.4 GB of GPU memory at the peak and 4.8 GB and 22 GB
-of host memory, which the index tensors take while they are built on the CPU;
-at degree 2 on \(10^6\) tetrahedra (6.4 million DOFs, 2.8e8 non-zeros) it
-takes 13.4 s and 0.37 s, 15 GB and 39 GB. These degree-2 figures were
-measured with the order-4 rule (\(Q = 11\)), the default before the
-order-5 rule, whose 15 points scale the values a chunk holds by 15/11.
+\(10^5\) tetrahedra, on one RTX PRO 6000 Blackwell GPU with chunks of 20,000
+cells at degree 2 and 2,000 at degree 3, takes 1.9 s and 8.9 s for the first
+assembly (index tensors and bilinearity probe included) and 0.095 s and
+0.58 s for a repeated one (the fastest of three further calls). The peak of
+the GPU memory allocated by PyTorch is 6.2 GB and 9.8 GB; the peak resident
+memory of the process on the host is 5.2 GB and 22 GB, of which about 1 GB
+is reached in the setup and the rest in the first assembly, which builds
+the index tensors on the CPU. At degree 2 on \(10^6\) tetrahedra (6.4
+million DOFs, 2.8e8 non-zeros) the assembly takes 16.1 s and 0.90 s, with
+15.2 GB of allocated GPU memory and 39 GB of host memory (2 GB after the
+setup). With the order-4 rule (\(Q = 11\)) the repeated degree-2 assembly
+takes 0.068 s and 0.64 s with 4.9 GB and 13.9 GB of allocated GPU memory. In
+these runs the 15 points of the order-5 rule took about 40 % more time in
+the repeated assembly and 28 % and 10 % more allocated GPU memory (from the
+unrounded peaks); the first assembly took 1 to 7 % longer at \(10^5\)
+tetrahedra, where two runs of the same case differed by up to 6 %, and
+about 2 % longer at \(10^6\). [`assembly_cost.py`](assembly_cost.py)
+measures these figures; they are for float64, PyTorch 2.10 with CUDA 12.8 and
+16 threads of an AMD EPYC 9654 CPU.
 
 # Continuous S-parameters of Numerical Port Modes
 

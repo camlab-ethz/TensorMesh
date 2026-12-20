@@ -1,9 +1,7 @@
 """Tests of ``SpaceFacetAssembler``: equivalence, identities with the volume assembler, data channels,
 derivatives on facets, errors and the probe.
 
-Specification: sections 1 to 4 and 9 (normative) of the facet-forms design (draft 3), with the parts of
-the assembler design it inherits; tests 1 to 6, 13 and 18 of its section 5 and the further tests of its
-section 9 item 9 (derivatives on facets, complex_basis, boolean data, the probe and errors). Every
+Also covered: derivatives on facets, complex_basis, boolean data, the probe and errors. Every
 expected value comes from
 
 * the existing assemblers ``FacetBilinearAssembler`` (whose ``u`` indexes the rows, the opposite of a
@@ -14,7 +12,7 @@ expected value comes from
   nodes, the curved surface measure, the outward normal at every point, my Whitney / RT / nodal bases
   and Piola maps at the matching points of the cell behind the facet, placed with ``V.cell_dofs``),
   never from ``TraceEvaluator.basis``;
-* the volume assembler ``SpaceAssembler`` (already tested) on one side of the identities of tests 3 to 6.
+* the volume assembler ``SpaceAssembler`` (already tested) on one side of the identities.
 
 Every form used against a reference is non-symmetric, with an explicit control that its reference is far
 from its transpose. Skipped as a whole while ``from tensormesh.space import SpaceFacetAssembler`` raises
@@ -59,7 +57,7 @@ def facet_class(fields, forward=None, forward_vector=None, **attributes):
 
 
 def tan(n, E):
-    """The tangential trace of section 1 inside an integrand: n[0] E[1] - n[1] E[0] (2-D), n x E (3-D)."""
+    """The tangential trace inside an integrand: n[0] E[1] - n[1] E[0] (2-D), n x E (3-D)."""
     if E.shape[-1] == 2:
         return n[0] * E[1] - n[1] * E[0]
     return torch.linalg.cross(n, E)
@@ -79,7 +77,7 @@ def some_boundary_facets(mesh, seed, fraction=2):
 
 
 # ======================================================================================
-# test 1: Lagrange at the mesh order against FacetBilinearAssembler / FacetAssembler
+# Lagrange at the mesh order against FacetBilinearAssembler / FacetAssembler
 # ======================================================================================
 C1 = 1.0 / 3.0          # a Python float that float32 cannot hold: its precision is checked too
 
@@ -105,7 +103,7 @@ class FALagrange(FacetAssembler):
         return rho * v + (gradrho @ n) * v + x[1] * (gradv @ n)
 
 
-# catches (test 1, constraint 3): a Lagrange form at the mesh order that differs from
+# catches: a Lagrange form at the mesh order that differs from
 # FacetBilinearAssembler's -- the transposed matrix (the form is non-symmetric), the inward normal, a
 # normal constant along a curved facet, FxW without the curved surface measure, point data or its
 # gradient wrong, x not the physical point, another cell's tables -- and a vector that differs from
@@ -131,7 +129,7 @@ def test_lagrange_at_the_mesh_order_equals_the_facet_assemblers(name, selector):
     close(b, b_ref, what="assemble_vector vs FacetAssembler", **TIGHT)
 
 
-# catches (2.1): facets, x, FxW, normal and n_quadrature that are not the boundary facets (ascending)
+# catches: facets, x, FxW, normal and n_quadrature that are not the boundary facets (ascending)
 # and the library rule of the order mapped by the curved geometry (straight chords, a normal constant
 # along a curved facet, the inward normal), a wrong default quadrature order -- max(1, 2 * max degree):
 # DG of degree 0 alone gives 1 -- and the dtype, device, mesh and n_dofs attributes; the DG0 boundary
@@ -174,7 +172,7 @@ def test_default_quadrature_order_and_attributes(name, families, expected):
 
 
 # ======================================================================================
-# test 2: N1curl, RT, DG and fields with components against my dense reference on facets
+# N1curl, RT, DG and fields with components against my dense reference on facets
 # ======================================================================================
 def n1_facet(self, E, F, n, x, A, Z, g):
     # the full one-sided trace (not only its tangential part); non-symmetric through A and (n . E)(x . F);
@@ -200,7 +198,7 @@ def ref_n1_facet(mesh, V, facets, rule, A, Z, g, h, points=None):
             R.facet_place_vector(vec, V.cell_dofs, t["cells"], V.n_dofs))
 
 
-# catches (test 2): an N1curl facet form or vector that differs from my reference -- only the
+# catches: an N1curl facet form or vector that differs from my reference -- only the
 # tangential part of the trace used, the DOFs of the edges off the facet dropped (their full trace does
 # not vanish), the covariant map with the sorted-frame Jacobian missing or transposed, the inward normal,
 # FxW without the curved measure, facet_data / quadrature_data in ascending instead of the given facet
@@ -228,7 +226,7 @@ def own_rule_n1(self, E, F, n, x, A):
     return ((A @ E) * F).sum() + (n @ E) * (x @ F)
 
 
-# catches (test 2, 2.1): a facet rule that is not exact for its order (another rule, a missing weight,
+# catches: a facet rule that is not exact for its order (another rule, a missing weight,
 # points in the wrong frame): on straight cells the polynomial integrand of degree 3 at quadrature
 # order 3 equals my own exact rule (my own facet quadrature, not the library's points)
 @pytest.mark.parametrize("name", ["tri", "tet"])
@@ -269,7 +267,7 @@ def ref_rt_dg_facet(mesh, VU, VP, dg, facets, rule, A, Z):
                                       cells, (npp, npp))}
 
 
-# catches (test 2): RT x DG facet blocks that differ from my reference -- the contravariant map with the
+# catches: RT x DG facet blocks that differ from my reference -- the contravariant map with the
 # signed determinant, the (-1)^k RT basis, a DG table shared between facets (it depends on how the
 # facet sits in its cell), a transposed off-diagonal block ((v, p) carries -p (v . n), (q, u) carries
 # +0.5 q (u . n)), wrong offsets with the fields declared as [p, u]
@@ -303,7 +301,7 @@ def vec_facet_vector(self, v, g):
     return (g * v).sum()
 
 
-# catches (test 2): a field with components numbered component-major instead of node-major, u [c] and
+# catches: a field with components numbered component-major instead of node-major, u [c] and
 # gradu [c, D] with their axes swapped (C has no symmetry), the transposed matrix, a traction g . v
 # misplaced; vector Lagrange of the mesh order and vector DG, straight and curved
 @pytest.mark.parametrize("name, family, degree", [("tri", "Lagrange", 1), ("tri6c", "Lagrange", 2),
@@ -337,13 +335,13 @@ def test_fields_with_components_against_my_reference(name, family, degree):
 
 
 # ======================================================================================
-# tests 3 to 6: identities with the volume assembler
+# identities with the volume assembler
 # ======================================================================================
 def volume_class(fields, forward=None, forward_vector=None, **attributes):
     return R.form_class(fields, forward=forward, forward_vector=forward_vector, **attributes)
 
 
-# catches (test 3): the divergence theorem 1^T D u = b_G^T u for every RT field u broken -- the inward
+# catches: the divergence theorem 1^T D u = b_G^T u for every RT field u broken -- the inward
 # normal, a constant normal or FxW without the curved measure on curved facets (the contravariant map
 # makes both integrands constant in the reference coordinates, so the identity is exact for any
 # order >= 1 on curved cells too), the RT map of the cell behind wrong, facets missing
@@ -361,7 +359,7 @@ def test_divergence_theorem_with_rt(name, order):
     assert float(b.abs().max()) > 0.1
 
 
-# catches (test 4): Stokes' theorem for N1curl broken -- 2-D: int curl E = the circulation n[0] E[1] -
+# catches: Stokes' theorem for N1curl broken -- 2-D: int curl E = the circulation n[0] E[1] -
 # n[1] E[0] (the sign of the 2-D tangential trace, the inward normal), exact for any order >= 1 on
 # curved cells; 3-D: int curl E . c = the integral of (n x E) . c, exact at order 2 up to tetra10
 @pytest.mark.parametrize("name, order", [("tri", 1), ("tri6c", 1), ("tri6c", 2), ("gen-tri6c", 1),
@@ -386,7 +384,7 @@ def test_stokes_theorem_with_n1curl(name, order):
     assert float(lhs.abs().max()) > 0.1
 
 
-# catches (test 5): Green's identity int grad u . grad v - int (d_n u) v = -int lap u v broken for P2 test
+# catches: Green's identity int grad u . grad v - int (d_n u) v = -int lap u v broken for P2 test
 # functions v (also those that do not vanish on the boundary): the normal derivative from the wrong
 # cell, the inward normal, gradients of the cell behind missing the map of the cell (derivatives on
 # facets), field_data not the trace of the field. (a) a quadratic u on straight meshes, order >= 3;
@@ -419,7 +417,7 @@ def test_greens_identity(name, case):
     assert float(flux.abs().max()) > 1e-2, "control: the boundary term matters"
 
 
-# catches (test 6): E_h = interpolate(c) gives E_h^T B E_h = int |n x c|^2 over the boundary of a
+# catches: E_h = interpolate(c) gives E_h^T B E_h = int |n x c|^2 over the boundary of a
 # parallelotope with known faces (2-D: (c . t)^2 over a parallelogram): FxW without the right measure,
 # the 2-D tangential trace with the wrong components, a normal that is not unit, facets missing
 @pytest.mark.parametrize("name, sizes", [("tri", (4, 3)), ("gen-tri", None), ("tet", (2, 2, 2)), ("dyadic-tet", (1, 1, 1))])
@@ -443,7 +441,7 @@ def test_constant_tangential_traces(name, sizes):
 
 
 # ======================================================================================
-# derivatives on facets (section 9 item 9)
+# derivatives on facets
 # ======================================================================================
 def der_form_n1(self, E, F, curlE, curlF, n, Z):
     if E.shape[-1] == 2:
@@ -477,7 +475,7 @@ def ref_derivative_form(mesh, family, degree, V, facets, rule, Z):
     return R.facet_place(local, V.cell_dofs, V.cell_dofs, t["cells"], (V.n_dofs, V.n_dofs))
 
 
-# catches (section 9 item 9): derivatives on facets that miss the map of the cell behind the facet --
+# catches: derivatives on facets that miss the map of the cell behind the facet --
 # curlE of N1curl (2-D scalar curl~ / det J~, 3-D J~ curl~ / det J~), divu of RT (div~ / det J~), gradu
 # of DG and Lagrange (J_K^{-T} grad~) -- or come from another cell, chunked and unchunked
 @pytest.mark.parametrize("name, family, degree", [("tri", "N1curl", 1), ("tri6c", "N1curl", 1), ("tet", "N1curl", 1),
@@ -499,7 +497,7 @@ def test_derivatives_on_facets(name, family, degree):
               **TIGHT)
 
 
-# catches (section 9 item 9): field_data derivatives on facets (gradw of Lagrange and DG, curlw of N1curl
+# catches: field_data derivatives on facets (gradw of Lagrange and DG, curlw of N1curl
 # in 2-D and 3-D, divw of RT) that are not the trace of the field from the cell behind the facet and its
 # mapped derivative, chunked and unchunked: against the same form with quadrature_data from my
 # reference; their shapes W.value_shape and W.derivative_shape
@@ -537,15 +535,15 @@ def test_field_data_derivatives_on_facets(name, wfam, deg):
 
 
 # ======================================================================================
-# test 13: data channels
+# data channels
 # ======================================================================================
 def all_channels(self, u, v, gradu, rho, gradrho, Z, g, s, w, gradw, x, n):
-    # complex data against real bases: contractions written elementwise (2.2; `@` does not promote)
+    # complex data against real bases: contractions written elementwise (`@` does not promote)
     return (rho * u * v + (gradrho * gradu).sum() * v + Z * u * v + g * u * v + s * x[0] * u * v + w * u * v
             + (gradw * gradu).sum() * v + (n * gradu).sum() * v)
 
 
-# catches (test 13): complex data in one channel cast to the real dtype or losing its imaginary part
+# catches: complex data in one channel cast to the real dtype or losing its imaginary part
 # (point_data and its gradient, facet_data, quadrature_data, scalar_data, field_data and its gradient);
 # the matrix is linear in the data: K(c) = K(Re c) + i K(Im c); a complex constant inside forward; the
 # vector likewise
@@ -590,7 +588,7 @@ def per_facet_form(self, E, F, Z, g, k):
     return (Z + g * k) * (E * F).sum()
 
 
-# catches (test 13, 2.1): facet_data and quadrature_data that vary from facet to facet taken in ascending
+# catches: facet_data and quadrature_data that vary from facet to facet taken in ascending
 # facet order (or in the order of facet ids) when the facets are given in another order; facet_data
 # t[f] and quadrature_data t[f, q] at the points asm.x; against my reference with the given order, and
 # against the same data permuted together with the facets
@@ -619,7 +617,7 @@ def test_facet_and_quadrature_data_follow_the_given_order(name):
     assert float((wrong - K).abs().max()) > 1e-3, "control: the order of the data matters"
 
 
-# catches (test 13): field_data on another space and on a declared field with components, on facets:
+# catches: field_data on another space and on a declared field with components, on facets:
 # the value [c] and gradient [c, D] of the trace from the cell behind, against quadrature_data from my
 # reference, chunked and unchunked; a field_data space whose own trace evaluator is on other facets
 @pytest.mark.parametrize("name", ["tri6c", "tet"])
@@ -659,7 +657,7 @@ def grad_rho_form(self, E, F, gradrho, rho, x, a):
     return (gradrho @ a) * (E * F).sum() + (rho - x[0]) * (E * F).sum() * 0.0
 
 
-# catches (test 13, section 3): the point_data gradient formed with the sorted-frame Jacobian of an
+# catches: the point_data gradient formed with the sorted-frame Jacobian of an
 # N1curl / RT field's trace (J~ = J_K D sigma with mesh-frame dN: wrong on every cell whose vertex order
 # is not sorted), with the transposed Jacobian, or from the wrong cell: rho = x[0] must give (1, 0, 0)
 # exactly and rho = b . x the gradient b, for N1curl, RT and Lagrange fields, on sheared and curved
@@ -694,7 +692,7 @@ def test_point_data_gradient_on_facets(name, family):
     assert float(M.abs().max()) > 1e-3
 
 
-# catches (section 9 item 9, amendment 4 of unit 2): boolean facet_data and quadrature_data converted to
+# catches: boolean facet_data and quadrature_data converted to
 # floating point (torch.where on them then fails or gives other values), integer facet_data left integer
 @pytest.mark.parametrize("name", ["tri6c", "tet"])
 def test_boolean_and_integer_facet_data(name):
@@ -718,7 +716,7 @@ def test_boolean_and_integer_facet_data(name):
 
 
 # ======================================================================================
-# complex_basis and the normal (section 9 item 1)
+# complex_basis and the normal
 # ======================================================================================
 def cb_n1(self, E, F, n, Zc):
     return torch.linalg.cross(n, F) @ (Zc @ torch.linalg.cross(n, E)) if E.shape[-1] == 3 else \
@@ -740,7 +738,7 @@ def plain_lagrange(self, u, v, gradu, n, c):
     return (gradu * n).sum() * v * c[0] + u * v * (n * c[:n.shape[0]]).sum()
 
 
-# catches (section 9 item 1): with complex_basis = True a normal that reaches the integrand real
+# catches: with complex_basis = True a normal that reaches the integrand real
 # (gradu @ n and torch.linalg.cross(n, E) then raise for complex basis arguments: measured, torch 2.14.1
 # promotes neither), complex_basis ignored, a result that differs from the elementwise form; the
 # attribute asm.normal and x stay real; without complex_basis n is real
@@ -775,14 +773,14 @@ def test_complex_basis_with_the_normal(name):
 
 
 # ======================================================================================
-# test 18 and section 9 item 9: errors and the probe
+# errors and the probe
 # ======================================================================================
 def _err_form(self, u, v, gradu, gradv):
     return gradu @ gradv + u * v
 
 
-# catches (2.1, test 18): a field named n (trial or test) accepted at construction -- n is the normal --,
-# and the declaration errors of unit 2 (duplicate names, missing / unknown spaces, spaces on different
+# catches: a field named n (trial or test) accepted at construction -- n is the normal --,
+# and the declaration errors of SpaceAssembler (duplicate names, missing / unknown spaces, spaces on different
 # meshes, components on N1curl) not raised as ValueError by the facet assembler
 def test_declaration_errors():
     P = space("tri", "Lagrange", 1)
@@ -798,7 +796,7 @@ def test_declaration_errors():
             facet_class(fields, forward=lambda self, *a: a[0]).from_spaces(spaces)
 
 
-# catches (2.2, test 18): data keys n, gradn, x, gradx, a field name or a derived field name accepted in
+# catches: data keys n, gradn, x, gradx, a field name or a derived field name accepted in
 # facet_data (or another channel), a key given in two channels, an integrand asking for gradn or an
 # unknown name accepted, element_data= accepted (there is no element_data: TypeError), a derivative the
 # space does not have, field_data on another mesh or under an unknown field name (KeyError), invalid
@@ -835,7 +833,7 @@ def test_call_errors():
     for bs in (True, None, 0, -2, 1.5):
         with pytest.raises(ValueError):
             bnd(batch_size=bs)
-    for bad in (mesh.points.long(), mesh.points > 0):              # amendment 7 of unit 2: TypeError
+    for bad in (mesh.points.long(), mesh.points > 0):              # as for SpaceAssembler: TypeError
         with pytest.raises(TypeError):
             bnd(points=bad)
         with pytest.raises(TypeError):
@@ -858,7 +856,7 @@ def huge_and_tiny(gradu, gradv, p, q):
     return 1e8 * (gradu @ gradv) + 1e-10 * p * p * q
 
 
-# catches (test 18, 2.3 of unit 2): a probe on facets that accepts non-bilinear forms -- abs, relu, u u v,
+# catches: a probe on facets that accepts non-bilinear forms -- abs, relu, u u v,
 # u v v, u v + v, a form with the normal that is not bilinear ((n . E)(n . E)(n . F)), a 0-d return
 # missing, a huge valid pair hiding a tiny non-bilinear one, products across fields (u p v, the one-hot
 # extraction would drop them), integrands without a trial or a test argument -- and the vector
@@ -902,7 +900,7 @@ def test_the_probe_on_facets(name):
                 two(func=lambda u, v, Z: Z * u * u * v + u * v, facet_data={"Z": Z})
 
 
-# catches (amendment 2 of unit 2 on facets): a verdict that ignores asm.dtype -- a form nonlinear at the
+# catches: a verdict that ignores asm.dtype -- a form nonlinear at the
 # level 1e-4 passes the single-precision tolerance and must fail the double-precision one after double()
 @pytest.mark.parametrize("name", ["tri6c", "tet"])
 def test_the_verdict_depends_on_the_precision(name):
@@ -919,7 +917,7 @@ def test_the_verdict_depends_on_the_precision(name):
             bnd(func=slightly)
 
 
-# catches (test 18, amendment 2 of unit 2): a verdict cache on facets that lets a rejected integrand
+# catches: a verdict cache on facets that lets a rejected integrand
 # through on a later call, or that confuses two integrands passed one after the other; the probe not
 # repeated (fewer integrand calls on the second call with the same integrand)
 @pytest.mark.parametrize("name", ["tri", "tet"])
@@ -950,7 +948,7 @@ def test_the_cached_verdict_on_facets(name):
     assert counts[1] < counts[0] and counts[2] == counts[1], counts
 
 
-# catches (2.3 of unit 2): a probe that draws from the global random generator on facets
+# catches: a probe that draws from the global random generator on facets
 @pytest.mark.parametrize("name", ["tri", "tet10c"])
 def test_the_probe_leaves_the_global_random_state(name):
     VN = space(name, "N1curl", 1)

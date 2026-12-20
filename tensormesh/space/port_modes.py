@@ -652,8 +652,8 @@ class _Spectrum:
         """``"simple"`` (one mode), ``"real"`` or ``"complex"`` (a cluster).
 
         ``"real"``: every member is real (to ``REAL_RTOL``) and the materials are real, given in a real dtype (a
-        self-conjugate cluster of a real matrix) or in a complex one (§19.1: the cluster then takes a real basis of
-        ``span(Re U, Im U)``; simple modes of a complex dtype are not snapped, §18.4). Every other cluster is complex.
+        self-conjugate cluster of a real matrix) or in a complex one (the cluster then takes a real basis of
+        ``span(Re U, Im U)``; simple modes of a complex dtype are not snapped). Every other cluster is complex.
         """
         if len(unit) == 1:
             return "simple"
@@ -744,7 +744,7 @@ def _defective_error(m: int, what: str, values: np.ndarray) -> ValueError:
 
 
 def _real_span(V: np.ndarray, Xt: np.ndarray, T: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
-    """``(Q, Λ)``: a real orthonormal basis ``Q`` ``[n_t, m]`` of ``span(Re V, Im V)`` and ``Λ = Qᵀ X_t Q`` (§19.1).
+    """``(Q, Λ)``: a real orthonormal basis ``Q`` ``[n_t, m]`` of ``span(Re V, Im V)`` and ``Λ = Qᵀ X_t Q``.
 
     ``V`` ``[n_t, m]``: eigenvectors of a cluster of real modes of the real matrix ``X_t``, computed in complex
     arithmetic (lossless materials given in a complex dtype), each a real vector up to its phase and round-off;
@@ -1945,7 +1945,7 @@ def port_modes(mesh, facets, k0, *, eps=None, mu=None, pec=None, natural=None, n
     sign = torch.where(flip, -1.0, 1.0).to(cdtype)
     beta, R, N = beta * sign, R * sign[None, :], N * sign
 
-    # the biorthogonality matrix H = sym(Xᵀ R) (§18.1: the port uses it whole), and the checks
+    # the biorthogonality matrix H = sym(Xᵀ R) (the port uses it whole), and the checks
     H = (X.T @ R + R.T @ X) / 2
     _check_modes(beta, X, R, H, k_value, epsmu)
     biorthogonality = _off_diagonal(H)
@@ -1985,7 +1985,7 @@ def port_modes(mesh, facets, k0, *, eps=None, mu=None, pec=None, natural=None, n
     gamma = torch.where(undefined, torch.full_like(N, complex(math.nan, math.nan)), N / torch.where(
         undefined, torch.ones_like(rayleigh), rayleigh))
     with torch.no_grad():
-        # §19.4: Re β² > 0, and for real materials also real (the complex modes of a lossless guide carry no net
+        # Re β² > 0, and for real materials also real (the complex modes of a lossless guide carry no net
         # power); for lossy materials Re β² > 0 alone, a classification only
         b2d = b2.detach()
         propagating = b2d.real > 0

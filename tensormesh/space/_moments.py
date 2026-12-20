@@ -270,8 +270,8 @@ def spanning_set(family: str, dim: int, degree: int, kind: str = "orthonormal") 
     The set is redundant (``η p`` for ``p ∈ P_{k−2}`` lies in ``P_{k−1}^D``;
     ``η × (η p) = 0``). ``kind = "monomial"``: the monomial fields ``η^α e_c``
     of ``P_{k−1}^D``, then the same products with the monomials of
-    ``P̃_{k−1}`` only (redundant for 3-D ``"N1curl"`` only), the construction
-    of the design, kept for cross-checks: its Vandermonde matrix is much
+    ``P̃_{k−1}`` only (redundant for 3-D ``"N1curl"`` only), the original
+    construction, kept for cross-checks: its Vandermonde matrix is much
     worse conditioned.
 
     Returns

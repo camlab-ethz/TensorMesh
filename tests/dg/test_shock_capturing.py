@@ -1,17 +1,15 @@
-"""Tests of the shock capturing of ``tensormesh.dg`` (unit 7c): the cell-wise artificial viscosity.
+"""Tests of the shock capturing of ``tensormesh.dg``: the cell-wise artificial viscosity.
 
-Specification: ``dg-shock-capturing-design.md`` draft 3 (sections 1 to 5, with the clarifications of sections 6 and 7,
-which override, 7 over 6), on top of unit 7b (BR2 viscous terms) and unit 5 (the residual). Written from the
-specification only, with references of my own (``_shock_reference.py``, self-tested in ``test_shock_reference.py``):
-the sensor from my own orthonormal basis and my own quadrature, the ramp, the scale, the neighbour sweep, the dense
-artificial residual of a few cells with a frozen ``eps``, the time step of 7b with ``nu + eps~``. The problems (smooth
-flows, square wave, Burgers, Sod) are in ``test_shock_capturing_problems.py``.
-
+The artificial viscosity acts through the BR2 viscous terms on top of the residual. Written with references of my own
+(``_shock_reference.py``, self-tested in ``test_shock_reference.py``): the sensor from my own orthonormal basis and my
+own quadrature, the ramp, the scale, the neighbour sweep, the dense artificial residual of a few cells with a frozen
+``eps``, the viscous time step with ``nu + eps~``. The problems (smooth flows, square wave, Burgers, Sod) are in
+``test_shock_capturing_problems.py``.
 Every test skips while ``tensormesh.dg`` has no ``ArtificialViscosity`` (reason "feature not implemented yet: ...");
-the periodic sweep also while ``Mesh`` has no ``make_periodic``. The comment above each test names the design items it
+the periodic sweep also while ``Mesh`` has no ``make_periodic``. The comment above each test names what it
 pins and the errors it catches.
 
-How a frozen, jumping ``eps`` is made through the public interface (7.7): ``LinearAdvection`` with a constant velocity,
+How a frozen, jumping ``eps`` is made through the public interface: ``LinearAdvection`` with a constant velocity,
 ``sweeps=0`` and a callable sensor that ignores the state and returns, at the residual's cell points, ``a + alpha_K
 psi_top(xi_q)`` (``psi_top`` a top-degree function of my orthonormal basis), so that ``s_K = log10(alpha_K^2 / (a^2 +
 alpha_K^2))`` is chosen cell by cell.
@@ -82,7 +80,7 @@ def mesh_of(D):
 
 
 def orders(V):
-    """(cell, facet, mass) default orders of the residual (unit 5)."""
+    """(cell, facet, mass) default orders of the residual."""
     o = G.default_orders(V.dim, V.degree, R.element_type2order[V.mesh.default_element_type])
     return o["cell"], o["facet"], o["mass"]
 
@@ -185,7 +183,7 @@ def reference_sensor(V, U, frame="mesh", rule=None, indicator=None, dtype=torch.
 
 def frozen_sensor(V, s_target, a=1.0):
     """A callable sensor that ignores the state: at the residual's cell rule (default order) the values a + alpha_K
-    psi_top(xi_q), s_K = s_target[K]. Returns (callable, s [E] as the design computes it)."""
+    psi_top(xi_q), s_K = s_target[K]. Returns (callable, s [E] as the sensor computes it)."""
     D, p = V.dim, V.degree
     xi, _ = G.library_rule(D, orders(V)[0])
     alpha = alpha_for(s_target, a)
@@ -254,9 +252,9 @@ def residual_matrix(law, plain, n):
 
 
 # ======================================================================================
-# 2.1, 6.6, 7.6: ArtificialViscosity
+# ArtificialViscosity
 # ======================================================================================
-# pins (2.1, 7.6, 8.2): the export, the module, the signature and its defaults (strength 0.25, width 0.5, one sweep,
+# pins: the export, the module, the signature and its defaults (strength 0.25, width 0.5, one sweep,
 # threshold_offset keyword-only), the class attribute default_threshold_offset = 1.4
 def test_interface_and_defaults():
     import importlib
@@ -280,7 +278,7 @@ def test_interface_and_defaults():
         cls(None, 1.0, None, 0.5, 1, 2.0)                    # threshold_offset is keyword-only
 
 
-# pins (6.6, 7.6, 8.5): numbers become float64 CPU buffers (also when assigned), nn.Parameters are registered, other
+# pins: numbers become float64 CPU buffers (also when assigned), nn.Parameters are registered, other
 # tensors are kept as they are (not buffers, not parameters); the validation of numbers and tensors (integer tensors
 # raise TypeError)
 # catches: strength-negative, int-tensor-accepted
@@ -305,7 +303,7 @@ def test_numeric_parameter_rule(name):
     assert getattr(av, name) is plain
     assert not any(q is plain for q in av.parameters()) and not any(b is plain for b in av.buffers())
     if name in ("strength",):
-        assert float(cls(strength=0.0).strength) == 0.0                  # zero is allowed (6.6)
+        assert float(cls(strength=0.0).strength) == 0.0                  # zero is allowed
     bad = [(True, TypeError), ("1", TypeError), (1 + 2j, TypeError), (float("nan"), ValueError),
            (float("inf"), ValueError), (torch.tensor([good], dtype=DT), ValueError), (torch.tensor(True), TypeError),
            (torch.tensor(1 + 1j), TypeError), (torch.tensor(1), TypeError)]
@@ -321,7 +319,7 @@ def test_numeric_parameter_rule(name):
             setattr(av, name, value)
 
 
-# pins (6.6): sweeps is a non-negative Python int, not a parameter
+# pins: sweeps is a non-negative Python int, not a parameter
 # catches: sweeps-float
 def test_sweeps_rule():
     cls = S.av_class()
@@ -340,7 +338,7 @@ def test_sweeps_rule():
     assert av.sweeps == 2 and not any("sweeps" in key for key in av.state_dict())
 
 
-# pins (2.1, 6.7, 7.6): the sensor argument (None, an int, the three names, a callable), read-only after construction;
+# pins: the sensor argument (None, an int, the three names, a callable), read-only after construction;
 # a bool or another type is a TypeError, an unknown name a ValueError
 def test_sensor_argument_rule():
     cls = S.av_class()
@@ -359,7 +357,7 @@ def test_sensor_argument_rule():
 
 
 class _ModuleSensor(nn.Module):
-    """A learnable indicator u_0 + a u_0^2 (an nn.Module sensor, 8.5)."""
+    """A learnable indicator u_0 + a u_0^2 (an nn.Module sensor)."""
 
     def __init__(self):
         super().__init__()
@@ -369,7 +367,7 @@ class _ModuleSensor(nn.Module):
         return u[..., 0] + self.a * u[..., 0] ** 2
 
 
-# pins (8.5): NumPy integers are accepted as a sensor index; an nn.Module sensor is registered as a submodule (its
+# pins: NumPy integers are accepted as a sensor index; an nn.Module sensor is registered as a submodule (its
 # parameters are the instance's and the law's, in their state_dicts) and the sensor is differentiable in them
 # catches: numpy-index-rejected, sensor-module-unregistered
 def test_numpy_index_and_module_sensors():
@@ -393,7 +391,7 @@ def test_numpy_index_and_module_sensors():
     assert bool(torch.isfinite(g)) and float(g.abs()) > 0
 
 
-# pins (2.2, 6.2, 6.6, 6.7, 7.6, 8.5): from_space(shock_capturing=...), law.shock_capturing, has_viscous with shock
+# pins: from_space(shock_capturing=...), law.shock_capturing, has_viscous with shock
 # capturing (LinearAdvection: also without diffusion), assignment of another instance or None, del (None), the law
 # without shock capturing unchanged again; TypeError for anything else; NotImplementedError for p = 0 at construction
 # and on assignment; a named sensor on a law that is not a CompressibleEuler and an int outside [0, C) raise
@@ -414,7 +412,7 @@ def test_attach_validate_and_has_viscous():
     assert plain.shock_capturing is None and not plain.has_viscous
     close(plain.residual(U), r0, rtol=1e-14, atol=1e-14, what="the law without shock capturing again")
     plain.shock_capturing = av
-    del plain.shock_capturing                                  # sets it to None (8.5)
+    del plain.shock_capturing                                  # sets it to None
     assert plain.shock_capturing is None and not plain.has_viscous
     other = AV(strength=0.5)
     law.shock_capturing = other
@@ -454,7 +452,7 @@ def test_attach_validate_and_has_viscous():
     assert e.shock_capturing.sensor is None
 
 
-# pins (6.7, 7.6): a callable sensor must return a real floating tensor of exactly the leading shape of its argument
+# pins: a callable sensor must return a real floating tensor of exactly the leading shape of its argument
 # (no squeezing): ValueError otherwise, whenever the sensor is evaluated (sensor, viscosity, the residual)
 # catches: callable-squeeze
 def test_callable_sensor_results():
@@ -472,7 +470,7 @@ def test_callable_sensor_results():
                                           indicator=lambda v: v[..., 0] ** 2), atol=1e-9, what="the callable u^2")
 
 
-# pins (2.2, 6.7): sensor and viscosity raise ValueError without shock capturing
+# pins: sensor and viscosity raise ValueError without shock capturing
 def test_diagnostics_need_shock_capturing():
     V = L.space("tri", 1)
     U = L.random_state(V, 1, seed=6)
@@ -518,7 +516,7 @@ def _no_speed_class():
     return NoSpeed, PureDiffusion
 
 
-# pins (3.1, 6.7, 7.4): with shock capturing a law without a wave speed raises NotImplementedError at the entry of
+# pins: with shock capturing a law without a wave speed raises NotImplementedError at the entry of
 # viscosity, the residual methods and time_step, also on an empty mesh; sensor works on any law; lifted_gradient does
 # not compute eps (works, and equals the one without shock capturing)
 # catches: time-step-no-check
@@ -543,13 +541,13 @@ def test_missing_wave_speed(empty):
 
 
 # ======================================================================================
-# 3.1, 6.3: the sensor
+# the sensor
 # ======================================================================================
 SENSOR_CASES = [(2, 1, "mesh"), (2, 2, "mesh"), (2, 3, "mesh"), (2, 2, "sorted"), (2, 3, "sorted"), (3, 1, "mesh"),
                 (3, 2, "mesh"), (3, 2, "sorted")]
 
 
-# pins (3.1, 6.3, 7.5): s_K = log10(clamp(E_top / (E_all + delta), min = r_min)) with the modal energies of the
+# pins: s_K = log10(clamp(E_top / (E_all + delta), min = r_min)) with the modal energies of the
 # orthonormal basis ordered by degree, on shuffled meshes of both orientations and on a sorted-frame family; fields
 # with chosen modal content per cell (a + alpha psi_top + beta psi_1, my own basis), pure constants clamped to
 # log10(r_min); the same for a batch
@@ -576,7 +574,7 @@ def test_sensor_modal_energies(D, p, frame):
     close(law.sensor(batch), torch.stack([ref, ref, ref]), atol=1e-9, what="a batch (the ratio is scale invariant)")
 
 
-# pins (1 constraint 3, 3.1, 6.3, 6.10 test 1): a physical polynomial of degree < p (straight cells) gives s =
+# pins: a physical polynomial of degree < p (straight cells) gives s =
 # log10(r_min) and eps = 0 exactly; a polynomial with a degree-p part gives the ratio of its modal energies; a step
 # across cells (nodal interpolation at a position with top-degree content) gives eps at full strength c h lambda / p
 # (explicit threshold), and with the default parameters eps > 0 in the cell with the largest s
@@ -610,7 +608,7 @@ def test_sensor_low_degree_polynomials_and_steps(D, p):
     assert float(law.viscosity(U)[torch.argmax(ref)]) > 0
 
 
-# pins (3.1, 6.3): the sensor does not depend on the local vertex order of a cell (the same physical field on the same
+# pins: the sensor does not depend on the local vertex order of a cell (the same physical field on the same
 # cells numbered differently): exactly for indicators in P_p, on the symmetric default rules for the Euler pressure
 @pytest.mark.parametrize("D, p", [(2, 1), (2, 2), (2, 3), (3, 1), (3, 2)])
 def test_sensor_invariant_under_vertex_order(D, p):
@@ -641,7 +639,7 @@ def test_sensor_invariant_under_vertex_order(D, p):
         close(pressures[1], pressures[0], atol=1e-9, what="the pressure sensor, vertex order permuted")
 
 
-# pins (6.3): on curved cells the sensor works in the reference coordinates (with the reference weights D! w_q): a
+# pins: on curved cells the sensor works in the reference coordinates (with the reference weights D! w_q): a
 # polynomial of degree < p in the reference coordinates of each cell gives log10(r_min), a field with a top-degree part
 # my modal energies
 @pytest.mark.parametrize("D, p", [(2, 2), (2, 3), (3, 2)])
@@ -657,10 +655,10 @@ def test_sensor_on_curved_cells(D, p):
     close(law.sensor(U), reference_sensor(V, U), atol=1e-9, what="the sensor on curved cells")
 
 
-# pins (6.3, 7.5): the constants of the ratio, delta = 1e-30 (float64) and 1e-8 (float32), r_min = 1e-16 and 1e-12: a
+# pins: the constants of the ratio, delta = 1e-30 (float64) and 1e-8 (float32), r_min = 1e-16 and 1e-12: a
 # field whose modal energy is of the size of delta (amplitude sqrt(delta)) has s = log10(E_top / (E_all + delta)), which
 # differs from the ratio without delta by up to log10(2) and more
-# catches: delta-f32-old (delta = 1e-10 in float32, the value of 6.3 that 7.5 replaced), delta-missing
+# catches: delta-f32-old (delta = 1e-10 in float32, an earlier value), delta-missing
 @pytest.mark.parametrize("dtype", [torch.float64, torch.float32])
 def test_sensor_constants(dtype):
     V = L.space("tri", 2)
@@ -682,7 +680,7 @@ def test_sensor_constants(dtype):
     assert float((zero.to(DT) - math.log10(r_min)).abs().max()) < 1e-5
 
 
-# pins (2.1, 6.7): the named sensors of CompressibleEuler and its subclasses (with gamma = 1.67); default "density";
+# pins: the named sensors of CompressibleEuler and its subclasses (with gamma = 1.67); default "density";
 # an int is a component; my values with the residual's cell rule (nonlinear indicators). (The sensor is invariant under
 # a scaling of its indicator and p = (gamma - 1)(E - |m|^2 / (2 rho)) is linear in gamma - 1, so the named sensors do
 # not depend on gamma at all: a law that used 1.4 instead of its own gamma could not be told apart, and is harmless.)
@@ -706,10 +704,10 @@ def test_named_sensors_use_the_law_gamma(D, p):
 
 
 # ======================================================================================
-# 3.1, 6.3, 6.4, 6.5, 7.3, 7.6: ramp, scale, threshold, sweep
+# ramp, scale, threshold, sweep
 # ======================================================================================
-# pins (3.1, 6.3, 7.3): eps = c theta h lambda / p with the sin^2 ramp between s0 - kappa and s0 + kappa (exactly zero
-# below), h of unit 5, lambda = max over the cell points of sqrt(|a|^2 + tau^2) (also a callable velocity and t)
+# pins: eps = c theta h lambda / p with the sin^2 ramp between s0 - kappa and s0 + kappa (exactly zero
+# below), h of the residual, lambda = max over the cell points of sqrt(|a|^2 + tau^2) (also a callable velocity and t)
 # catches: ramp-linear, width-full, strength-no-p, lambda-mean, ramp errors
 @pytest.mark.parametrize("D, p", [(2, 1), (2, 2), (2, 3), (3, 2)])
 def test_ramp_and_scale(D, p):
@@ -737,7 +735,7 @@ def test_ramp_and_scale(D, p):
     assert bool((advection(V, av=AV(strength=0.0)).viscosity(U) == 0).all())
 
 
-# pins (6.4, 3.1): for Euler, lambda_K = max over the cell points of sqrt(|v|^2 + 1e-12 c^2) + c (the density varies in
+# pins: for Euler, lambda_K = max over the cell points of sqrt(|v|^2 + 1e-12 c^2) + c (the density varies in
 # the cell, so does c), also at rest, where it is (1 + 1e-6) c
 # catches: lambda-mean, euler-vector-norm
 @pytest.mark.parametrize("p", [1, 2])
@@ -756,15 +754,14 @@ def test_viscosity_of_euler(p):
     assert bool((theta == 0).any()) and bool((theta == 1).any()) and bool(((theta > 0) & (theta < 1)).any())
     close(law.viscosity(U), S.scale(theta, cell_sizes(law), lam, 1.3, p), rtol=1e-9, atol=1e-14,
           what="eps of Euler")
-    rest = euler_dofs(V, rho, [0.0, 0.0], 1.0)                 # at rest lambda = (1 + 1e-6) c exactly (6.4)
+    rest = euler_dofs(V, rho, [0.0, 0.0], 1.0)                 # at rest lambda = (1 + 1e-6) c exactly
     lam = S.euler_av_speed(S.mesh_frame_values(V.mesh, p, V.cell_dofs, rest, xi)).amax(-1)
     close(law.viscosity(rest), S.scale(theta, cell_sizes(law), lam, 1.3, p), rtol=1e-11, atol=0,
           what="eps of a gas at rest, lambda = sqrt(1e-12 c^2) + c")
 
 
-# pins (3.1, 7.6): s_0 = -threshold_offset - 4 log10(p) for every p with an explicit offset; an explicit threshold
+# pins: s_0 = -threshold_offset - 4 log10(p) for every p with an explicit offset; an explicit threshold
 # overrides both; threshold_offset=None reads ArtificialViscosity.default_threshold_offset, one number for every p
-# (8.2)
 # catches: threshold-p, threshold-no-override
 @pytest.mark.parametrize("p", [1, 2, 3])
 def test_threshold_scaling_with_degree(p):
@@ -784,7 +781,7 @@ def test_threshold_scaling_with_degree(p):
     close(both.viscosity(U), S.scale(S.ramp(s, s0 + 0.2, kappa), h, adv_speed(2), 1.0, p), rtol=1e-9, atol=1e-14,
           what="an explicit threshold overrides threshold_offset")
     default = S.av_class().default_threshold_offset
-    if isinstance(default, numbers.Real) and not isinstance(default, bool):              # one value for every p (8.2)
+    if isinstance(default, numbers.Real) and not isinstance(default, bool):              # one value for every p
         close(advection(V, av=AV(width=kappa, sweeps=0)).viscosity(U),
               advection(V, av=AV(threshold_offset=float(default), width=kappa, sweeps=0)).viscosity(U), rtol=1e-12,
               what="threshold_offset=None is the class default")
@@ -800,7 +797,7 @@ def _sweep_case(V, centre, seed, s_hot=-0.5):
     return frozen_sensor(V, s)
 
 
-# pins (3.1, 6.5): sweeps times eps <- max(eps, 1/2 max over the facet neighbours of eps) (Jacobi, the boundary slots
+# pins: sweeps times eps <- max(eps, 1/2 max over the facet neighbours of eps) (Jacobi, the boundary slots
 # holding the cell itself), exactly zero beyond `sweeps` facet steps from the hot cell
 # catches: sweep-all, sweep-factor-one, sweep-none
 @pytest.mark.parametrize("D, sweeps", [(2, 0), (2, 1), (2, 2), (2, 3), (3, 1), (3, 2)])
@@ -818,7 +815,7 @@ def test_neighbour_sweep(D, sweeps):
     assert bool((eps[ref == 0] == 0).all()) and int((ref == 0).sum()) > 0
 
 
-# pins (3.1, 6.5): the neighbour sweep counts periodic facets as interior (guarded until periodic meshes exist)
+# pins: the neighbour sweep counts periodic facets as interior (guarded until periodic meshes exist)
 @S.needs_periodic
 def test_periodic_neighbour_sweep():
     from tensormesh.space import FunctionSpace
@@ -843,13 +840,13 @@ def test_periodic_neighbour_sweep():
 
 
 # ======================================================================================
-# 6.1, 7.4: the artificial residual
+# the artificial residual
 # ======================================================================================
 DENSE_CASES = [("hand2", 1, None), ("hand2", 2, None), ("hand2", 2, 1.7), ("hand2c", 2, None), ("hand3", 1, None),
                ("hand3", 2, 2.5), ("hand3c", 1, None)]
 
 
-# pins (6.1, 7.4, 7.7): the artificial residual with a frozen eps that jumps between the cells (full, inside the ramp,
+# pins: the artificial residual with a frozen eps that jumps between the cells (full, inside the ramp,
 # zero; the zero moves around) against my dense reference: volume - sum eps_K int (grad_h u + L_int) . grad phi,
 # interior facets 1/2 (eps- (grad u- + eta r-) + eps+ (grad u+ + eta r+)) . n, nothing on boundary facets, on straight
 # and curved cells of both orientations, 2-D and 3-D, default and other penalties; viscous_volume_residual and
@@ -879,7 +876,7 @@ def test_artificial_residual_against_dense_reference(name, p, penalty):
         close(law.rhs(U) - plain.rhs(U), law.mass_inverse(vol + fac), rtol=0, atol=1e-10, what="rhs")
 
 
-# pins (1, 3.1, 6.1, 6.4): for a system the artificial flux eps_K grad u acts on every component with the eps of the
+# pins: for a system the artificial flux eps_K grad u acts on every component with the eps of the
 # cell (Euler, the frozen sensor; lambda the smooth wave speed of the state at the cell points), against my dense
 # reference with C = 4, on straight and curved cells
 @pytest.mark.parametrize("name, p", [("hand2", 1), ("hand2", 2), ("hand2c", 1), ("hand3", 1)])
@@ -900,9 +897,9 @@ def test_artificial_residual_of_a_system(name, p):
     close(law.residual(U) - plain.residual(U), vol + fac, rtol=0, atol=1e-11, what="the artificial part of Euler")
 
 
-# pins (8.5, the developer contract of the private hooks): the context of a law with shock capturing is eps itself or
+# pins (the developer contract of the private hooks): the context of a law with shock capturing is eps itself or
 # an object with an .epsilon attribute, and the artificial term uses it (my dense reference with that eps); anything
-# else raises TypeError; without shock capturing a two-argument _viscous_context of 7b keeps working
+# else raises TypeError; without shock capturing a two-argument _viscous_context keeps working
 # catches: context-any
 def test_viscous_context_contract():
     import types
@@ -937,7 +934,7 @@ def test_viscous_context_contract():
           what="a two-argument _viscous_context without shock capturing")
 
 
-# pins (3.2.3, 6.1, 7.7): the frozen artificial operator (eps jumping between cells, boundary data inflow = 0 that
+# pins: the frozen artificial operator (eps jumping between cells, boundary data inflow = 0 that
 # differ from the state) is symmetric and negative semi-definite on straight meshes with boundaries
 # catches: eps-minus-both, eps-plus-both, boundary-lifting, av-boundary-flux
 @pytest.mark.parametrize("name, p", [("small-tri", 1), ("small-tri", 2), ("hand2", 2), ("small-tet", 1),
@@ -959,7 +956,7 @@ def test_frozen_operator_symmetric_negative(name, p):
     assert top < 1e-11 * scale, "positive eigenvalue %.3e (scale %.3e)" % (top, scale)
 
 
-# pins (3.2.1, 6.9 item 9): Euler with shock capturing in a closed box of slip walls: the mass and energy integrals of
+# pins: Euler with shock capturing in a closed box of slip walls: the mass and energy integrals of
 # rhs vanish to round-off, and integral(rhs) equals the one without shock capturing in every component (the artificial
 # term is in divergence form and passes nothing through the boundary); also for a scalar law with inflow
 # catches: av-boundary-flux
@@ -983,7 +980,7 @@ def test_conservation(D, p, riemann):
           atol=1e-12 * float(law.integral(law.rhs(Us).abs())), what="scalar integral with inflow")
 
 
-# pins (6.1, 6.10, 7.4): physical and artificial terms together: the artificial part of CompressibleNavierStokes
+# pins: physical and artificial terms together: the artificial part of CompressibleNavierStokes
 # (no-slip walls, adiabatic and isothermal) equals that of CompressibleEuler (slip walls) for the same state (it uses
 # grad_h u + L_int only and nothing on the boundary, whatever the boundary conditions); a closed box of adiabatic walls
 # at rest keeps mass and energy; LinearAdvection(diffusion) likewise
@@ -1012,7 +1009,7 @@ def test_with_physical_viscous_terms(D, p):
           what="the artificial part of an advection-diffusion law")
 
 
-# pins (7.4, 1 constraint 2): Navier-Stokes with shock capturing (both terms active, L_bnd added out of place):
+# pins: Navier-Stokes with shock capturing (both terms active, L_bnd added out of place):
 # the derivative of a function of rhs along a direction against central differences, and a finite second derivative
 @pytest.mark.parametrize("p", [1, 2])
 def test_navier_stokes_with_shock_capturing_gradients(p):
@@ -1043,7 +1040,7 @@ def _law_kinds(V):
     }
 
 
-# pins (7.4, 7b 6.5 / 7.4): with shock capturing the fused residual equals the sum of the split methods, and a class
+# pins: with shock capturing the fused residual equals the sum of the split methods, and a class
 # that overrides volume_residual (no fused path) gets the same residual
 # catches: fused-only
 @pytest.mark.parametrize("kind", ["euler", "navier_stokes", "advection_diffusion", "advection"])
@@ -1087,7 +1084,7 @@ def _only_boundary_flux_class():
     return OnlyBoundaryFlux
 
 
-# pins (6.1, 7.4): a law that overrides only boundary_flux (no boundary state) works with shock capturing; the default
+# pins: a law that overrides only boundary_flux (no boundary state) works with shock capturing; the default
 # wave speed of the scaling is cell_speed (here the default sqrt(D) max_d max_speed(u, e_d)); the artificial part is
 # the dense reference
 @pytest.mark.parametrize("name, p", [("hand2", 1), ("hand3", 2)])
@@ -1112,7 +1109,7 @@ def test_law_with_only_a_boundary_flux(name, p):
 
 
 # ======================================================================================
-# 7.2, 7b: the time step
+# the time step
 # ======================================================================================
 def _time_step_case(kind, p, penalty):
     """(law, U, lambda_K [E], nu_K [E], eps_K [E] before eps~) on the hand mesh of three cells: the large cell 2 hot,
@@ -1163,7 +1160,7 @@ def _time_step_case(kind, p, penalty):
     return law, U, lam, nu_k, eps
 
 
-# pins (7.2, 7b 6.3 / 7.6): time_step = cfl min_K 1 / (lambda_K s_K + c_v max(1, eta / (D + 1)) (nu_K + eps~_K) s_K^2)
+# pins: time_step = cfl min_K 1 / (lambda_K s_K + c_v max(1, eta / (D + 1)) (nu_K + eps~_K) s_K^2)
 # with eps~_K = max(eps_K, eps of the facet neighbours); for inviscid laws too (nu = 0), with the scaling by the penalty
 # catches: dt-no-eps, dt-eps-no-tilde
 @pytest.mark.parametrize("kind, p, penalty", [("advection", 1, None), ("advection", 2, 9.0),
@@ -1184,7 +1181,7 @@ def test_time_step_formula(kind, p, penalty):
     assert float(S.viscous_time_step(h, lam, nu, 0 * eps, p, D, eta, c_v, 0.37)) > 1.05 * float(ref)
 
 
-# pins (7.2): strength = 0 gives the time step of the law without shock capturing
+# pins: strength = 0 gives the time step of the law without shock capturing
 def test_time_step_with_zero_strength():
     V = L.space("tri", 2)
     U = L.euler_state(V, seed=900)
@@ -1194,7 +1191,7 @@ def test_time_step_with_zero_strength():
 
 
 # ======================================================================================
-# 1 constraint 2, 6.3, 6.4, 7.3, 7.5: finite values and derivatives
+# finite values and derivatives
 # ======================================================================================
 def _degenerate_states(V, dtype):
     D, p = V.dim, V.degree
@@ -1206,7 +1203,7 @@ def _degenerate_states(V, dtype):
     return [(name, U.to(dtype)) for name, U in states]
 
 
-# pins (1 constraint 2, 6.3, 7.5): values and first and second derivatives of sensor, viscosity and rhs are finite for
+# pins: values and first and second derivatives of sensor, viscosity and rhs are finite for
 # zero, constant, low-degree and random states, in float64 and float32; zero states give s = log10(r_min) (-16, -12)
 # and eps = 0, constant and low-degree states s far below any threshold and eps = 0
 # catches: delta-missing, delta-numerator, ramp-where
@@ -1229,7 +1226,7 @@ def test_degenerate_states_are_finite(D, p, dtype):
             assert bool((e == 0).all()), name
 
 
-# pins (6.4, 6.10, 1 constraint 2): Euler at a gas at rest and at the Sod initial state: values, first and second
+# pins: Euler at a gas at rest and at the Sod initial state: values, first and second
 # derivatives of sensor, viscosity and rhs are finite (the wave speed of the scaling is smooth at v = 0); eps > 0 at
 # the Sod state
 # catches: euler-vector-norm (vector_norm at v = 0: first derivative 0, second NaN)
@@ -1250,7 +1247,7 @@ def test_euler_derivatives_at_rest_and_sod(D, p):
     assert float(law.viscosity(states[1][1]).max()) > 0
 
 
-# pins (7.3): LinearAdvection(velocity=nn.Parameter(zeros)) with shock capturing: lambda = sqrt(|a|^2 + tau^2) with tau
+# pins: LinearAdvection(velocity=nn.Parameter(zeros)) with shock capturing: lambda = sqrt(|a|^2 + tau^2) with tau
 # = 1e-12 (float64) / 1e-6 (float32), so eps = c theta h tau / p; first and second derivatives (state, velocity) finite
 # catches: advection-vector-norm
 @pytest.mark.parametrize("dtype", [torch.float64, torch.float32])
@@ -1297,7 +1294,7 @@ def _objective(law, U, seed):
     return lambda: (law.viscosity(U) * w).sum() + (law.rhs(U) * W).sum()
 
 
-# pins (2.1, 6.6, 6.10, 7.7, 8.3): gradients of a function of viscosity and rhs with respect to strength (also at 0
+# pins: gradients of a function of viscosity and rhs with respect to strength (also at 0
 # with one sweep: the sweep acts on theta h lambda / p and the strength multiplies last, so eps and rhs are affine in
 # the strength and the derivative at 0 is J(1) - J(0)), threshold, width and threshold_offset, as nn.Parameters,
 # against central finite differences (fields inside the ramp)
@@ -1314,7 +1311,7 @@ def test_parameter_gradients(name):
         del kwargs["threshold"]
         kwargs["threshold_offset"] = -s0 - 4 * math.log10(2)
     if name == "strength_at_zero":
-        kwargs["strength"] = 0.0                               # with the sweep: strength last (8.3)
+        kwargs["strength"] = 0.0                               # with the sweep: strength last
     key = "strength" if name == "strength_at_zero" else name
     param = nn.Parameter(torch.tensor(float(kwargs[key]), dtype=DT))
     kwargs[key] = param
@@ -1343,7 +1340,7 @@ def test_parameter_gradients(name):
     assert abs(float(g) - fd) < 1e-6 * max(1.0, abs(fd)), (float(g), fd)
 
 
-# pins (2.1, 6.10): gradients with respect to the points (h_K, the residual) against finite differences
+# pins: gradients with respect to the points (h_K, the residual) against finite differences
 # catches: eps-detached
 def test_points_gradient():
     V = L.space("tri", 1)
@@ -1371,7 +1368,7 @@ def test_points_gradient():
     assert float(ge.abs().max()) > 0, "eps does not depend on the points"
 
 
-# pins (4 test 8, 6.10): the gradient of a function of the state after three SSPRK3 steps of a smooth flow with the
+# pins: the gradient of a function of the state after three SSPRK3 steps of a smooth flow with the
 # shock capturing on (every cell inside the ramp) against central finite differences: initial state and strength
 # catches: eps-detached
 def test_gradient_through_time_steps():
@@ -1407,9 +1404,9 @@ def test_gradient_through_time_steps():
 
 
 # ======================================================================================
-# 6.6, 7.6: module state
+# module state
 # ======================================================================================
-# pins (2.1, 6.6, 7.6): one instance serving two laws of different degrees (tables on the laws), sharing (assigning
+# pins: one instance serving two laws of different degrees (tables on the laws), sharing (assigning
 # the strength changes both), state_dict keys (present, unchanged by calls), deepcopy and pickling (an independent
 # copy), casts (casting one law casts the shared buffers; the other law converts out of place), load_state_dict with
 # and without assign=True keeps the kind of each value (buffer, parameter)
@@ -1463,7 +1460,7 @@ def test_module_state():
         bad.viscosity(U2)
 
 
-# pins (7.6): buffers are created outside inference mode: an instance made (or assigned) under inference_mode serves
+# pins: buffers are created outside inference mode: an instance made (or assigned) under inference_mode serves
 # autograd later; a call under inference_mode followed by autograd works
 # catches: inference-buffers
 def test_inference_mode():
@@ -1484,7 +1481,7 @@ def test_inference_mode():
     close(law.viscosity(U), e0, rtol=1e-12)
 
 
-# pins (4 test 8): batched states equal a loop (sensor, viscosity, rhs; time_step the minimum over the batch)
+# pins: batched states equal a loop (sensor, viscosity, rhs; time_step the minimum over the batch)
 @pytest.mark.parametrize("kind", ["euler", "advection"])
 def test_batched_states_equal_a_loop(kind):
     V = L.space("tri", 2)
@@ -1502,7 +1499,7 @@ def test_batched_states_equal_a_loop(kind):
     close(law.viscosity(U[:2].reshape(1, 2, *U.shape[1:])), law.viscosity(U[:2])[None], rtol=1e-12)
 
 
-# pins (4 test 8, 6.10): empty meshes (no cell): sensor and viscosity [..., 0], rhs zeros, time_step inf, for a scalar
+# pins: empty meshes (no cell): sensor and viscosity [..., 0], rhs zeros, time_step inf, for a scalar
 # law and Euler, 2-D and 3-D
 @pytest.mark.parametrize("D", [2, 3])
 def test_empty_mesh(D):
@@ -1516,9 +1513,9 @@ def test_empty_mesh(D):
         assert math.isinf(float(law.time_step(U)))
 
 
-# pins (4 test 8): CUDA equals the CPU (sensor, viscosity, rhs, time_step and a gradient); with deterministic
-# algorithms requested, viscosity and its backward use no operation without a deterministic implementation (6.5)
-# (scatter_reduce(amax) is not flagged on CUDA by torch 2.12, so the planted scatter_reduce sweep stays unseen)
+# pins: CUDA equals the CPU (sensor, viscosity, rhs, time_step and a gradient); with deterministic
+# algorithms requested, viscosity and its backward use no operation without a deterministic implementation
+# (torch 2.12 does not flag scatter_reduce(amax) on CUDA, so a viscosity sweep written with it would pass unseen)
 @pytest.mark.skipif(not CUDA, reason="needs CUDA")
 @pytest.mark.parametrize("kind", ["euler", "advection"])
 def test_cuda_matches_cpu(kind):
