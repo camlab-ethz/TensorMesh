@@ -14,18 +14,25 @@
   fields of the degrees where the canonical interpolants commute, and up to the interpolation error otherwise;
 * weak operators assembled from forms equal the mass matrices times the maps (B = M G, ...), and the stiffness
   matrices are G^T M G, C^T M C, D^T M D;
-* dtype, device, differentiability of the divergence in the points, and the errors.
+* the geometry of the scalar maps: degenerate cells raise, thin curved cells are rejected, straight (also thin,
+  translated and reversed) higher-order cells are accepted;
+* dtype (float32 meshes with float64 results, complex results), device, differentiability of the divergence in the
+  points (also after a first use under inference mode), essential flags, family subclasses, and the errors.
 """
 import itertools
 
+import meshio
 import numpy as np
 import pytest
 import scipy.sparse
 import torch
 
+from tensormesh import Mesh
 from tensormesh.mesh import structured_box
 from tensormesh.space import (FunctionSpace, SpaceAssembler, SpaceField, discrete_curl, discrete_derivative,
                               discrete_divergence, discrete_gradient, discrete_rot)
+from tensormesh.space.families import N1curlFamily
+from tensormesh.sparse import SparseMatrix
 
 from . import _reference as R
 
@@ -57,6 +64,54 @@ def relative(actual, expected):
 def maxabs(M):
     """The largest absolute entry of a scipy sparse matrix (0 for an empty one)."""
     return float(abs(M).max()) if M.nnz else 0.0
+
+
+def entrywise_ratio(B, A):
+    """max over the entries of |(B A)_ij| / (|B| |A|)_ij: the round-off of every entry of the product relative to
+    the sum of the magnitudes it cancels (a local defect does not hide behind global norms)."""
+    b, a = csr(B), csr(A)
+    assert np.isfinite(b.data).all() and np.isfinite(a.data).all()
+    P = abs(b @ a).tocoo()
+    if P.nnz == 0:
+        return 0.0
+    Q = np.asarray((abs(b) @ abs(a)).tocsr()[P.row, P.col]).ravel()
+    assert bool((Q[P.data > 0] > 0).all())
+    return float((P.data / np.where(Q > 0, Q, 1.0)).max())
+
+
+def one_cell(D, order, transform, dtype=DT):
+    """One cell of ``order`` on the reference simplex (its nodes those of ``get_basis(order)``, the node order of
+    the element type), the nodes then moved by ``transform`` in ``dtype`` (after the reader's check of the node
+    order, which a degenerate cell would fail)."""
+    nodes = R.cell_class(D).get_basis(order, DT).clone().numpy()                  # Mesh may share the array
+    mesh = Mesh(meshio.Mesh(nodes, [(R.ELEMENT_TYPE[D, order], np.arange(nodes.shape[0])[None, :])]))
+    mesh = mesh.to(dtype=dtype)
+    with torch.no_grad():
+        mesh.points.copy_(transform(mesh.points.clone()))
+    return mesh
+
+
+def thin(D, thickness, shift=0.0):
+    """The affine map of R.grid_mesh (AFFINE[D]) followed by a squeeze of the last coordinate and a shift."""
+    A, b = R.AFFINE[D]
+    S = np.eye(D)
+    S[-1, -1] = thickness
+    return S @ A, b + shift
+
+
+def scalar_maps(mesh, k):
+    """(function, source, target) of the divergence and, in 2-D, the scalar curl, from degree k."""
+    V, W, Q, U = spaces(mesh, k)
+    out = [(discrete_divergence, Q, U)]
+    if mesh.entities.dim == 2:
+        out.append((discrete_curl, W, U))
+    return out
+
+
+def direct(source, q, order):
+    """The derivative of the scalar maps at the quadrature points of the evaluator: div (RT) or the 2-D curl."""
+    ev = source.evaluator(order)
+    return ev.div(q) if source.family.name == "RT" else ev.curl(q)
 
 
 class Polynomial:
@@ -202,6 +257,40 @@ def test_lowest_order_maps_are_incidences(name):
         assert int((scaled.abs() > 0.5).sum()) == int((cells >= 0).sum())
 
 
+# catches: a lowest-order divergence with the wrong sign on some facet-cell pair (magnitudes and totals agree): the
+# entry of cell K and facet f is +1 / |K| where the canonical normal of f (N_c = (t_2, -t_1) in 2-D, t_1 x t_2 in
+# 3-D, over its vertices in ascending id) points out of K, away from the vertex of K opposite f, and -1 / |K|
+# otherwise; built from the coordinates alone, on meshes with both signs of det J
+@pytest.mark.parametrize("name", ["ho-tet", "gen-tet", "tet", "ho-tri", "gen-tri", "tri"])
+def test_lowest_order_divergence_is_the_signed_outward_flux(name):
+    mesh = R.fixture(name)
+    ent = mesh.entities
+    D = ent.dim
+    Q, U = FunctionSpace(mesh, "RT", 1), FunctionSpace(mesh, "DG", 0)
+    points = mesh.points.detach().cpu().to(DT)
+    corners = mesh.elements().cpu()[:, :D + 1]
+    X = points[corners]                                                       # [E, D + 1, D]
+    volume = torch.linalg.det(X[:, 1:] - X[:, :1]).abs() / (2 if D == 2 else 6)
+    facets = ent.facets.cpu()                                                 # [n_facet, D] point ids
+    ranked = torch.gather(facets, 1, torch.argsort(ent.vertex_g2l.cpu()[facets], dim=1))
+    P = points[ranked]                                                        # vertices in ascending id
+    t = P[:, 1:] - P[:, :1]
+    normal = torch.stack([t[:, 0, 1], -t[:, 0, 0]], -1) if D == 2 else torch.linalg.cross(t[:, 0], t[:, 1])
+    expected = torch.zeros(ent.n_cell, Q.n_dofs, dtype=DT)
+    dof = Q.entity_dofs(D - 1)[:, 0]
+    for side in (0, 1):
+        K = ent.facet_cells.cpu()[:, side]
+        f = torch.nonzero(K >= 0).reshape(-1)
+        K = K[f]
+        opposite = ~(corners[K][:, :, None] == facets[f][:, None, :]).any(-1)      # [n, D + 1]
+        assert bool((opposite.sum(1) == 1).all())
+        x_opp = X[K][opposite]                                                # [n, D]
+        out = torch.sign(((P[f].mean(1) - x_opp) * normal[f]).sum(-1))
+        expected[K, dof[f]] = out / volume[K]
+    actual = discrete_divergence(Q, U).to_dense()
+    assert torch.allclose(actual, expected, rtol=1e-12, atol=0.0)
+
+
 # ======================================================================================
 # complex property and essential conditions
 # ======================================================================================
@@ -214,7 +303,15 @@ def _chains(mesh, k, essential=None):
             [discrete_rot(V, Q, essential=essential), discrete_divergence(Q, U, essential=essential)]]
 
 
-# catches: C G != 0 or D C != 0 (a wrong sign or scale of a single block shows up at round-off level times 1e10)
+#: round-off budgets of the products of the complex, in units of eps: the entries of the reference blocks carry the
+#: conditioning of the moment bases, which grows with k (measured: global Frobenius ratios up to 3.5e-18, 8.8e-17,
+#: 2.2e-16, 1.8e-15 and entrywise ratios up to 0.2, 19, 495, 2.6e4 eps for k = 1 .. 4; about 50 to 150 times less)
+FROBENIUS_BUDGET = {k: 3e-17 * 10 ** k / 2.220446049250313e-16 for k in (1, 2, 3, 4)}
+ENTRYWISE_BUDGET = {k: 20 * 50 ** (k - 1) for k in (1, 2, 3, 4)}
+
+
+# catches: C G != 0 or D C != 0: a wrong sign or scale of a single block, also where the global Frobenius norms
+# would hide it (every entry of the product is checked against the magnitudes it cancels), and non-finite entries
 @pytest.mark.parametrize("k", [1, 2, 3, 4])
 @pytest.mark.parametrize("name", ["ho-tet", "gen-tet", "ho-tet10c", "ho-tri", "gen-tri"])
 @pytest.mark.parametrize("essential", [None, True, "some"])
@@ -225,13 +322,16 @@ def test_complex_property(name, k, essential):
     chains = _chains(mesh, k, essential) if not R.is_curved(name) else \
         [[discrete_gradient(*spaces(mesh, k)[:2], essential=essential),
           discrete_curl(*spaces(mesh, k)[1:3], essential=essential)]]
-    worst = 0.0
+    eps = torch.finfo(DT).eps
+    worst, worst_entry = 0.0, 0.0
     for chain in chains:
         for A, B in zip(chain[:-1], chain[1:]):
-            ratio = product_ratio(B, A)
-            worst = max(worst, ratio)
-            assert ratio < 1e-13 * 10 ** (k - 1), (k, ratio)
-    print("[measure] %s k=%d essential=%s: max ||B A||_F / (||B||_F ||A||_F) = %.1e" % (name, k, essential, worst))
+            ratio, entry = product_ratio(B, A), entrywise_ratio(B, A)
+            worst, worst_entry = max(worst, ratio), max(worst_entry, entry)
+            assert ratio < FROBENIUS_BUDGET[k] * eps, (k, ratio)
+            assert entry < ENTRYWISE_BUDGET[k] * eps, (k, entry / eps)
+    print("[measure] %s k=%d essential=%s: max ||B A||_F / (||B||_F ||A||_F) = %.1e, entrywise %.1f eps"
+          % (name, k, "some" if isinstance(essential, torch.Tensor) else essential, worst, worst_entry / eps))
 
 
 # catches: a restriction that is not a subcomplex (a free column of the source reaching a removed row of the target),
@@ -242,6 +342,8 @@ def test_restriction_to_free_dofs(name, k):
     mesh = R.fixture(name)
     V, W, Q, U = spaces(mesh, k)
     pairs = [(V, W), (W, Q if mesh.entities.dim == 3 else U)]
+    if mesh.entities.dim == 2:
+        pairs.append((V, Q))                                         # rot
     if not R.is_curved(name):
         pairs.append((Q, U))
     facets = mesh.entities.boundary_facets.cpu()
@@ -297,11 +399,13 @@ def test_cohomology_dimensions_are_betti_numbers(name, k, essential):
     # by Poincare-Lefschetz duality those of the domain in reverse order (H^0 = 0, ..., the constants in H^D)
     expected = list(betti[::-1]) if essential else list(betti)
     for chain in _chains(mesh, k, essential):
+        for A, B in zip(chain[:-1], chain[1:]):                     # the rank subtraction needs B A = 0
+            assert product_ratio(B, A) < FROBENIUS_BUDGET[k] * torch.finfo(DT).eps
         assert _cohomology(chain) == expected, (name, k, essential, [A.shape for A in chain])
 
 
 # catches: the curl and the divergence on a periodic mesh (entities of the quotient): the 3-torus has the Betti
-# numbers 1, 3, 3, 1
+# numbers 1, 3, 3, 1; only the last two groups are checked, periodic "Lagrange" is not available
 @pytest.mark.parametrize("k", [1, 2])
 def test_periodic_cube_cohomology(k):
     mesh = structured_box((0, 0, 0), (1, 1, 1), cells=3)
@@ -316,9 +420,10 @@ def test_periodic_cube_cohomology(k):
 # ======================================================================================
 # commuting diagrams
 # ======================================================================================
-# catches: interpolants that do not commute where they must: G I f = I grad f for f of degree <= k (any f at k = 1),
-# C I E = I curl E for E of degree k + 1 (canonical Nedelec and Raviart-Thomas moments), D I F = I div F for F of
-# degree k (div F in DG k - 1, div I F its L2 projection); 2-D likewise with rot and the scalar curl
+# catches: interpolants that do not commute where they must, on affine meshes and for polynomials the moment rules
+# integrate exactly: G I f = I grad f for f of degree <= k, C I E = I curl E for E of degree k + 1 (canonical
+# Nedelec and Raviart-Thomas moments), D I F = I div F for F of degree k (div F in DG k - 1, div I F its L2
+# projection); 2-D likewise with rot and the scalar curl
 @pytest.mark.parametrize("k", [1, 2, 3, 4])
 @pytest.mark.parametrize("name", ["ho-tet", "gen-tet", "ho-tri", "gen-tri"])
 def test_commuting_diagrams_for_polynomials(name, k):
@@ -339,7 +444,9 @@ def test_commuting_diagrams_for_polynomials(name, k):
         assert relative(actual, expected) < 1e-11
 
 
-# catches: a gradient that is not the edge difference of the nodal values at k = 1 (exact for any function there)
+# catches: a gradient that is not the edge difference of the nodal values at k = 1: G I f is the difference of the
+# end values of f along every edge, and I grad f its circulation computed by the moment rule of the edge, so the two
+# agree up to the quadrature error of that rule (small for this f; a rapidly varying f differs by much more)
 def test_lowest_order_gradient_commutes_for_smooth_functions():
     mesh = R.fixture("ho-tet10c")
     V, W = FunctionSpace(mesh, "Lagrange", 1), FunctionSpace(mesh, "N1curl", 1)
@@ -347,7 +454,7 @@ def test_lowest_order_gradient_commutes_for_smooth_functions():
     def fn(x):
         return torch.sin(2 * x[:, 0]) * torch.exp(x[:, 1]) + x[:, 2] ** 3
 
-    # the circulation of grad f along a (curved) edge is f(end) - f(start), whatever the moment rule
+    # the circulation of grad f along a (curved) edge is f(end) - f(start), up to the quadrature error of the rule
     G = discrete_gradient(V, W)
     circulation = W.interpolate(lambda x: torch.stack([2 * torch.cos(2 * x[:, 0]) * torch.exp(x[:, 1]),
                                                        torch.sin(2 * x[:, 0]) * torch.exp(x[:, 1]),
@@ -411,6 +518,7 @@ def test_weak_operators_are_mass_times_maps(name, k):
             return diva * d
         Dm = csr(discrete_divergence(Q, U))
         pairs.append((_block(div_form, Q, U, order), M_U @ Dm))
+        stiffness.append((_div_div(Q, order), Dm.T @ M_U @ Dm))
         if D == 2:
             def curl2_form(self, curla, d):
                 return curla * d
@@ -424,6 +532,13 @@ def _grad_grad(space, order):
     def form(self, grada, gradb):
         return (grada * gradb).sum()
     cls = type("Stiffness", (SpaceAssembler,), {"fields": [SpaceField("a", "b")], "forward": form})
+    return csr(cls.from_spaces({"a": space}, quadrature_order=order)())
+
+
+def _div_div(space, order):
+    def form(self, diva, divb):
+        return diva * divb
+    cls = type("DivDiv", (SpaceAssembler,), {"fields": [SpaceField("a", "b")], "forward": form})
     return csr(cls.from_spaces({"a": space}, quadrature_order=order)())
 
 
@@ -504,3 +619,193 @@ def test_errors():
         discrete_derivative(W2, Q2)                                  # the 2-D curl goes to DG
     with pytest.raises(KeyError):
         discrete_gradient(V2, W2, essential="no such side set")
+
+
+# ======================================================================================
+# geometry of the scalar maps
+# ======================================================================================
+# catches: an affine check whose tolerance follows a global scale of the cell (its largest Jacobian entry), so that
+# a thin cell curved across its thickness passes and the scalar maps return 1 / det J at the centroid where det J
+# varies by about 20 % (8 to 13 % errors before): meshes of thin curved P2 cells in float32 and float64
+@pytest.mark.parametrize("D", [2, 3])
+@pytest.mark.parametrize("dtype, thickness", [(torch.float32, 1e-3), (torch.float64, 1e-8)])
+def test_thin_curved_meshes_are_rejected(D, dtype, thickness):
+    mesh = R.grid_mesh(D, 2, seed=31 + D, curved=True, affine=thin(D, thickness)).to(dtype=dtype)
+    for fn, source, target in scalar_maps(mesh, 1):
+        with pytest.raises(ValueError, match="curved"):
+            fn(source, target)
+
+
+# catches: the same for a single thin cell curved across its thickness, F(r, s) = (r, c s (1 + a r)) and its 3-D
+# analogue: c = 1e-3, a = 0.25 in float32 (det J varies by 25 %) and c = 1e-8, a = 1 in float64
+@pytest.mark.parametrize("D", [2, 3])
+@pytest.mark.parametrize("dtype, c, a", [(torch.float32, 1e-3, 0.25), (torch.float64, 1e-8, 1.0)])
+def test_a_thin_curved_cell_is_rejected(D, dtype, c, a):
+    def squeeze(x):
+        y = x.clone()
+        y[:, -1] = c * x[:, -1] * (1 + a * x[:, 0])
+        return y
+    mesh = one_cell(D, 2, squeeze, dtype)
+    for fn, source, target in scalar_maps(mesh, 1):
+        with pytest.raises(ValueError, match="curved"):
+            fn(source, target)
+
+
+# catches: an affine check that rejects straight cells, or scalar maps that are wrong on them: thin (1e-2 in
+# float32, 1e-6 in float64), sheared, translated (float64) and reversed cells of orders 2 to 4, where the maps must
+# be exact at every point up to the round-off of the thin geometry (100 eps / thickness)
+@pytest.mark.parametrize("D, order", [(2, 2), (2, 3), (3, 2), (3, 3), (3, 4)])
+@pytest.mark.parametrize("dtype, thickness, shift", [(torch.float32, 1e-2, 0.0), (torch.float64, 1e-6, 1.0)])
+def test_straight_higher_order_cells_are_accepted(D, order, dtype, thickness, shift):
+    mesh = R.grid_mesh(D, order, seed=41 + order, n=(2, 2) if D == 2 else (1,),
+                       affine=thin(D, thickness, shift)).to(dtype=dtype)
+    g = torch.Generator().manual_seed(order)
+    tol = 100 * torch.finfo(dtype).eps / thickness
+    for fn, source, target in scalar_maps(mesh, 2):
+        A = fn(source, target)
+        assert A.values.dtype == dtype and bool(torch.isfinite(A.values).all())
+        q = torch.randn(source.n_dofs, generator=g, dtype=DT).to(dtype)
+        assert relative(target.evaluator(6).value(A @ q), direct(source, q, 6)) < tol
+
+
+# catches: degenerate cells that put inf or nan into the scalar maps instead of raising as the evaluators do (a flat
+# simplex with distinct corners, also of order 1; a non-finite coordinate; a collapsed cell of order 2), and a
+# reversed cell (negative det J, a mirror image) taken for a degenerate one
+@pytest.mark.parametrize("D", [2, 3])
+def test_degenerate_cells_raise_and_reversed_cells_do_not(D):
+    def flat(x):
+        y = x.clone()
+        y[:, -1] = 0.0
+        return y
+
+    def nan(x):
+        y = x.clone()
+        y[0, 0] = float("nan")
+        return y
+
+    def collapsed(x):
+        return torch.zeros_like(x)
+
+    def mirrored(x):
+        y = x.clone()
+        y[:, 0] = -y[:, 0]
+        return y
+
+    for order, transform in ((1, flat), (1, nan), (2, flat), (2, nan), (2, collapsed)):
+        mesh = one_cell(D, order, transform)
+        for fn, source, target in scalar_maps(mesh, 1):
+            with pytest.raises(ValueError, match="zero or non-finite Jacobian determinant"):
+                fn(source, target)
+    g = torch.Generator().manual_seed(D)
+    for order in (1, 2):
+        mesh = one_cell(D, order, mirrored)
+        for fn, source, target in scalar_maps(mesh, 2):
+            A = fn(source, target)
+            q = torch.randn(source.n_dofs, generator=g, dtype=DT)
+            assert bool(torch.isfinite(A.values).all())
+            assert relative(target.evaluator(6).value(A @ q), direct(source, q, 6)) < 1e-12
+
+
+# catches: reference blocks first computed under torch.inference_mode and kept in the process-wide cache as
+# inference tensors, which break every later differentiable assembly in the process, on any mesh: with an empty
+# cache, a first use under inference mode, then the scalar maps of a fresh mesh must stay differentiable
+def test_a_first_use_under_inference_mode_keeps_autograd(monkeypatch):
+    from tensormesh.space import derham
+    monkeypatch.setattr(derham, "_BLOCKS", {})
+    for name in ("ho-tri", "ho-tet"):
+        with torch.inference_mode():
+            for fn, source, target in scalar_maps(R.fresh(name), 1):
+                fn(source, target)
+        mesh = R.fresh(name)
+        mesh.points.requires_grad_(True)
+        for fn, source, target in scalar_maps(mesh, 1):
+            (gradient,) = torch.autograd.grad(fn(source, target).values.square().sum(), mesh.points)
+            assert bool(torch.isfinite(gradient).all()) and float(gradient.abs().max()) > 0
+    assert derham._BLOCKS and not any(t.is_inference() for entry in derham._BLOCKS.values() for t in entry)
+
+
+# catches: a float64 result on a float32 mesh whose determinant or division is done in float32 (the float64
+# reference entries rounded to float32 first): on a cell with exactly representable corners and det J != 1, the
+# float64 maps of the float32 mesh equal those of the float64 mesh, and the products of the complex vanish to
+# float64 round-off
+@pytest.mark.parametrize("D", [2, 3])
+def test_float64_maps_of_a_float32_mesh(D):
+    scale = torch.tensor([1.0, 0.5, 0.25][:D])
+    meshes = [one_cell(D, 1, lambda x: x * scale.to(x.dtype), dtype) for dtype in (torch.float32, torch.float64)]
+    k = 4
+    maps = []
+    for mesh in meshes:
+        V, W, Q, U = spaces(mesh, k)
+        if D == 3:
+            chain = [discrete_curl(W, Q, dtype=DT), discrete_divergence(Q, U, dtype=DT)]
+        else:
+            chain = [discrete_gradient(V, W, dtype=DT), discrete_curl(W, U, dtype=DT),
+                     discrete_rot(V, Q, dtype=DT), discrete_divergence(Q, U, dtype=DT)]
+        maps.append(chain)
+    for A32, A64 in zip(*maps):
+        assert A32.values.dtype == DT
+        assert torch.allclose(A32.to_dense(), A64.to_dense(), rtol=1e-15, atol=0.0)
+    chain = maps[0]
+    pairs = [(chain[0], chain[1])] if D == 3 else [(chain[0], chain[1]), (chain[2], chain[3])]
+    for A, B in pairs:
+        assert product_ratio(B, A) < FROBENIUS_BUDGET[k] * torch.finfo(DT).eps     # 2.6e-9 in 3-D before
+
+
+# catches: complex dtypes refused, or giving other values than the real maps; complex results that do not compose
+# with a complex operator (G^T A G, as an auxiliary-space preconditioner of a complex problem needs)
+def test_complex_dtypes():
+    mesh = R.fixture("ho-tet")
+    V, W, Q, U = spaces(mesh, 2)
+    for fn, a, b in ((discrete_gradient, V, W), (discrete_curl, W, Q), (discrete_divergence, Q, U)):
+        real = fn(a, b)
+        for dtype in (torch.complex128, torch.complex64):
+            A = fn(a, b, dtype=dtype)
+            assert A.values.dtype == dtype and not bool(A.values.imag.any())
+            assert torch.equal(A.row_indices, real.row_indices) and torch.equal(A.col_indices, real.col_indices)
+            assert torch.allclose(A.values.real.to(DT), real.values, rtol=1e-7 if dtype == torch.complex64 else 0.0)
+    M = _mass(W, 4).tocoo()
+    z = 1.0 + 0.5j
+    A = SparseMatrix(torch.tensor(M.data * z), torch.tensor(M.row).long(), torch.tensor(M.col).long(), shape=M.shape)
+    G = discrete_gradient(V, W, dtype=torch.complex128)
+    Gr = csr(discrete_gradient(V, W))
+    expected = torch.tensor((z * (Gr.T @ M.tocsr() @ Gr)).toarray())
+    assert torch.allclose((G.T @ (A @ G)).to_dense(), expected, rtol=0.0, atol=1e-13 * float(expected.abs().max()))
+
+
+# catches: an essential flag given as numpy.bool_ or as a 0-d boolean tensor taken for a facet mask
+def test_essential_flags_of_numpy_and_torch():
+    mesh = R.fixture("ho-tet")
+    V, W = spaces(mesh, 1)[:2]
+    full, free = discrete_gradient(V, W), discrete_gradient(V, W, essential=True)
+    for flag, expected in ((np.bool_(True), free), (np.bool_(False), full), (torch.tensor(True), free),
+                           (torch.tensor(False), full)):
+        A = discrete_gradient(V, W, essential=flag)
+        assert A.shape == expected.shape and torch.equal(A.to_dense(), expected.to_dense())
+
+
+class ScaledN1curl(N1curlFamily):
+    """"N1curl" with every functional times ``s`` and the basis over ``s``: unisolvent, the DOFs scaled by s."""
+
+    def __init__(self, s):
+        self.s = s
+
+    def dual(self, cell, degree):
+        return [None if e is None else (e[0], e[1] * self.s) for e in super().dual(cell, degree)]
+
+    def tabulate(self, cell, degree, points):
+        return {key: value / self.s for key, value in super().tabulate(cell, degree, points).items()}
+
+
+# catches: reference blocks shared through the process-wide cache between two instances of a family subclass whose
+# parameters differ (the cache key sees the class and the degree only): G into the space of scale 2 must follow
+# its functionals
+def test_family_subclasses_do_not_share_cached_blocks():
+    mesh = R.fixture("ho-tet")
+    V = FunctionSpace(mesh, "Lagrange", 2)
+    u = V.interpolate(lambda x: x[:, 0] ** 2 + x[:, 1] * x[:, 2])
+    W1, W2 = FunctionSpace(mesh, ScaledN1curl(1.0), 2), FunctionSpace(mesh, ScaledN1curl(2.0), 2)
+    G1, G2 = discrete_gradient(V, W1), discrete_gradient(V, W2)
+    grad_u = W2.interpolate(lambda x: torch.stack([2 * x[:, 0], x[:, 2], x[:, 1]], dim=-1))
+    assert relative(G2 @ u, grad_u) < 1e-12
+    assert relative(G2 @ u, 2.0 * (G1 @ u)) < 1e-14
+    assert torch.equal(G1.to_dense(), discrete_gradient(V, FunctionSpace(mesh, "N1curl", 2)).to_dense())

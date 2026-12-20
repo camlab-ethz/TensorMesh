@@ -21,6 +21,7 @@ import json
 import multiprocessing as mp
 import os
 import platform
+import queue as queues
 import resource
 import statistics
 import sys
@@ -105,6 +106,20 @@ def run_case(n, degree, name, device, dtype, repeats, queue):
         queue.put(f"{type(error).__name__}: {error}")
 
 
+def wait_for(process, queue, poll=5.0):
+    """The record that ``process`` puts on ``queue``, or an error message if it exits without one (killed, for
+    example for lack of memory), instead of waiting for ever."""
+    while True:
+        try:
+            return queue.get(timeout=poll)
+        except queues.Empty:
+            if not process.is_alive():
+                try:
+                    return queue.get(timeout=poll)              # put just before the process exited
+                except queues.Empty:
+                    return f"the process exited with code {process.exitcode} without a result"
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--n", type=int, nargs="+", default=[8, 16], help="cells per axis of the cube")
@@ -132,7 +147,7 @@ def main(argv=None):
                 process = context.Process(target=run_case,
                                           args=(n, degree, name, args.device, dtype, args.repeats, queue))
                 process.start()
-                r = queue.get()
+                r = wait_for(process, queue)
                 process.join()
                 if isinstance(r, str):
                     print(f"{n:4d} {'':8} {degree:2d} {name:>3}  failed: {r}")

@@ -41,27 +41,49 @@ quantities, so their values are polynomials of degree ``k - 1`` only where
 ``det J`` is constant: they are assembled on meshes of affine cells (every
 straight mesh, and higher-order meshes whose cells are straight) and raise
 :class:`ValueError` on curved ones, where the derivative is not in the
-``"DG"`` space (it is a polynomial over ``det J``).
+``"DG"`` space (it is a polynomial over ``det J``). A cell of a
+higher-order mesh is affine when, in its own coordinates, its Jacobian is
+the same at every node of the geometry up to the round-off that the
+precision of ``mesh.points`` allows at its size and position; degenerate
+cells (a zero or non-finite ``det J``, also on meshes of order 1) and cells
+whose Jacobian the precision of the points cannot resolve raise
+:class:`ValueError` as well. The determinant and the division are done in
+the precision of the points promoted with the requested ``dtype``.
 
 *Complex property.* ``C @ G``, ``D @ C`` (3-D) and the 2-D products vanish to
 round-off, and with ``essential`` the matrices restricted to the free DOFs
 form the complex with essential (homogeneous Dirichlet) conditions: the
-derivative of a source function that vanishes on the closure of the
-selected facets vanishes there too, so no free column reaches a removed row.
-The dimensions of the cohomology of both complexes are the Betti numbers of
-the domain (without conditions) and of the domain relative to its boundary
-(with conditions on the whole boundary).
+derivative of a source function whose trace vanishes on the selected facets
+(the value for ``"Lagrange"``, the tangential trace for ``"N1curl"``, the
+normal trace for ``"RT"``) has a vanishing trace there too, so no free
+column reaches a removed row. The conditions fix traces, not derivatives:
+the normal derivative of a ``"Lagrange"`` function that vanishes on a facet
+need not vanish there. For spaces of matching degrees (``k``, ``k``, ``k``,
+``k - 1``) whose DOFs all belong to cells, the dimensions of the cohomology
+of both complexes are the Betti numbers of the domain (without conditions)
+and of the domain relative to its boundary (with conditions on the whole
+boundary). On a mesh with points that no cell uses, ``"Lagrange"`` of the
+mesh order keeps a DOF at each of them (see
+:class:`~tensormesh.space.FunctionSpace`), which gives a zero column of
+``G`` and is not marked by ``boundary_dofs``: leave those DOFs out of
+topological counts and of auxiliary-space solvers.
 
 *Commuting diagrams.* The DOFs of ``"N1curl"`` and ``"RT"`` are the moments
 of Nédélec (1980) and of Raviart and Thomas (1977), whose interpolants
 commute with the derivatives: ``discrete_curl(W, Q) @ W.interpolate(E)`` is
 ``Q.interpolate(curl E)`` up to the quadrature error of the moments (to
-round-off for polynomial fields of degree ``<= k + 1``), and
+round-off on affine cells for polynomial fields of degree ``<= k + 1``), and
 ``discrete_divergence(Q, U) @ Q.interpolate(F)`` is the L2 projection of
-``div F`` onto ``"DG"`` ``k - 1``. ``"Lagrange"`` and ``"DG"`` interpolate at
-nodes, so ``G @ V.interpolate(u)`` equals ``W.interpolate(grad u)`` for ``u``
-of degree ``<= k`` (any ``u`` at ``k = 1``), and differs from it by the
-interpolation error otherwise.
+``div F`` onto ``"DG"`` ``k - 1`` up to the same quadrature error.
+``"Lagrange"`` and ``"DG"`` interpolate at nodes, so ``G @
+V.interpolate(u)`` equals ``W.interpolate(grad u)`` for ``u`` of degree
+``<= k`` on affine cells (``u`` whose pull-back has degree ``<= k`` on
+curved ones), up to the quadrature error of the moments of
+``W.interpolate``, and differs from it by the interpolation error
+otherwise. Even at ``k = 1``, where ``G @ V.interpolate(u)`` is the
+difference of the end values of ``u`` along each edge, ``W.interpolate(grad
+u)`` computes that circulation with the moment rule of the edge, exactly
+only for ``u`` the rule integrates exactly.
 
 The matrices are what the auxiliary-space preconditioners of Hiptmair and Xu
 (2007) and of Kolev and Vassilevski (2009, 2012) take as the discrete
@@ -74,6 +96,7 @@ target functionals to the values of the source basis.
 import math
 from typing import Dict, Optional, Tuple
 
+import numpy as np
 import torch
 
 from ..sparse import SparseMatrix
@@ -92,8 +115,22 @@ _FAMILIES = (("Lagrange", LagrangeFamily), ("N1curl", N1curlFamily), ("RT", RTFa
 
 #: the kept entries ``(rows, columns, values)`` of the reference blocks, keyed by the families, degrees, cell,
 #: operator, entity dimension, embedding and orientation code; the shipped families are stateless, so a block
-#: computed for one mesh serves every mesh
+#: computed for one mesh serves every mesh. Only the exact shipped family classes use it (a subclass may carry
+#: parameters that the key does not see), and the blocks are built outside inference mode.
 _BLOCKS: Dict[tuple, Tuple[torch.Tensor, torch.Tensor, torch.Tensor]] = {}
+
+_SHIPPED = (LagrangeFamily, N1curlFamily, RTFamily, DGFamily)
+
+#: the real dtype of the entries of a complex result
+_COMPLEX = {torch.complex64: torch.float32, torch.complex128: torch.float64}
+
+#: the affine check of a higher-order mesh works on this many cells at a time
+_AFFINE_CHUNK = 16384
+
+#: a cell is affine where its Jacobian varies, in its own coordinates, by at most this multiple of the worst-case
+#: round-off of a Jacobian computed from coordinates rounded to the precision of ``mesh.points`` (straight meshes of
+#: orders 2 and 3 in float32 and float64 measure at most 0.2 times that round-off)
+_AFFINE_SAFETY = 4.0
 
 
 def _family_name(space) -> Optional[str]:
@@ -169,42 +206,112 @@ def _reference_block(source, target, op: str, d: int, loc: Tuple[int, ...], code
     return torch.einsum("iqs,qbs->ib", weights.reshape(k, n_q, -1), g.reshape(n_q, nb, -1))
 
 
-def _determinants(target) -> torch.Tensor:
-    """``det J_K`` of every cell of an affine mesh, in the dtype and on the device of ``mesh.points``.
+def _check_affine(cell, order: int, points: torch.Tensor, elements: torch.Tensor) -> None:
+    r"""Raise :class:`ValueError` unless every cell of the order-``order`` mesh is affine to round-off.
 
-    Raises ``ValueError`` if a cell of a higher-order mesh is curved (its Jacobian differs between the
-    nodes of the geometry by more than ``sqrt(eps)`` of its size).
+    The Jacobian ``J`` of a cell is a polynomial of degree ``order - 1``,
+    so it is constant iff it takes one value at the nodes of the geometry
+    (unisolvent for degree ``order``). The check is made in float64 and in
+    the cell's own coordinates: the deviation is the largest entry of
+    ``J_c^{-1} J(ξ_p) - I`` over the nodes ``ξ_p``, ``J_c`` the Jacobian at
+    the centroid, so that it does not depend on the size, the anisotropy or
+    the position of the cell, together with the relative variation of
+    ``det J`` over the nodes. A cell is affine when the deviation is at most
+    :data:`_AFFINE_SAFETY` times the worst-case round-off of a Jacobian
+    computed from coordinates rounded to the dtype of ``points`` (which
+    grows with the distance of the cell from the origin over its size) and
+    at most ``sqrt(eps)``, so that the scalar curl and the divergence carry
+    at most the round-off of the geometry. Cells are rejected when they are
+    degenerate (a zero or non-finite ``det J_c`` or a non-finite Jacobian),
+    curved (a deviation above the round-off allowance) or unresolved (a
+    deviation within the round-off allowance but above ``sqrt(eps)``: the
+    precision of the points cannot tell a straight cell from a curved one).
+    """
+    dim = cell.dim
+    centroid = torch.full((1, dim), 1.0 / (dim + 1), dtype=FLOAT64)
+    _, grads = geometry_tables(cell, order, torch.cat([centroid, cell.get_basis(order, FLOAT64)]))
+    grads = grads.to(points.device)                                                  # [1 + P, n, D]
+    lebesgue = float(grads.abs().sum(1).amax())          # max over points and directions of sum_n |∂N_n/∂ξ_i|
+    eps = torch.finfo(points.dtype).eps
+    eye = torch.eye(dim, dtype=FLOAT64, device=points.device)
+    n_cell = elements.shape[0]
+    counts = {"degenerate": 0, "curved": 0, "unresolved": 0}
+    worst = {"curved": (0.0, 0.0), "unresolved": (0.0, 0.0)}
+    with torch.no_grad():
+        for start in range(0, n_cell, _AFFINE_CHUNK):
+            coords = points.detach()[elements[start:start + _AFFINE_CHUNK]].to(FLOAT64)   # [e, n, D]
+            Jt = jacobian(coords, grads)                                                  # [e, 1 + P, D, D]
+            adj, det = adjugate(Jt[:, 0])
+            ok = torch.isfinite(Jt).flatten(1).all(1) & torch.isfinite(det) & (det != 0)
+            counts["degenerate"] += int((~ok).sum())
+            safe = torch.where(ok, det, torch.ones_like(det))
+            inv = adj / safe[:, None, None]
+            # (J_c^{-1} J_p)^T - I = J_p^T J_c^{-T} - I, and det J_p / det J_c - 1
+            deviation = (Jt[:, 1:] @ inv[:, None] - eye).abs().amax(dim=(1, 2, 3))
+            ratio = (adjugate(Jt[:, 1:])[1] / safe[:, None] - 1.0).abs().amax(1)
+            allowance = (_AFFINE_SAFETY * 2.0 * lebesgue * eps
+                         * coords.abs().amax(dim=(1, 2)) * inv.abs().sum(dim=(1, 2)))
+            curved = ok & ((deviation > allowance) | (ratio > 2.0 * dim * allowance))
+            unresolved = ok & ~curved & (torch.maximum(deviation, ratio / dim) > math.sqrt(eps))
+            for name, mask in (("curved", curved), ("unresolved", unresolved)):
+                if bool(mask.any()):
+                    counts[name] += int(mask.sum())
+                    worst[name] = (max(worst[name][0], float(deviation[mask].max())),
+                                   max(worst[name][1], float(ratio[mask].max())))
+    if counts["degenerate"]:
+        raise ValueError(
+            f"{counts['degenerate']} of {n_cell} cells of the order-{order} mesh are degenerate (a zero or "
+            f"non-finite Jacobian determinant): the scalar curl and the divergence divide by det J")
+    if counts["curved"]:
+        raise ValueError(
+            f"{counts['curved']} of {n_cell} cells of the order-{order} mesh are curved (in their own coordinates "
+            f"the Jacobian varies by up to {worst['curved'][0]:.1e} and det J by up to {worst['curved'][1]:.1e}, "
+            f"above the round-off of {points.dtype} coordinates): there the scalar curl and the divergence of a "
+            f"{dim}-D field are polynomials over det J, not functions of the identity-mapped 'DG' space, so they "
+            f"have no matrix; build the space on a mesh of straight cells (a mesh whose nodes were rounded to a "
+            f"lower precision counts as curved)")
+    if counts["unresolved"]:
+        raise ValueError(
+            f"{counts['unresolved']} of {n_cell} cells of the order-{order} mesh cannot be told from curved ones: "
+            f"in their own coordinates the Jacobian varies by up to {worst['unresolved'][0]:.1e} and det J by up "
+            f"to {worst['unresolved'][1]:.1e}, within the round-off of {points.dtype} coordinates at their size "
+            f"and position but too much for the scalar curl and the divergence; use points of a higher "
+            f"precision (mesh.double()) or cells of better shape")
+
+
+def _determinants(target, dtype: torch.dtype) -> torch.Tensor:
+    """``det J_K`` of every cell of an affine mesh at the centroid, in ``dtype``, differentiable in ``mesh.points``.
+
+    Raises ``ValueError`` if a cell is degenerate (a zero or non-finite determinant, also on meshes of order 1)
+    or, on a higher-order mesh, curved or unresolved (see :func:`_check_affine`). Negative determinants
+    (reversed cells) are kept.
     """
     mesh, cell = target.mesh, target.cell
     points = mesh.points
     elements = mesh.elements().to(points.device)
     order = target.mesh_order
-    centroid = torch.full((1, cell.dim), 1.0 / (cell.dim + 1), dtype=FLOAT64)
     if order > 1:
-        # the Jacobian is a polynomial of degree order - 1: constant iff equal at the geometry nodes
-        nodes = cell.get_basis(order, FLOAT64)
-        _, grads = geometry_tables(cell, order, nodes)
-        with torch.no_grad():
-            coords = points.detach()[elements].to(FLOAT64)
-            Jt = jacobian(coords, grads.to(device=coords.device))                         # [E, P, D, D]
-            spread = (Jt - Jt[:, :1]).abs().amax(dim=(1, 2, 3))
-            size = Jt[:, :1].abs().amax(dim=(1, 2, 3))
-            curved = spread > math.sqrt(torch.finfo(points.dtype).eps) * size
-            n_curved = int(curved.sum())
-        if n_curved:
-            raise ValueError(
-                f"{n_curved} of {curved.shape[0]} cells of the order-{order} mesh are curved: there the scalar "
-                f"curl and the divergence of a {target.dim}-D field are polynomials over det J, not functions "
-                f"of the identity-mapped 'DG' space, so they have no matrix; build the space on a mesh of "
-                f"straight cells")
+        _check_affine(cell, order, points, elements)
+    centroid = torch.full((1, cell.dim), 1.0 / (cell.dim + 1), dtype=FLOAT64)
     _, grads = geometry_tables(cell, order, centroid)
-    Jt = jacobian(points[elements], grads.to(dtype=points.dtype, device=points.device))  # [E, 1, D, D]
-    return adjugate(Jt[:, 0])[1]
+    Jt = jacobian(points.to(dtype)[elements], grads.to(dtype=dtype, device=points.device))  # [E, 1, D, D]
+    det = adjugate(Jt[:, 0])[1]
+    bad = ~torch.isfinite(det.detach()) | (det.detach() == 0)
+    if bool(bad.any()):
+        raise ValueError(
+            f"{int(bad.sum())} of {det.shape[0]} cells have a zero or non-finite Jacobian determinant in {dtype} "
+            f"(degenerate cells): the scalar curl and the divergence divide by det J")
+    return det
 
 
-def _free(space, essential) -> torch.Tensor:
-    selector = None if essential is True else essential
-    return ~space.boundary_dofs(selector)
+def _essential(essential) -> Tuple[bool, object]:
+    """``(restricted, selector of boundary_dofs)`` from the ``essential`` argument."""
+    if essential is None:
+        return False, None
+    if isinstance(essential, (bool, np.bool_)) or (
+            isinstance(essential, torch.Tensor) and essential.dtype == torch.bool and essential.dim() == 0):
+        return bool(essential), None
+    return True, essential
 
 
 def _cat(parts, dtype: torch.dtype, device) -> torch.Tensor:
@@ -243,7 +350,10 @@ def discrete_derivative(source, target, *, essential=None, dtype: Optional[torch
         ``torch.nonzero(~target.boundary_dofs(selector))`` (``selector =
         None`` for ``True``), and likewise for the columns.
     dtype : torch.dtype, optional
-        A real floating dtype; default the dtype of ``mesh.points``.
+        A real floating or a complex dtype; default the dtype of
+        ``mesh.points``. The entries are real: a complex dtype gives the same
+        values with a zero imaginary part, for products with complex
+        operators (``G.T @ (A @ G)``).
     device : torch.device or str, optional
         Default the device of ``mesh.points``.
 
@@ -255,27 +365,38 @@ def discrete_derivative(source, target, *, essential=None, dtype: Optional[torch
         structural zeros. Gradient, curl (3-D) and rot matrices do not depend
         on the geometry, and their entries carry no graph. The scalar curl
         (2-D) and divergence matrices are ``1 / det J_K`` times reference
-        blocks, differentiable in ``mesh.points``.
+        blocks, differentiable in ``mesh.points``; ``det J_K`` and the
+        division are computed in the precision of the points promoted with
+        ``dtype`` and cast to ``dtype`` once.
 
     Raises
     ------
     TypeError
-        If a space is not a :class:`FunctionSpace`, or ``dtype`` is not a
-        real floating dtype.
+        If a space is not a :class:`FunctionSpace`, or ``dtype`` is neither a
+        real floating nor a complex dtype.
     ValueError
         If the spaces live on different meshes, are not joined by a
         derivative of the complex, the target is of too low a degree, or the
-        target is ``"DG"`` and a cell of the mesh is curved.
+        target is ``"DG"`` and a cell of the mesh is degenerate (a zero or
+        non-finite ``det J``), curved, or not resolved at the precision of
+        the points.
 
     Notes
     -----
     Each row is computed in the cell in which
     :meth:`FunctionSpace.interpolate` evaluates the functional of that DOF,
     from blocks of the reference cell computed once per orientation of the
-    entity in the cell; the cost is linear in the number of non-zeros. A
-    mesh is affine where the Jacobian of every cell is the same at its
-    geometry nodes up to ``sqrt(eps)`` of its size (always on meshes of
-    order 1).
+    entity in the cell (and cached per process for the shipped families);
+    the cost is that of gathers over the non-zeros and one sort of them.
+    Meshes of order 1 are affine. On a higher-order mesh a cell is affine
+    when its Jacobian, compared with the one at its centroid in the cell's
+    own coordinates, is the same at every node of the geometry up to four
+    times the worst-case round-off of a Jacobian computed from coordinates
+    in the precision of the points, and up to ``sqrt(eps)``.
+
+    The matrices multiply DOF vectors along their first axis; for a batch
+    ``x`` of shape ``[..., V.n_dofs]``, ``(G @ x.reshape(-1,
+    V.n_dofs).T).T.reshape(*x.shape[:-1], W.n_dofs)``.
 
     Examples
     --------
@@ -296,14 +417,24 @@ def discrete_derivative(source, target, *, essential=None, dtype: Optional[torch
     op = _operator(source, target)
     points = source.mesh.points
     dtype = points.dtype if dtype is None else dtype
-    if not isinstance(dtype, torch.dtype) or not dtype.is_floating_point:
-        raise TypeError(f"dtype must be a real floating dtype, got {dtype!r}")
+    if not isinstance(dtype, torch.dtype) or not (dtype.is_floating_point or dtype in _COMPLEX):
+        raise TypeError(f"dtype must be a real floating or a complex dtype, got {dtype!r}")
     device = points.device if device is None else torch.device(device)
     dim = source.dim
-    det = _determinants(target) if op == "div" or (op == "curl" and dim == 2) else None
+    # the determinant and the division in the precision of the points promoted with the requested one
+    work = torch.promote_types(points.dtype, _COMPLEX.get(dtype, dtype))
+    det = _determinants(target, work) if op == "div" or (op == "curl" and dim == 2) else None
+    restricted, selector = _essential(essential)
+    n_rows, n_cols = target.n_dofs, source.n_dofs
+    if restricted:
+        free_rows = (~target.boundary_dofs(selector)).to(device)
+        free_cols = (~source.boundary_dofs(selector)).to(device)
+        new_rows, new_cols = torch.cumsum(free_rows.long(), 0) - 1, torch.cumsum(free_cols.long(), 0) - 1
+        n_rows, n_cols = int(free_rows.sum()), int(free_cols.sum())
 
     cell_dofs = source.cell_dofs.to(device)
     family_key = (type(source.family), source.degree, type(target.family), target.degree, source.cell, op)
+    cacheable = type(source.family) in _SHIPPED and type(target.family) in _SHIPPED
     blocks: Dict[tuple, Tuple[torch.Tensor, torch.Tensor, torch.Tensor]] = {}       # on the device
     rows, cols, values = [], [], []
     dual = target._dual()
@@ -320,34 +451,35 @@ def discrete_derivative(source, target, *, essential=None, dtype: Optional[torch
             for code in torch.unique(codes).tolist():
                 key = (d, tuple(loc), code)
                 if key not in blocks:
-                    if family_key + key not in _BLOCKS:
-                        block = _reference_block(source, target, op, d, tuple(loc), code, r, weights)
-                        keep = block.abs() > ZERO_TOLERANCE * block.abs().max()
-                        i, j = torch.nonzero(keep, as_tuple=True)
-                        _BLOCKS[family_key + key] = (i, j, block[i, j])
-                    i, j, entries = _BLOCKS[family_key + key]
+                    cached = _BLOCKS.get(family_key + key) if cacheable else None
+                    if cached is None:
+                        with torch.inference_mode(False):             # ordinary tensors, also for the cache
+                            block = _reference_block(source, target, op, d, tuple(loc), code, r, weights)
+                            keep = block.abs() > ZERO_TOLERANCE * block.abs().max()
+                            i, j = torch.nonzero(keep, as_tuple=True)
+                            cached = (i, j, block[i, j])
+                        if cacheable:
+                            _BLOCKS[family_key + key] = cached
+                    i, j, entries = cached
                     blocks[key] = (i.to(device), j.to(device), entries.to(device))
                 i, j, entries = blocks[key]
                 sel = codes == code
                 ent_ids, ent_cells = ids[sel].to(device), cells[sel].to(device)
                 target_dofs = target._offsets[d] + ent_ids[:, None] * k                    # [n, 1]
-                rows.append((target_dofs + i[None, :]).reshape(-1))
-                cols.append(cell_dofs[ent_cells][:, j].reshape(-1))
+                row = (target_dofs + i[None, :]).reshape(-1)
+                col = cell_dofs[ent_cells][:, j].reshape(-1)
                 if det is None:
-                    values.append(entries.to(dtype).expand(ent_ids.shape[0], -1).reshape(-1))
+                    val = entries.to(dtype).expand(ent_ids.shape[0], -1).reshape(-1)
                 else:
                     scale = det[ent_cells.to(det.device)].to(device=device)
-                    values.append((entries.to(scale.dtype)[None, :] / scale[:, None]).to(dtype).reshape(-1))
-    n_rows, n_cols = target.n_dofs, source.n_dofs
+                    val = (entries.to(work)[None, :] / scale[:, None]).to(dtype).reshape(-1)
+                if restricted:                    # restrict each part, before the parts are concatenated
+                    keep = free_rows[row] & free_cols[col]
+                    row, col, val = new_rows[row[keep]], new_cols[col[keep]], val[keep]
+                rows.append(row)
+                cols.append(col)
+                values.append(val)
     row, col, val = _cat(rows, torch.long, device), _cat(cols, torch.long, device), _cat(values, dtype, device)
-    if essential is not None and essential is not False:
-        free_rows = _free(target, essential).to(device)
-        free_cols = _free(source, essential).to(device)
-        keep = free_rows[row] & free_cols[col]
-        new_rows = torch.cumsum(free_rows.long(), 0) - 1
-        new_cols = torch.cumsum(free_cols.long(), 0) - 1
-        row, col, val = new_rows[row[keep]], new_cols[col[keep]], val[keep]
-        n_rows, n_cols = int(free_rows.sum()), int(free_cols.sum())
     # Sort by row and column (the pairs are distinct). The indices are read back from the sorted keys, which
     # keeps the peak memory of the sort at about twice that of the result.
     stride = max(n_cols, 1)
@@ -377,8 +509,11 @@ def discrete_gradient(source, target, **kwargs) -> SparseMatrix:
 
     :func:`discrete_derivative` with a check of the operator; the keywords
     are those of :func:`discrete_derivative`. Its entries do not depend on
-    the geometry; at ``k = 1`` they are the signed edge-vertex incidences,
-    ``-1`` at the lower and ``+1`` at the higher vertex id of every edge.
+    the geometry; from ``"Lagrange"`` 1 to ``"N1curl"`` 1 they are the signed
+    edge-vertex incidences, ``-1`` at the lower and ``+1`` at the higher
+    vertex id of every edge. On a mesh with points no cell uses,
+    ``"Lagrange"`` of the mesh order has a DOF at each of them and the
+    matrix a zero column there.
     """
     return _named("discrete_gradient", ("grad",))(source, target, **kwargs)
 
@@ -387,9 +522,10 @@ def discrete_curl(source, target, **kwargs) -> SparseMatrix:
     r"""The discrete curl ``"N1curl"`` ``k`` → ``"RT"`` ``k' >= k`` (3-D) or → ``"DG"`` ``k' >= k - 1`` (2-D).
 
     :func:`discrete_derivative` with a check of the operator (experimental).
-    In 3-D its entries do not depend on the geometry (at ``k = 1`` the
-    face-edge incidences); in 2-D it is the scalar curl ``∂_x u_y - ∂_y
-    u_x``, ``1 / det J_K`` times reference blocks, on meshes of affine cells.
+    In 3-D its entries do not depend on the geometry (from ``"N1curl"`` 1 to
+    ``"RT"`` 1 the face-edge incidences, to the round-off of the face rule);
+    in 2-D it is the scalar curl ``∂_x u_y - ∂_y u_x``, ``1 / det J_K`` times
+    reference blocks, on meshes of affine cells.
     """
     return _named("discrete_curl", ("curl",))(source, target, **kwargs)
 
@@ -409,6 +545,7 @@ def discrete_divergence(source, target, **kwargs) -> SparseMatrix:
 
     :func:`discrete_derivative` with a check of the operator: ``1 / det
     J_K`` times reference blocks, on meshes of affine cells (``ValueError``
-    on curved ones), differentiable in ``mesh.points``.
+    on degenerate, curved or unresolved cells), differentiable in
+    ``mesh.points``.
     """
     return _named("discrete_divergence", ("div",))(source, target, **kwargs)
