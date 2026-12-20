@@ -62,9 +62,12 @@ def touch(tr, V, u):
         _ = tr.value(u, side), deriv(tr, V, u, side), tr.basis(side)
 
 
-def check_against_points(tr, V, mesh, family, degree, facets, u, what, order=2):
+def check_against_points(tr, V, mesh, family, degree, facets, u, what, order=None):
     """x, FxW, normal, orientation and, on every valid side, the basis, value(u) and derivative
-    belong to the trace's current points buffer (to float32 or float64 accuracy, after its dtype)."""
+    belong to the trace's current points buffer (to float32 or float64 accuracy, after its dtype);
+    ``order`` defaults to the default order of V.trace(facets)."""
+    if order is None:
+        order = R.default_order(mesh.entities.dim, degree, facet=True)
     pts = R.points_buffer(tr, mesh)
     assert not pts.is_complex(), "%s: the points buffer is complex" % what
     tol = dict(rtol=2e-4, atol=2e-5) if pts.dtype == torch.float32 else dict(rtol=1e-10, atol=1e-10)
@@ -108,9 +111,10 @@ def check_any(kind, obj, V, mesh, family, degree, facets, u, what):
 def expected_x(kind, mesh, family, degree, facets, points):
     """My x of either evaluator for the given points."""
     points = points.detach().cpu().double()
+    D = mesh.entities.dim
     if kind == "trace":
-        return R.trace_geometry(mesh, facets, 2, points=points)["x"]
-    return R.reference_evaluation(mesh, family, degree, 2, points=points)["x"]
+        return R.trace_geometry(mesh, facets, R.default_order(D, degree, facet=True), points=points)["x"]
+    return R.reference_evaluation(mesh, family, degree, R.default_order(D, degree), points=points)["x"]
 
 
 def warm_up(kind, V, facets, u):
@@ -632,12 +636,13 @@ def test_trace_partial_basis_first_does_not_become_the_geometry(name, family, de
     facets = shuffled(mesh.entities.interior_facets, seed=420)
     tr = trace(V, facets)                                # nothing evaluated yet
     sel = {"slice": slice(1, 4), "step": slice(None, None, 3), "tensor": torch.tensor([3, 0, 2, 3])}[kind]
-    refs = {side: R.trace_basis(mesh, family, degree, facets, side) for side in SIDES}
+    order = R.default_order(mesh.entities.dim, degree, facet=True)
+    refs = {side: R.trace_basis(mesh, family, degree, facets, side, order) for side in SIDES}
     part = tr.basis("plus", sel)
     for key, val in refs["plus"][0].items():
         close(part[key], val[sel], what="basis('plus', %s) %s" % (kind, key))
     u = torch.randn(V.n_dofs, generator=torch.Generator().manual_seed(421), dtype=DT)
-    geo = R.trace_geometry(mesh, facets, 2)
+    geo = R.trace_geometry(mesh, facets, order)
     for attr in ("x", "FxW", "normal", "orientation"):
         close(getattr(tr, attr), geo[attr], what="%s after a partial basis" % attr)
     for side in SIDES:

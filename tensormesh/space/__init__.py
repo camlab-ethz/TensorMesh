@@ -21,15 +21,16 @@ the two add.
 The shipped families are ``"Lagrange"``, ``"DG"``, ``"N1curl"`` (Nédélec
 elements of the first kind) and ``"RT"`` (Raviart–Thomas elements); the
 last two exist for degrees 1 to 4 on triangles and tetrahedra, degree 1
-being the lowest order. Above degree 1, pass ``quadrature_order = 2 k`` (or
-more) to :meth:`FunctionSpace.evaluator` and :meth:`FunctionSpace.trace`,
-whose default 2 under-integrates; the assemblers and :class:`WavePort`
-default to ``max(1, 2 · max degree)``, exact for constant-coefficient mass
-and stiffness products on straight cells (on tetrahedra at ``k = 2`` that
-rule has a negative weight: give a higher order for curved cells or strongly
-varying coefficients). Assembly memory grows with ``Q · nb²`` per cell
+being the lowest order. The default quadrature orders follow the degree
+``k``: ``max(2, 2 k)`` for :meth:`FunctionSpace.evaluator` and
+:meth:`FunctionSpace.trace`, ``max(1, 2 · max degree)`` for the assemblers
+and :class:`WavePort`, exact for constant-coefficient mass and stiffness
+products on straight cells, and raised to the next rule with only positive
+weights where the rule of that order has a negative one (on tetrahedra at
+``k = 2``: order 5, not 4); give a higher order for curved cells or strongly
+varying coefficients. Assembly memory grows with ``Q · nb²`` per cell
 (``nb = 20, 45, 84`` for ``"N1curl"`` on a tetrahedron at ``k = 2, 3, 4``,
-about 35 kB, 390 kB and 7 MB per tetrahedron in double precision), so pass
+about 48 kB, 390 kB and 7 MB per tetrahedron in double precision), so pass
 ``batch_size`` on tetrahedra at ``k >= 2`` beyond small meshes.
 
 For time-harmonic electromagnetics on ``"N1curl"`` spaces (convention

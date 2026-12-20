@@ -1750,6 +1750,23 @@ def library_rule(D, order):
     return xi.detach().clone(), w.detach().clone()
 
 
+def positive_default(D, q, facet=False):
+    """The smallest order >= q whose library rule on the cell of dimension D (on its facet with
+    ``facet=True``) has only positive weights: the default quadrature orders are those of
+    ``q = max(2, 2 k)`` (evaluators, traces) and ``q = max(1, 2 max k)`` (assemblers, WavePort)."""
+    element = facet_element(D) if facet else cell_class(D)
+    order = q
+    while not bool((element.get_quadrature(order, DT)[0] > 0).all()):
+        order += 1
+    return order
+
+
+def default_order(D, degree, facet=False):
+    """The default quadrature order of V.evaluator() (V.trace(facets) with ``facet=True``) for a
+    space of ``degree`` on cells of dimension D."""
+    return positive_default(D, max(2, 2 * degree), facet)
+
+
 def tables(mesh, family, degree, rule, points=None, custom=None):
     """My own tables of a space at the points xi of ``rule = (xi, w)`` in every cell, float64 on the
     CPU, with the geometry of ``points`` (default mesh.points): x [E, Q, D], JxW [E, Q] =

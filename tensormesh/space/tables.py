@@ -13,6 +13,8 @@ facet evaluator share one implementation:
   (:func:`facet_tables`);
 * the geometry shape tables of the mesh (:func:`geometry_tables`) and the
   Jacobians built from them (:func:`jacobian`, :func:`geometry`);
+* the lowest order of positive weights at or above a given order
+  (:func:`positive_order`), from which the default quadrature orders follow;
 * the physical maps of section 3.2 of the design (:func:`push_value`,
   :func:`push_derivative`) and their transposes (:func:`pull_value`,
   :func:`pull_derivative`).
@@ -45,7 +47,7 @@ __all__ = [
     "perms", "embeds", "reference_vertices", "barycentric", "embed", "to_sorted", "to_mesh",
     "permutation_jacobian", "to_float64", "tabulate_family", "fold_sorted", "cell_tables", "facet_tables",
     "geometry_tables", "adjugate", "Geometry", "jacobian", "geometry", "matvec", "push_value",
-    "push_derivative", "pull_value", "pull_derivative", "select_cells",
+    "push_derivative", "pull_value", "pull_derivative", "select_cells", "positive_rule", "positive_order",
 ]
 
 FLOAT64 = torch.float64
@@ -580,3 +582,28 @@ def pull_derivative(derivative: str, w: torch.Tensor, geo: Geometry, dim: int,
     if derivative == "curl" and dim == 3:
         return matvec(geo.Jt, w, extra) / _expand(geo.det, extra + 1)
     return w / _expand(geo.det, extra)
+
+
+# ---------------------------------------------------------------------------
+# quadrature orders
+# ---------------------------------------------------------------------------
+@lru_cache(maxsize=None)
+def positive_rule(cell, order: int) -> bool:
+    """Whether ``cell.get_quadrature(order)`` has only positive weights."""
+    with torch.inference_mode(False):
+        weights, _ = cell.get_quadrature(order, FLOAT64, CPU)
+        return bool((weights > 0).all())
+
+
+def positive_order(cell, q: int) -> int:
+    r"""``P(q)``: the smallest order ``>= max(1, q)`` whose rule of ``cell`` has only positive weights.
+
+    Computed from the rules themselves (``cell.get_quadrature``), not from a
+    table: on triangles the rules of orders 3 and 7 have a negative weight,
+    on tetrahedra those of orders 3 and 4, so ``P(3) = 4`` on triangles and
+    ``P(3) = P(4) = 5`` on tetrahedra; Gauss rules on lines are positive.
+    """
+    order = max(1, int(q))
+    while not positive_rule(cell, order):
+        order += 1
+    return order

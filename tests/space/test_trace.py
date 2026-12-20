@@ -72,8 +72,8 @@ def at(g, x):
 # catches: V.trace returning something other than a TraceEvaluator nn.Module, a trace that
 # defines forward (3.4: neither evaluator does), attributes of 3.4 missing or of the wrong dtype
 # or shape (facets long [F] as given, is_interior bool [F], x [F, Qf, D], FxW [F, Qf], normal
-# [F, Qf, D], orientation [F] in the points dtype), a default quadrature order other than 2, the
-# parameter names of 3.4 (facets, quadrature_order, side, index) not accepted as keywords, a
+# [F, Qf, D], orientation [F] in the points dtype), a default quadrature order other than
+# max(2, 2 k) (the facet rules of these orders have positive weights), the parameter names of 3.4 (facets, quadrature_order, side, index) not accepted as keywords, a
 # per-call points= argument (3.4: there is none; x and FxW must belong to the values' geometry)
 @pytest.mark.parametrize("name, family, degree", [("tri", "N1curl", 1), ("tet10c", "RT", 1),
                                                   ("gen-tri6c", "Lagrange", 2), ("tet", "DG", 1)])
@@ -86,15 +86,17 @@ def test_trace_object_attributes_and_defaults(name, family, degree):
     tr = trace(V, facets)
     assert isinstance(tr, api("TraceEvaluator")) and isinstance(tr, nn.Module)
     assert type(tr).forward is nn.Module.forward, "3.4: a TraceEvaluator defines no forward"
-    F, Q = len(facets), len(R.facet_rule(D, 2)[0])
+    order = R.default_order(D, degree, facet=True)
+    assert tr.quadrature_order == order == max(2, 2 * degree)
+    F, Q = len(facets), len(R.facet_rule(D, order)[0])
     assert tr.facets.dtype == torch.long and torch.equal(tr.facets.cpu(), facets)
     assert tr.is_interior.dtype == torch.bool and tuple(tr.is_interior.shape) == (F,) and bool(tr.is_interior.all())
     for attr, shape in (("x", (F, Q, D)), ("FxW", (F, Q)), ("normal", (F, Q, D)), ("orientation", (F,))):
         t = getattr(tr, attr)
         assert t.dtype == DT and tuple(t.shape) == shape, "%s: %s %s, expected float64 %s" % (attr, t.dtype, tuple(t.shape), shape)
-    close(tr.x, R.trace_geometry(mesh, facets, 2)["x"], what="the default quadrature order is 2")
-    by_keyword = V.trace(facets=facets, quadrature_order=2)
-    close(by_keyword.x, tr.x, what="V.trace(facets=..., quadrature_order=2)")
+    close(tr.x, R.trace_geometry(mesh, facets, order)["x"], what="the default quadrature order is max(2, 2 k)")
+    by_keyword = V.trace(facets=facets, quadrature_order=order)
+    close(by_keyword.x, tr.x, what="V.trace(facets=..., quadrature_order=...)")
     u = torch.randn(V.n_dofs, generator=torch.Generator().manual_seed(2), dtype=DT)
     close(tr.value(u, side="plus"), tr.value(u, "plus"), what="value(u, side=...)")
     close(getattr(tr, V.derivative)(u, side="minus"), deriv(tr, V, u, "minus"), what="derivative(u, side=...)")
@@ -659,7 +661,7 @@ def test_mixed_traces_work_on_the_minus_side_and_raise_on_the_plus_side(name, fa
     assert bool(interior.any()) and bool((~interior).any()), "control: a mixed facet list"
     assert torch.equal(tr.is_interior.cpu(), interior)
     u = torch.randn(V.n_dofs, generator=torch.Generator().manual_seed(82), dtype=DT)
-    ref, cells = R.trace_basis(mesh, family, degree, facets, "minus")
+    ref, cells = R.trace_basis(mesh, family, degree, facets, "minus", R.default_order(ent.dim, degree, facet=True))
     close(tr.value(u, "minus"), R.contract(ref["value"], u, V.cell_dofs[cells]), what="minus value, mixed facets")
     close(deriv(tr, V, u, "minus"), R.contract(ref[der], u, V.cell_dofs[cells]), what="minus derivative, mixed facets")
     for key, val in tr.basis("minus").items():
@@ -1026,7 +1028,7 @@ def test_facets_in_any_order_with_repeats(name, family):
         tr = trace(V, facets)
         assert torch.equal(tr.facets.cpu(), facets), "tr.facets must be the facets as given"
         assert torch.equal(tr.is_interior.cpu(), ent.facet_cells.cpu()[facets, 1] >= 0)
-        ref = R.trace_geometry(mesh, facets, 2)
+        ref = R.trace_geometry(mesh, facets, R.default_order(ent.dim, V.degree, facet=True))
         for attr in ("x", "FxW", "normal", "orientation"):
             close(getattr(tr, attr), ref[attr], what="%s by position" % attr)
             close(getattr(tr, attr), getattr(base, attr)[facets], what="%s vs the trace over all facets" % attr)
@@ -1040,7 +1042,7 @@ def test_facets_in_any_order_with_repeats(name, family):
 
 
 def _check_empty(tr, V, D):
-    Q = len(R.facet_rule(D, 2)[0])
+    Q = len(R.facet_rule(D, R.default_order(D, V.degree, facet=True))[0])
     vs, ds = tuple(V.value_shape), tuple(V.derivative_shape)
     assert tuple(tr.facets.shape) == (0,) and tr.facets.dtype == torch.long
     assert tuple(tr.is_interior.shape) == (0,) and tr.is_interior.dtype == torch.bool

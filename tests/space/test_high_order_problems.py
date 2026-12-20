@@ -67,7 +67,7 @@ def maxwell_errors(mesh, k):
     V = FS(mesh, "N1curl", k)
     sol = R.MaxwellSolution(D)
     asm = R.form_class([R.sfield("E", "F")], forward=curl_curl_mass, forward_vector=source).from_spaces({"E": V})
-    assert asm.quadrature_order == 2 * k
+    assert asm.quadrature_order == R.positive_default(D, 2 * k)
     E, Q = mesh.entities.n_cell, asm.n_quadrature
     K = asm()
     b = asm.assemble_vector(quadrature_data={"f": sol.f(asm.x.reshape(-1, D)).reshape(E, Q, D)})
@@ -183,7 +183,7 @@ def solve_mixed(mesh, k, f_fn):
     VU, VP = FS(mesh, "RT", k), FS(mesh, "DG", k - 1)
     asm = R.form_class([R.sfield("u", "v"), R.sfield("p", "q")], forward=mixed_poisson,
                        forward_vector=mixed_source).from_spaces({"u": VU, "p": VP})
-    assert asm.quadrature_order == 2 * k
+    assert asm.quadrature_order == R.positive_default(D, 2 * k)
     E, Q = mesh.entities.n_cell, asm.n_quadrature
     K = asm()
     b = asm.assemble_vector(quadrature_data={"f": f_fn(asm.x.reshape(-1, D)).reshape(E, Q)})

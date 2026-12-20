@@ -243,7 +243,9 @@ def solve_sweep(mesh: Mesh, a: float, b: float, L: float, freqs, eps_r=1.0, plug
     perfect conductor. The field is sought in ``FunctionSpace(mesh,
     "N1curl", degree)``. The frequency-independent matrices (curl-curl, mass,
     port operators) are assembled once, on ``device``, with the default
-    quadrature orders of the assembler and of ``WavePort`` (``2 · degree``);
+    quadrature orders of the assembler and of ``WavePort`` (``2 · degree``,
+    and 5 for the cells at degree 2, the order-4 rule of the tetrahedron
+    having a negative weight);
     for each frequency the system ``S - k0² M + γ (T1 + T2)`` is condensed,
     solved by sparse LU (``method="lu"``) on the CPU and read out at the two
     ports with ``c`` the port vector and ``m_P`` the norm of the discrete mode

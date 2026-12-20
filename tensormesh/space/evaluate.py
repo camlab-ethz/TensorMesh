@@ -20,8 +20,8 @@ from typing import Dict, List, Optional, Sequence, Tuple
 import torch
 import torch.nn as nn
 
-from .tables import (Geometry, geometry, jacobian, perms, pull_derivative, pull_value, push_derivative, push_value,
-                     select_cells)
+from .tables import (Geometry, geometry, jacobian, perms, positive_order, pull_derivative, pull_value,
+                     push_derivative, push_value, select_cells)
 
 __all__ = ["EvaluatorBase", "SpaceEvaluator"]
 
@@ -451,7 +451,11 @@ class SpaceEvaluator(EvaluatorBase):
     space : FunctionSpace
     quadrature_order : int, optional
         Exactness degree of the cell rule ``Element.get_quadrature``, the rule
-        :class:`~tensormesh.Transformation` uses. Default 2.
+        :class:`~tensormesh.Transformation` uses. Default: ``max(2, 2 k)`` for
+        a space of degree ``k``, or the lowest higher order whose rule has
+        only positive weights where that rule has a negative one (``k = 2`` on
+        tetrahedra: 5); exact for products of two functions of the space on
+        straight cells.
 
     Attributes
     ----------
@@ -485,7 +489,9 @@ class SpaceEvaluator(EvaluatorBase):
 
     _GEOMETRY_BUFFERS = ("_geo_Jt", "_geo_K", "_geo_det", "_geo_x", "_geo_JxW")
 
-    def __init__(self, space, quadrature_order: int = 2):
+    def __init__(self, space, quadrature_order: Optional[int] = None):
+        if quadrature_order is None:
+            quadrature_order = positive_order(space.cell, max(2, 2 * space.degree))
         super().__init__(space, quadrature_order)
         self._canonical = space._cell_tables(self.quadrature_order)     # ValueError for orders < 1
         mesh = space.mesh

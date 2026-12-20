@@ -291,6 +291,11 @@ class SpaceFacetAssembler(_SpaceFormAssembler):
                 self.to(points.device)
             self.update_points(points)               # the same tensor: aliases what the source aliases
 
+    @staticmethod
+    def _rule_cell(cell):
+        """The reference cell of the quadrature rule for spaces on ``cell``: its facet."""
+        return cell.get_facet_type()
+
     def _check_declaration(self, fields) -> None:
         named = [name for f in fields for name in (f.trial, f.test) if name == "n"]
         if named:
@@ -315,7 +320,11 @@ class SpaceFacetAssembler(_SpaceFormAssembler):
             and ``quadrature_data`` follow. An empty selection is valid.
         quadrature_order : int, optional
             Exactness degree of the facet rule (``get_quadrature`` of the
-            facet element). Default ``max(1, 2 * max degree)``.
+            facet element). Default: the lowest order ``>= max(1, 2 * max
+            degree)`` whose rule has only positive weights, which is ``max(1,
+            2 * max degree)`` itself on the facets of triangles and
+            tetrahedra (the triangle rules with a negative weight, of orders
+            3 and 7, are odd).
         *args, **kwargs
             Passed to :meth:`__post_init__`.
 

@@ -81,6 +81,7 @@ from ..assemble.topology import build_edges
 from ..sparse import SparseMatrix
 from ..vmap import vmap
 from .space import FunctionSpace
+from .tables import positive_order
 
 __all__ = ["SpaceField", "SpaceLayout", "SpaceAssembler"]
 
@@ -762,8 +763,10 @@ class _SpaceFormAssembler(nn.Module):
     def _declare(self, spaces, quadrature_order) -> Tuple[Tuple[SpaceField, ...], SpaceLayout, int]:
         r"""The checked declaration of the class, its layout on ``spaces`` and the quadrature order.
 
-        ``quadrature_order`` defaults to ``max(1, 2 * max degree)`` over the
-        spaces.
+        ``quadrature_order`` defaults to ``P(max(1, 2 * max degree))`` over
+        the spaces, ``P(q)`` the lowest order ``>= q`` whose rule on
+        :meth:`_rule_cell` has only positive weights
+        (:func:`~tensormesh.space.tables.positive_order`).
 
         Raises
         ------
@@ -777,10 +780,17 @@ class _SpaceFormAssembler(nn.Module):
         self._check_declaration(fields)
         layout = SpaceLayout(fields, spaces)
         if quadrature_order is None:
-            quadrature_order = max(1, 2 * max(layout.space(f.trial).degree for f in fields))
+            degree = max(layout.space(f.trial).degree for f in fields)
+            quadrature_order = positive_order(self._rule_cell(layout.space(fields[0].trial).cell),
+                                              max(1, 2 * degree))
         if not _is_int(quadrature_order) or quadrature_order < 1:
             raise ValueError(f"quadrature_order must be an integer >= 1, got {quadrature_order!r}")
         return fields, layout, int(quadrature_order)
+
+    @staticmethod
+    def _rule_cell(cell):
+        """The reference cell of the quadrature rule for spaces on ``cell``: the cell itself."""
+        return cell
 
     def _check_declaration(self, fields: Tuple[SpaceField, ...]) -> None:
         """Checks of the declaration that a subclass adds (none here)."""
@@ -1875,10 +1885,15 @@ class SpaceAssembler(_SpaceFormAssembler):
             all on the same mesh object.
         quadrature_order : int, optional
             Exactness degree of the cell rule (``Element.get_quadrature``).
-            Default ``max(1, 2 * max degree)`` over the spaces, enough for
+            Default: the lowest order ``>= max(1, 2 * max degree)`` over the
+            spaces whose rule has only positive weights, enough for
             constant-coefficient mass and stiffness products on straight
             cells; coefficients, nonlinear data and curved cells may need
-            more.
+            more. The rules of orders 3 and 4 on tetrahedra and of orders 3
+            and 7 on triangles have a negative weight, with which the mass
+            matrix of a positive but varying coefficient can be indefinite;
+            the default skips them (degree 2 on tetrahedra: order 5 with 15
+            points, not 4 with 11). A given order is used as given.
         *args, **kwargs
             Passed to :meth:`__post_init__`.
 

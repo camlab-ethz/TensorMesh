@@ -42,9 +42,12 @@ def touch(ev, V, u):
     _ = ev.x, ev.JxW, ev.value(u), deriv(ev, V, u), ev.basis()
 
 
-def check_against_points(ev, V, mesh, family, degree, u, what, order=2):
+def check_against_points(ev, V, mesh, family, degree, u, what, order=None):
     """ev.x, ev.JxW, ev.basis(), ev.value(u) and the derivative belong to the evaluator's
-    current points buffer (to float32 or float64 accuracy, after its dtype)."""
+    current points buffer (to float32 or float64 accuracy, after its dtype); ``order`` defaults
+    to the default order of V.evaluator()."""
+    if order is None:
+        order = R.default_order(mesh.entities.dim, degree)
     pts = R.points_buffer(ev, mesh)
     assert not pts.is_complex(), "%s: the points buffer is complex" % what
     tol = dict(rtol=2e-4, atol=2e-5) if pts.dtype == torch.float32 else dict(rtol=1e-10, atol=1e-10)
@@ -198,7 +201,7 @@ def test_a_partial_basis_first_does_not_become_the_geometry(name, family, degree
     V = space(name, family, degree)
     ev = V.evaluator()                                   # nothing evaluated yet
     sel = {"slice": slice(1, 4), "step": slice(None, None, 3), "tensor": torch.tensor([3, 0, 2, 3])}[kind]
-    ref = R.reference_evaluation(mesh, family, degree, 2)
+    ref = R.reference_evaluation(mesh, family, degree, R.default_order(mesh.entities.dim, degree))
     part = ev.basis(sel)
     for key in ref["basis"]:
         close(part[key], ref["basis"][key][sel], what="basis(%s) %s" % (kind, key))

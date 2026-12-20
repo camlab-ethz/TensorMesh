@@ -357,7 +357,11 @@ number of DOFs of the space, the computed and analytic \(S_{11}\),
 (matplotlib, Agg backend; nothing is written otherwise), and returns the
 frequencies and the computed and analytic values as tensors. `degree` (also
 of `solve_sweep`) is an integer from 1 to 4; the quadrature orders stay the
-defaults of the assembler and of `WavePort`, `2 · degree`.
+defaults of the assembler and of `WavePort`, `2 · degree`, except for the
+cells at degree 2: the order-4 rule of the tetrahedron has a negative weight,
+so the assembler takes the order-5 rule there. Both integrate the
+constant-coefficient products of this example exactly, and the S-parameters
+agree to 5e-14.
 
 ## Accuracy
 
@@ -479,7 +483,7 @@ free DOFs), and at degree 4 on a port of 2,016 facets (36,012 free DOFs)
 Above degree 1 the system is larger and denser on the same mesh: at degree 2
 and `n = 12` (64,386 DOFs) one LU solve takes about 40 s. The volume
 assembly materialises \(Q\,n_b^2\) values per tetrahedron for every executed
-pair of fields (at degree 2 \(Q = 11\) and \(n_b = 20\), about 35 kB in
+pair of fields (at degree 2 \(Q = 15\) and \(n_b = 20\), about 48 kB in
 float64; at degree 3 \(Q = 24\), \(n_b = 45\), about 390 kB), so pass
 `batch_size` to `solve_sweep` on meshes beyond about \(10^5\) tetrahedra at
 degree 2 and \(10^4\) at degree 3. Curl-curl plus mass on a unit-cube mesh of
@@ -489,4 +493,6 @@ tensors and bilinearity probe included) and 0.04 s and 0.37 s for a repeated
 one, with 4.8 GB and 10.4 GB of GPU memory at the peak and 4.8 GB and 22 GB
 of host memory, which the index tensors take while they are built on the CPU;
 at degree 2 on \(10^6\) tetrahedra (6.4 million DOFs, 2.8e8 non-zeros) it
-takes 13.4 s and 0.37 s, 15 GB and 39 GB.
+takes 13.4 s and 0.37 s, 15 GB and 39 GB. These degree-2 figures were
+measured with the order-4 rule (\(Q = 11\)), the default before the
+order-5 rule, whose 15 points scale the values a chunk holds by 15/11.

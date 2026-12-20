@@ -206,12 +206,14 @@ def test_quadrature_data_against_my_own_quadrature(name, degree):
 # catches (2.1): asm.x / asm.JxW / n_quadrature that are not the points and weights of
 # Element.get_quadrature(quadrature_order) mapped by the mesh geometry (straight chords on curved
 # cells, the evaluator of another order), a wrong default quadrature order -- max(1, 2 * max degree)
-# over the spaces: DG of degree 0 alone gives 1, not 0 -- and dtype / device attributes
+# over the spaces, raised to the lowest order whose rule has only positive weights: DG of degree 0
+# alone gives 1, not 0, and Lagrange 2 on tetrahedra 5, not 4 (a negative weight) -- and dtype /
+# device attributes
 @pytest.mark.parametrize("name, families, expected", [
     ("tri", [("DG", 0)], 1), ("tet", [("DG", 0)], 1), ("tri6c", [("DG", 1)], 2), ("tri", [("DG", 2)], 4),
     ("tet10c", [("N1curl", 1)], 2), ("tri6c", [("RT", 1), ("DG", 0)], 2), ("tet", [("DG", 0), ("RT", 1)], 2),
     ("tri6c", [("Lagrange", 1), ("Lagrange", 2)], 4), ("tri", [("DG", 0), ("Lagrange", 3)], 6),
-    ("tet10c", [("Lagrange", 2), ("N1curl", 1)], 4)])
+    ("tet10c", [("Lagrange", 2), ("N1curl", 1)], 5)])
 def test_default_quadrature_order_and_geometry_attributes(name, families, expected):
     mesh = R.fixture(name)
     D = dim(name)
