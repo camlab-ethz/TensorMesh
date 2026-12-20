@@ -949,7 +949,9 @@ def _listed_modes(job: _Sink, Xt: torch.Tensor, Xz: torch.Tensor, Att: torch.Ten
             Y = None
             lam = complex(lam_np[i].real) if real else complex(lam_np[i])
         else:
-            if kind == "real" and not spectrum.real_input:       # lossless materials in a complex dtype (§19.1)
+            if kind == "real" and not spectrum.real_input:
+                # lossless materials in a complex dtype: the computed eigenvectors are complex combinations of real
+                # modes, so the cluster takes a real basis of span(Re U, Im U)
                 U, lam_block = _real_span(vec_np[:, unit], Xt.numpy().real, dense[2].real)
                 lam = complex(-np.mean(spectrum.b2[unit].real))
             elif kind == "real":
@@ -1727,7 +1729,8 @@ def port_modes(mesh, facets, k0, *, eps=None, mu=None, pec=None, natural=None, n
     eps2 = eps_t if eps_t.dim() == 0 else eps_t[cells]
     mu2 = mu_t if mu_t.dim() == 0 else mu_t[cells]
     mu_inv2 = 1.0 / mu2
-    # lossless: real materials, also when given in a complex dtype (§19.1, §19.4)
+    # lossless: real materials, also when given in a complex dtype (then a cluster of real modes takes a real basis,
+    # and a propagating mode needs a real β² > 0: the complex modes of a lossless guide carry no net power)
     lossless = not any(bool((t.detach().imag != 0).any()) for t in (eps2, mu2) if t.is_complex())
     epsmu = (eps2.detach() * mu2.detach()).abs()
     epsmu = float(epsmu.max()) if epsmu.dim() else float(epsmu)
