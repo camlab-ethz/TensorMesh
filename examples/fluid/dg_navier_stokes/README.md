@@ -169,3 +169,83 @@ What these resolutions show:
   smoke test, 128³ shows the right shape of the curve and 256³ is needed to
   overlay the reference. On tetrahedra at $p = 2$ that is
   $n \approx 33$ and $n \approx 65$ (60 $n^3$ DOFs), beyond one GPU-hour here.
+
+## BR2 on distorted curved cells (`curved_cells.py`)
+
+The viscous terms (the second scheme of Bassi and Rebay, BR2) are symmetric
+and negative semi-definite on straight cells for a penalty above the number
+of facets. On curved cells the physical gradient of a mapped polynomial is no
+longer a polynomial, it is not in the lifting space, and neither property
+holds. This study measures how far the stable time step falls with the
+distortion of the cells, and calibrates the warning of
+`ConservationLaw.scaled_jacobian` (`min det J / max det J` per cell).
+
+### Problem setup
+
+- **PDE:** the heat equation $\partial_t u = \Delta u$ with homogeneous
+  Dirichlet data (`LinearAdvection` with a zero velocity, `diffusion=1`,
+  `inflow=0`), `"DG"` of degree $p = 1$ to 4, the default penalty $D + 2$ and
+  rules
+- **Cells:** quadratic triangles (`triangle6`) mapped from the reference
+  triangle by `A`: $x = r + a\,r(1 - r - s)$; `B`: $x = r - b\,r(1 - r)$;
+  `bulge`: the edge opposite the right angle moved by $c$ at its midpoint;
+  `shear`: $x = r + d s^2$ ($\det J = 1$); as one cell (every facet on the
+  boundary) and as the reference triangle refined into 16 cells and mapped
+  (`patch`), and `random`: the unit square as $4 \times 4$ squares of two
+  triangles whose edge nodes are moved by $\delta h$ in random directions
+- **Measured:** the eigenvalues of the semidiscrete operator (`rhs` applied
+  to the unit vectors), the spectral radius of one `SSPRK3` step at
+  `law.time_step(u)` (`cfl = 0.5`) and the largest stable `cfl` of `SSPRK3`
+  (a scan of $|R(\mathrm{cfl}\,\Delta t_1 \lambda)| \le 1$), at the default
+  penalty, at twice the penalty and with both quadrature orders raised by 6
+
+### Usage
+
+```bash
+python curved_cells.py                     # every family, p = 1 to 4
+python curved_cells.py --families A B --degrees 3
+```
+
+### Output
+
+The largest stable `cfl` of `SSPRK3` at the default penalty (`time_step`
+uses 0.5), for some of the cases (`float64`, CPU):
+
+| family | value | mesh | smallest scaled Jacobian | p = 1 | p = 2 | p = 3 | p = 4 |
+|---|---:|---|---:|---:|---:|---:|---:|
+| A | 0 | cell | 1.000 | 1.320 | 1.465 | 1.590 | 1.625 |
+| A | 0.5 | cell | 0.333 | 1.040 | 0.920 | 0.820 | 0.750 |
+| A | 0.7 | cell | 0.176 | 0.890 | 0.660 | 0.515 | 0.430 |
+| A | 0.85 | cell | 0.081 | 0.780 | 0.480 | 0.315 | 0.230 |
+| A | 0.8 | patch | 0.333 | 0.905 | 0.770 | 0.670 | 0.605 |
+| A | 0.85 | patch | 0.261 | 0.840 | 0.665 | 0.550 | 0.480 |
+| A | 0.95 | patch | 0.095 | 0.665 | 0.400 | 0.265 | 0.195 |
+| B | 0.8 | cell | 0.111 | 0.890 | 0.645 | 0.500 | 0.420 |
+| B | 0.9 | patch | 0.182 | 0.575 | 0.445 | 0.375 | 0.330 |
+| B | 0.99 | cell | 0.005 | none (Re λ > 0) | none (Re λ > 0) | none (Re λ > 0) | none (Re λ > 0) |
+| B | 0.99 | patch | 0.020 | none (Re λ > 0) | none (Re λ > 0) | 0.085 | 0.050 |
+| bulge | −0.3 | cell | 0.151 | 0.690 | 0.440 | 0.350 | 0.290 |
+| bulge | 0.5 | cell | 0.414 | 1.300 | 1.300 | 1.290 | 1.260 |
+| shear | 4 | patch | 1.000 | 0.765 | 0.795 | 0.805 | 0.805 |
+| random | 0.05 | square | 0.432 | 1.665 | 1.645 | 1.710 | 1.685 |
+| random | 0.1 | square | 0.077 | 1.245 | 0.855 | 0.650 | 0.525 |
+| random | 0.125 | square | −0.061 (folded) | 0.735 | none (Re λ > 0) | 0.035 | 0.010 |
+
+What the 332 cases with unfolded cells show:
+
+- Every mesh whose smallest scaled Jacobian is at least 0.3 has a stable
+  `cfl` of at least 0.605 (`A`, `a = 0.8`, patch, $p = 4$): the default
+  step is stable with a margin of 1.2 or more. Below, 45 cases are unstable
+  at the default step, the first at 0.26 (`A`, `a = 0.85`, patch, $p = 4$:
+  0.48), and the stable `cfl` falls faster with the distortion the higher
+  the degree. A law with viscous terms therefore warns when a cell is below
+  `distortion_warning = 0.3`.
+- On the most distorted cells (`B`, `b = 0.99`: 0.005 and 0.02) the operator
+  has eigenvalues with a positive real part: no step is stable.
+- Twice the penalty lowers the stable `cfl` by up to 14 %, and both
+  quadrature orders raised by 6 change it by −2 % to +6 %: neither brings an
+  unstable default step back, and on the most distorted cells they give a
+  stable step in some cases only (0.085 to 0.345).
+- The scaled Jacobian does not see every distortion: the shear keeps
+  $\det J = 1$, yet its stable `cfl` falls to 0.765 at `d = 4`; and the
+  random square at 0.077 is still stable at $p = 4$ (0.525).

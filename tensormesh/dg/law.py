@@ -481,8 +481,11 @@ class ConservationLaw(nn.Module):
         ``P(max(2p + 1, p + (D - 1)(m - 1)))``.
     viscous_penalty : float, optional
         The BR2 penalty ``η``, a finite positive real number (keyword-only);
-        default ``D + 2``, above the sufficient threshold ``D + 1`` (the
-        number of facets of a simplex). Validated on every law.
+        default ``D + 2``. On straight cells ``η > D + 1`` (the number of
+        facets of a simplex) suffices for the viscous operator to be negative
+        semi-definite (see the notes on the liftings); on curved cells no
+        penalty independent of the geometry is known to suffice. Validated on
+        every law.
     shock_capturing : ArtificialViscosity, optional
         Shock capturing by artificial viscosity (keyword-only); default
         ``None``.
@@ -571,8 +574,17 @@ class ConservationLaw(nn.Module):
     |det J_K|``. No ``[F, Qf, nb]`` or ``[F, Qf, Qf]`` tensor is formed. For a
     viscous flux linear in the gradient with constant coefficients the
     viscous operator is symmetric on straight cells (with the default rules)
-    and negative semi-definite for ``η > D + 1``; it is not symmetric on
-    curved cells.
+    and negative semi-definite for ``η > D + 1``. On curved cells the
+    physical gradient of a mapped polynomial is not in the lifting space, so
+    the volume term of the lifting no longer equals the facet term it stands
+    for: the operator is not symmetric, and no penalty independent of the
+    geometry is known to make it semi-definite. On a single quadratic
+    triangle with :attr:`scaled_jacobian` 0.005 (``x = r − 0.99 r (1 − r)``)
+    the operator of the heat equation has eigenvalues with a positive real
+    part for ``p = 1`` to 4 at the default penalty, for ``p = 1`` and 3 at
+    twice the penalty, and for ``p = 1`` to 4 with both quadrature orders
+    raised by 6 (``examples/fluid/dg_navier_stokes/curved_cells.py``); a law
+    with viscous terms warns on such cells (:attr:`distortion_warning`).
 
     *Developer notes (private hooks).* Every evaluation of the viscous flux
     and of the diffusivity inside the law goes through
@@ -718,8 +730,8 @@ class ConservationLaw(nn.Module):
     #: ``c_v``, the constant of the diffusive term of :meth:`time_step` (see its notes for the measurements)
     viscous_step_factor: float = 1.25
     #: a law with viscous terms on a curved mesh warns when a cell has a :attr:`scaled_jacobian` below this value
-    #: (see the notes of :meth:`time_step` for its calibration; ``0`` never warns)
-    distortion_warning: float = 0.5
+    #: (calibrated in the notes of :meth:`time_step`; ``0`` never warns)
+    distortion_warning: float = 0.3
     #: attributes that follow the parameter rule of the ready-made laws (see :meth:`_store_constant`)
     _CONSTANTS: Tuple[str, ...] = ()
     #: the named sensors of shock capturing the law evaluates (:meth:`_named_indicator`)
@@ -960,10 +972,12 @@ class ConservationLaw(nn.Module):
         ``det J`` signed by the orientation of the cell, so that a folded cell
         has a value ``<= 0``; without gradients, cached for the current
         points. On curved cells the BR2 viscous terms lose the symmetry and
-        the definiteness that they have on straight cells, and the step of
-        :meth:`time_step`, calibrated on straight and mildly curved cells,
-        can be unstable: a law with viscous terms warns when a cell is below
-        :attr:`distortion_warning` (see the notes of :meth:`time_step`).
+        the definiteness they have on straight cells, and the step of
+        :meth:`time_step` can be unstable on strongly distorted cells: a law
+        with viscous terms warns when a cell is below
+        :attr:`distortion_warning` (0.3, calibrated in the notes of
+        :meth:`time_step`). The measure does not see every distortion: a
+        shear such as ``x = r + d s²`` keeps ``det J = 1``.
         """
         return self._scaled_jacobian()
 
@@ -1003,9 +1017,9 @@ class ConservationLaw(nn.Module):
             worst = int(sj.argmin())
             warnings.warn(f"{type(self).__name__}: {count} of {self._n_cells} curved cells have a scaled Jacobian "
                           f"(min det J / max det J) below {threshold:g}, the smallest {float(sj[worst]):.3g} (cell "
-                          f"{worst}); on such cells the BR2 viscous terms can be unstable for the default penalty "
-                          f"and the step of time_step can be unstable (see the notes of ConservationLaw.time_step)",
-                          RuntimeWarning, stacklevel=3)
+                          f"{worst}); on cells this distorted the default time step was unstable for the heat "
+                          f"equation in measured cases, and no BR2 penalty is known to keep the viscous terms "
+                          f"stable (see the notes of ConservationLaw.time_step)", RuntimeWarning, stacklevel=3)
 
     @property
     def has_viscous(self) -> bool:
@@ -3177,6 +3191,24 @@ class ConservationLaw(nn.Module):
         1.32 to 3.9 with an advection at cell Péclet numbers ``|a| h / ν``
         from about 0.5 to 50), so the default ``cfl = 0.5`` is stable with a
         margin of at least 2.4 in all these cases.
+
+        The step is a heuristic, calibrated on straight and mildly sheared
+        cells. On curved cells the stable step falls with the distortion: for
+        the heat equation on quadratic triangles (single cells and patches of
+        16 cells mapped by four families of maps, and a unit square of 32
+        cells with edge nodes moved at random; ``p = 1`` to 4;
+        ``examples/fluid/dg_navier_stokes/curved_cells.py``) the largest
+        stable ``cfl`` of :class:`~tensormesh.ode.SSPRK3` was at least 0.6
+        on every mesh whose smallest :attr:`scaled_jacobian` was at least
+        0.3, and fell below the default 0.5 from 0.26 down (``p = 4``: 0.48
+        at 0.26, 0.29 at 0.15, 0.05 at 0.02; lower degrees less); a law with
+        viscous terms warns below :attr:`distortion_warning` ``= 0.3``. On
+        the most distorted cells (0.005 and 0.02) no step was stable (see the
+        notes on the liftings). Twice the penalty lowered the stable ``cfl``
+        by up to 14 % and both quadrature orders raised by 6 changed it by
+        −2 % to +6 %: neither brought any of the 45 unstable default steps
+        (of 332 cases) back to stability, and on the most distorted cells
+        they gave a stable step in some cases only (``cfl`` 0.085 to 0.345).
         """
         viscous = self.has_viscous
         speeds = (not viscous or not self._has_physical_viscous()                # (shock capturing alone: inviscid)
