@@ -119,24 +119,26 @@ class PositivityLimiter:
 
     with ``θ_1 = min(1, (ρ̄ − ε_ρ) / (ρ̄ − min_S ρ))`` and ``θ_2 = min_S t_x``,
     where ``t_x = 1`` if ``p(q̂(x)) ≥ ε_p(x)`` and otherwise the root in
-    ``(0, 1)`` of ``p((1 − t) w̄ + t q̂(x)) = ε_p(x)`` (a quadratic equation;
-    ``p`` is concave along the segment), the minima over a set ``S_K`` of
-    points of the cell. Afterwards the density is at least ``ε_ρ`` and the
-    pressure at least ``ε_p(x)`` at every point of ``S_K``. A cell already
-    admissible at ``S_K`` is returned bitwise unchanged.
+    ``(0, 1)`` of ``p(q) = ε_p`` along the segment ``q = (1 − t) w̄ + t
+    q̂(x)`` (a quadratic equation; ``p − ε_p`` is concave along the segment),
+    the minima over a set ``S_K`` of points of the cell. Afterwards the
+    density is at least ``ε_ρ`` and the pressure at least ``ε_p`` at every
+    point of ``S_K``. A cell already admissible at ``S_K`` is returned
+    bitwise unchanged.
 
-    The floors are relative, ``ε_ρ = ε ρ̄`` and ``ε_p = ε p(w̄)``, raised
-    above the round-off of the values they guard:
-    ``ε_ρ = min(max(ε ρ̄, κ u max_S |ρ|), ρ̄ / 2)`` and
-    ``ε_p(x) = min(max(ε p(w̄), κ u (γ − 1) S_x / ρ̂(x)), p(w̄) / 2)``, with
-    ``u`` the unit round-off of the precision, ``κ = 16 nb`` (``nb`` the
-    basis functions of a cell) and ``S_x`` the size of the terms of
-    ``ρ E − |m|² / 2`` between ``w̄`` and ``q̂(x)``. At a point whose density
-    is far below the cell mean, the round-off of the pressure grows like
-    ``1 / ρ̂(x)``: in a cell of the low-density vortex (mean density 3.2e-3,
-    a point at 4.4e-5) the floor ``ε p(w̄) = 3.7e-17`` alone left the
-    limited pressure at −1.1e-17 there, as computed. The halves of the mean
-    keep the floors reachable: ``θ = 0`` gives the mean.
+    The floors are those of [ZXS12], ``ε ρ̄`` and ``ε p(w̄)``, raised above
+    the round-off of the values they guard: ``ε_ρ = min(max(ε ρ̄, κ u max_S
+    |ρ|), ρ̄ / 2)`` and ``ε_p = ε p(w̄) + (γ − 1) δ_x / ρ``, with ``ρ`` the
+    density on the segment, ``δ_x = κ u S_x`` (at most half of ``(1 − ε) ρ̄
+    p(w̄) / (γ − 1)``, so that ``θ = 0``, the mean, satisfies both), ``u``
+    the unit round-off of the precision, ``κ = 16 nb`` (``nb`` the basis
+    functions of a cell) and ``S_x`` the size of the terms of ``ρ E − |m|² /
+    2`` between ``w̄`` and ``q̂(x)``. ``δ_x`` bounds the round-off of ``ρ p /
+    (γ − 1) = ρ E − |m|² / 2`` (of the root ``t_x`` and of evaluating the
+    limited polynomials), so the round-off of the pressure, ``(γ − 1) δ_x /
+    ρ``, grows where the density is low: in a cell of the low-density vortex
+    (mean density 3.2e-3, a point at 4.4e-5) the floor ``ε p(w̄) = 3.7e-17``
+    alone left the limited pressure at −1.1e-17 there, as computed.
 
     ``S_K`` holds every point at which the residual evaluates the state of
     the cell (its quadrature points and the facet quadrature points of its
@@ -213,7 +215,7 @@ class PositivityLimiter:
     epsilon : float, optional
         The relative floor ``ε`` (keyword-only): the limited density is at
         least ``ε ρ̄`` and the limited pressure at least ``ε p(w̄)`` at
-        ``S_K``, or more where the round-off requires it (see above).
+        ``S_K``, more where the round-off requires it (see above).
         Default ``max(1e-13, 64 eps)`` of the state's precision: ``1e-13``
         in float64 (the value of [ZXS12]), about ``8e-6`` in float32.
     check : bool, optional
@@ -430,11 +432,13 @@ class PositivityLimiter:
         theta1 = torch.where(density, (rho_bar - floor) / torch.where(density, rho_bar - low, 1), 1)
         rho_hat = theta1[..., None] * (rho - rho_bar[..., None]) + rho_bar[..., None]
         q_hat = torch.cat([rho_hat[..., None], values[..., 1:]], -1)                  # [*batch, E, P, C]
-        # θ_2: the root of p((1 − t) w̄ + t q̂) = ε_p(x) where p(q̂) < ε_p(x)
-        _, _, p_hat = CompressibleEuler.primitive(q_hat, gamma)
-        floor = self._pressure_floor(mean, rho_bar, p_bar, q_hat, eps, unit, gamma)  # [*batch, E, P]
-        pressure = p_hat < floor                                                      # [*batch, E, P]
-        theta2 = self._pressure_root(mean, rho_bar, p_bar, q_hat, floor, gamma, pressure).amin(-1)
+        # θ_2: the root of ρ (p − ε p̄) / (γ − 1) = δ_x on the segment from w̄ to q̂ where q̂ falls short
+        floor = (eps * p_bar)[..., None]                                              # [*batch, E, 1]
+        delta = self._roundoff(mean, rho_bar, p_bar, q_hat, eps, unit, gamma)         # [*batch, E, P]
+        m_hat = q_hat[..., 1:-1]
+        excess = rho_hat * (q_hat[..., -1] - floor / (gamma - 1)) - 0.5 * (m_hat * m_hat).sum(-1) - delta
+        pressure = excess < 0                                                         # [*batch, E, P]
+        theta2 = self._pressure_root(mean, rho_bar, p_bar, q_hat, floor, delta, gamma, pressure).amin(-1)
         limited = density | (theta2 < 1)                                              # [*batch, E]
         scale = torch.cat([(theta1 * theta2)[..., None], theta2[..., None].expand(lead + (E, C - 1))], -1)
         base = mean[..., None, :] * tables["one"][:, None]                            # [*batch, E, nb, C]
@@ -447,33 +451,33 @@ class PositivityLimiter:
         return out.reshape(u.shape)
 
     @staticmethod
-    def _pressure_floor(mean, rho_bar, p_bar, q_hat, eps, unit, gamma) -> torch.Tensor:
-        r"""``ε_p(x) = min(max(ε p̄, κ u (γ − 1) S_x / ρ̂_x), p̄ / 2)`` at every point, ``[*batch, E, P]``.
+    def _roundoff(mean, rho_bar, p_bar, q_hat, eps, unit, gamma) -> torch.Tensor:
+        r"""``δ_x = min(κ u S_x, (1 − ε) ρ̄ p̄ / (2 (γ − 1)))`` at every point, ``[*batch, E, P]``.
 
-        ``S_x = max(ρ̄, ρ̂_x) max(|Ē|, |Ê_x|) + max(|m̄|², |m̂_x|²) / 2``
+        ``S_x = max(ρ̄, |ρ̂_x|) max(|Ē|, |Ê_x|) + max(|m̄|², |m̂_x|²) / 2``
         bounds the terms of ``ρ E − |m|² / 2`` along the segment from ``w̄``
-        to ``q̂(x)``; their round-off, divided by the density at the point,
-        is the round-off of the pressure there (of the root ``t_x`` and of
-        evaluating the limited polynomials), so the floor stays above it.
+        to ``q̂(x)``, and ``κ u S_x`` their round-off, of the root ``t_x`` and
+        of evaluating the limited polynomials. No division: ``δ_x`` is
+        well conditioned also where the density at the point is tiny.
         """
         m_bar = (mean[..., 1:-1] * mean[..., 1:-1]).sum(-1)[..., None]
         m_hat = (q_hat[..., 1:-1] * q_hat[..., 1:-1]).sum(-1)
-        rho_x = q_hat[..., 0]
-        scale = (torch.maximum(rho_bar[..., None], rho_x) * torch.maximum(mean[..., -1].abs()[..., None],
-                                                                          q_hat[..., -1].abs())
+        scale = (torch.maximum(rho_bar[..., None], q_hat[..., 0].abs())
+                 * torch.maximum(mean[..., -1].abs()[..., None], q_hat[..., -1].abs())
                  + 0.5 * torch.maximum(m_bar, m_hat))
-        roundoff = unit * (gamma - 1) * scale / torch.where(rho_x > 0, rho_x, 1)
-        floor = torch.maximum((eps * p_bar)[..., None], roundoff)
-        return torch.minimum(floor, (0.5 * p_bar)[..., None])
+        cap = 0.5 * (1 - eps) * rho_bar * p_bar / (gamma - 1)
+        return torch.minimum(unit * scale, cap[..., None])
 
     @staticmethod
-    def _pressure_root(mean, rho_bar, p_bar, q_hat, floor, gamma, mask) -> torch.Tensor:
-        r"""``t_x``: 1 where ``mask`` is false, else the root in ``(0, 1)`` of ``p(w̄ + t (q̂ − w̄)) = floor``.
+    def _pressure_root(mean, rho_bar, p_bar, q_hat, floor, delta, gamma, mask) -> torch.Tensor:
+        r"""``t_x``: 1 where ``mask`` is false, else the root in ``(0, 1)`` of ``ρ (p − floor) / (γ − 1) = δ``.
 
         With ``d = q̂ − w̄`` and ``ε' = floor / (γ − 1)``, ``ρ (p − floor) /
-        (γ − 1) = (E − ε') ρ − |m|² / 2 = A t² + B t + C`` along the segment,
-        ``C = ρ̄ (p̄ − floor) / (γ − 1) > 0`` and the value at ``t = 1``
-        negative where ``mask`` holds, so the root in ``(0, 1)`` is
+        (γ − 1) − δ = (E − ε') ρ − |m|² / 2 − δ = A t² + B t + C`` along the
+        segment ``w̄ + t d``, ``C = ρ̄ (p̄ − floor) / (γ − 1) − δ > 0`` and
+        the value at ``t = 1`` negative where ``mask`` holds; as ``p − floor
+        − (γ − 1) δ / ρ`` is concave along the segment and has the sign of
+        the quadratic, the quadratic has one root in ``(0, 1)``,
         ``(−B − √Δ) / (2A) = 2C / (−B + √Δ)``, evaluated in the form without
         cancellation. The masked-out entries are replaced before the square
         root and the divisions, so that their derivatives are not NaN.
@@ -484,7 +488,7 @@ class PositivityLimiter:
         shifted = mean[..., -1][..., None] - floor / (gamma - 1)                      # Ē − ε'
         a = de * dr - 0.5 * (dm * dm).sum(-1)
         b = shifted * dr + de * rho_bar[..., None] - (m_bar * dm).sum(-1)
-        c = rho_bar[..., None] * (p_bar[..., None] - floor) / (gamma - 1)
+        c = rho_bar[..., None] * (p_bar[..., None] - floor) / (gamma - 1) - delta
         a = torch.where(mask, a, -1)
         b = torch.where(mask, b, 0)
         c = torch.where(mask, c, 1)

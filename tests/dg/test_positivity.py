@@ -5,9 +5,9 @@
 * A state positive in the mean but not at the points (a perturbation with zero cell means; one unlimited step of
   Sod's shock tube with the jump on facets): limited, it passes ``check_admissible`` at every point the residual
   evaluates; the cell means and the integrals are unchanged to round-off; cells admissible at their points are
-  returned bitwise; the floors ``ε ρ̄`` and ``ε p(w̄)`` hold at every point of the set. A cell of the low-density
-  vortex: the relative floors alone leave a negative pressure (round-off at a point of low density), the floors above
-  the round-off do not.
+  returned bitwise; the floors ``ε ρ̄`` and ``ε p(w̄)`` hold at every point of the set. Copies of a cell of the
+  low-density vortex: the relative floors alone leave negative pressures (round-off at points of low density), the
+  floors above the round-off do not.
 * A cell mean that is not admissible: ``InadmissibleStateError`` with ``where = "cell mean"``, the cell, the value
   and the stage (density, pressure, not finite, batch).
 * SSPRK3 steps with the limiter as stage hook from the sharp Sod start (Rusanov): no failure, every stage value
@@ -237,13 +237,21 @@ NEAR_VACUUM = ([[0.006948057787852371, 0.01191196552384584, 0.002740832682667926
 
 @pytest.mark.parametrize("roundoff", [True, False])
 def test_floors_above_the_roundoff_near_vacuum(monkeypatch, roundoff):
-    """The mean is admissible (density 3.2e-3, pressure 3.7e-4) and a point has density 4.1e-5 and a negative pressure.
-    With the floor eps p(mean) = 3.7e-17 alone (no round-off term) the root t_x is off by round-off and the limited
-    pressure at that point is -1.1e-17 as computed; the floors above the round-off keep every point admissible."""
-    values, points = NEAR_VACUUM
-    mesh = Mesh(meshio.Mesh(points=np.array(points), cells=[("triangle", np.array([[0, 1, 2]], dtype=np.int64))]))
-    law = E_.from_space(FunctionSpace(mesh, "DG", 1), riemann="rusanov", conditions={"boundary": "wall"})
-    u = torch.tensor(values, dtype=DT)
+    """The cell of NEAR_VACUUM (mean density 3.2e-3, pressure 3.7e-4; a point of density 4.1e-5 with a negative
+    pressure) on 4000 cells, every copy perturbed by 1 % and scaled by 1e-2 to 1e2 (a p = 1 function is the same at the
+    reference points of every cell). With the relative floors alone (no round-off term) the root t_x is off by
+    round-off where the density at the point is far below the mean, and the limited pressure is negative at points
+    of some of the cells (351 of the 4000 here; the cell itself gave -1.1e-17 against the floor 3.7e-17); with the
+    floors above the round-off every point is admissible. The means are kept either way."""
+    values, _ = NEAR_VACUUM
+    mesh, groups = strip(1000)
+    law = E_.from_space(FunctionSpace(mesh, "DG", 1), riemann="rusanov", boundary=groups,
+                        conditions={"walls": "wall", "ends": "wall"})
+    E = law._n_cells
+    g = torch.Generator().manual_seed(1)
+    c = torch.tensor(values, dtype=DT).expand(E, 3, 4)
+    c = c * (1 + 1e-2 * torch.randn(c.shape, generator=g, dtype=DT))
+    u = (c * 10 ** (4 * torch.rand(E, 1, 1, generator=g, dtype=DT) - 2)).reshape(E * 3, 4)
     with pytest.raises(InadmissibleStateError, match="pressure"):
         law.check_admissible(u)
     if not roundoff:
@@ -251,11 +259,16 @@ def test_floors_above_the_roundoff_near_vacuum(monkeypatch, roundoff):
         monkeypatch.setattr(positivity, "_ROUNDOFF", 0)                   # the relative floors alone
     limiter = PositivityLimiter(law)
     out = limiter.limit(u)
-    assert torch.allclose(means(law, limiter, out), means(law, limiter, u), rtol=1e-14, atol=0)
+    assert limiter.limited_cells > E // 2
+    assert torch.allclose(means(law, limiter, out), means(law, limiter, u), rtol=1e-13, atol=0)
+    rho, _, p = E_.primitive(point_values(limiter, out), law.gamma)
+    failed = int(((rho <= 0) | (p <= 0)).any(-1).sum())
     if roundoff:
+        assert failed == 0
         minima = law.check_admissible(out)
         assert minima["density"] > 0 and minima["pressure"] > 0
     else:
+        assert failed > E // 100, failed                                    # 351 of 4000 here
         with pytest.raises(InadmissibleStateError, match="pressure"):
             law.check_admissible(out)
 
