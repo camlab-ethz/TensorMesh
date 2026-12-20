@@ -1,12 +1,12 @@
-"""My own 1-D mode matching (in y) of the E-plane step of unit 8b's tests: the empty guide (z < 0) meets the
-bottom-half-loaded guide (eps1 in 0 < y < d, z > 0) in the plane z = 0; PEC walls x = 0, a, y = 0, b.
+"""My own 1-D mode matching (in y) of the E-plane step of the numerical port-mode tests: the empty guide (z < 0) meets
+the bottom-half-loaded guide (eps1 in 0 < y < d, z > 0) in the plane z = 0; PEC walls x = 0, a, y = 0, b.
 
-Physics (design 16.11, 17.8; derivation mine). The structure is invariant in x, so a TE10 incident field couples
+Physics (derivation mine). The structure is invariant in x, so a TE10 incident field couples
 only the modes whose x-dependence is that of m = 1: e_x, g_x ~ cos(pi x / a), e_y, e_z, g_y ~ sin(pi x / a). On the
 empty side these are TE_1n (n >= 0) and TM_1n (n >= 1), on the loaded side LSM^y_1n (n >= 0) and LSE^y_1n (n >= 1)
 (both families on both sides: LSM^y_10 has an E_x that excites LSE^y and TM fields). Every mode is described as the
 finite elements describe it: e_t real for real beta^2, e_z, and g = mu^-1 (i beta e_t + grad_t e_z) (proportional to
-n x H_t), so the reciprocity form int e_i . g_j is the one of the design (N = int e . g, biorthogonal within a side).
+n x H_t), so the reciprocity form int e_i . g_j is the one the ports use (N = int e . g, biorthogonal within a side).
 
 Junction (Galerkin on the full cross-section). With incoming amplitudes a+ (empty side, travelling +z) and b- (loaded
 side, travelling -z) and outgoing a-, b+, continuity of e_t tested with g of the empty side and continuity of g
@@ -16,7 +16,7 @@ side, travelling -z) and outgoing a-, b+, continuity of e_t tested with g of the
 
 N_A, N_B the (diagonal) N of each side; solved for (a-, b+). The x-integrals give a / 2 for every product; the
 y-integrals are Gauss-Legendre rules on each layer (the loaded fields are smooth on each layer). Amplitudes are moved
-to the ports by e^{-i beta d} and normalised as the design's S-parameters: S_ij = S_amp_ij sqrt(N_i) / sqrt(N_j),
+to the ports by e^{-i beta d} and normalised as the S-parameters of PortSystem: S_ij = S_amp_ij sqrt(N_i) / sqrt(N_j),
 principal roots of N + 0j. The truncation keeps n_max + 1 modes of the TE / LSM type and n_max of the TM / LSE type
 on each side (balanced: the cross-sections are equal).
 """

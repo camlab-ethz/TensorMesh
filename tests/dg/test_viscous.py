@@ -1,16 +1,14 @@
 """Tests of the viscous terms of ``ConservationLaw`` (BR2): liftings, the viscous residual, its properties, the fused
 path, the private hooks, ``time_step``, gradients, devices, caches and errors.
 
-Specification: sections 2.1, 3.1 to 3.3 and 4 (tests 1, 2, 3, 5, 7) of the viscous design (draft 3), with sections 6
-and 7 (normative; 7 over 6): has_viscous (6.1), the hooks with cells and a per-call context (6.2, 7.1), time_step
-with max(1, eta / (D + 1)) and viscous_step_factor (6.3, 7.6), symmetry on straight cells only (6.4), the fused path
-(6.5, 7.4), the interface details and errors (6.7, 7.8), the additions of 6.9 (sorted frame, det J < 0, curved cells,
-compactness, empty meshes and groups, the fused path against the split methods).
+Also has_viscous, the hooks with cells and a per-call context, time_step with max(1, eta / (D + 1)) and
+viscous_step_factor, symmetry on straight cells only, the fused path, the interface details and errors, the sorted
+frame, det J < 0, curved cells, compactness, empty meshes and groups, the fused path against the split methods.
 
 Every expected value comes from ``_viscous_reference.py``: my own bases, facet geometry, matching points, normals and
 exact mass matrices (tests/space/_reference.py), my own liftings by dense solves, my own BR2 residual and time step --
 never from the law. Skipped with "feature not implemented yet" while ConservationLaw has no lifted_gradient; the
-periodic checks also while tensormesh.Mesh has no make_periodic (unit 7a).
+periodic checks also while tensormesh.Mesh has no make_periodic.
 """
 import copy
 import math
@@ -43,7 +41,7 @@ def state_b(u, n, x, t):
 
 def robin_b(u, ub, q, n, x, t):
     """An overridden boundary viscous flux of group "b": [..., 2]. The viscous boundary state arrives broadcast to the
-    shape of u (6.7), although state_b returns [C]."""
+    shape of u, although state_b returns [C]."""
     assert tuple(ub.shape) == tuple(u.shape), "the viscous boundary state is not broadcast: %s" % (tuple(ub.shape),)
     qn = (q * n[..., None, :]).sum(-1)
     return 0.4 * (u - ub) + 0.3 * qn + 0.1 * torch.sin(x[..., :1])
@@ -131,7 +129,7 @@ def law_class(name):
             return self.exact(x)
 
     class Mixed(Diff2):
-        """Diff2 plus an inviscid flux (Rusanov), a source, and the inviscid boundary states of the unit-5 tests."""
+        """Diff2 plus an inviscid flux (Rusanov), a source, and the inviscid boundary states of the inviscid tests."""
 
         def flux(self, u, x, t):
             b = torch.tensor([1.0, 0.5, -0.25][:x.shape[-1]], dtype=self.dtype, device=self.device)
@@ -177,7 +175,7 @@ def law_class(name):
             return grad_u
 
     class HookDiffusivity(Heat):
-        """Heat without a public diffusivity: the private hook gives a per-cell value (7.1, 6.2)."""
+        """Heat without a public diffusivity: the private hook gives a per-cell value."""
         diffusivity = Base.diffusivity
 
         def __post_init__(self, nu=1.0, exterior=None, factors=None):
@@ -262,7 +260,7 @@ def diff2(name, p, robin=False, family="DG", **kwargs):
 # ======================================================================================
 # construction: viscous_penalty, has_viscous, p = 0, missing methods
 # ======================================================================================
-# catches (2.1, 6.7): another default penalty than D + 2, a penalty not stored as a float, bool / non-real values
+# catches: another default penalty than D + 2, a penalty not stored as a float, bool / non-real values
 # accepted, non-positive / NaN / infinite values accepted, the penalty validated on viscous laws only
 @pytest.mark.parametrize("name", ["hand2", "hand3"])
 def test_viscous_penalty_default_and_validation(name):
@@ -284,7 +282,7 @@ def test_viscous_penalty_default_and_validation(name):
                 Cls.from_space(W, viscous_penalty=bad, **kwargs)
 
 
-# catches (6.1, 1 constraint 1): has_viscous not "the class overrides viscous_flux" by default; an inviscid law that
+# catches: has_viscous not "the class overrides viscous_flux" by default; an inviscid law that
 # gets viscous behaviour (requirements, NotImplementedError on p = 0)
 def test_has_viscous_default():
     W = V.space(mesh("hand2"), 1)
@@ -299,7 +297,7 @@ def test_has_viscous_default():
     assert torch.isfinite(law.rhs(U)).all()
 
 
-# catches (2.1, 6.1): p = 0 with viscous terms not rejected at construction (NotImplementedError)
+# catches: p = 0 with viscous terms not rejected at construction (NotImplementedError)
 @pytest.mark.parametrize("D", [2, 3])
 def test_p0_with_viscous_terms_raises(D):
     m = mesh("hand2" if D == 2 else "hand3")
@@ -313,7 +311,7 @@ VISCOUS_METHODS = ("viscous_volume_residual", "viscous_facet_residual", "volume_
                    "residual", "rhs", "lifted_gradient", "time_step")
 
 
-# catches (6.7, 7.1, 7.8): the missing viscous boundary state not detected on the class by one of the methods (also
+# catches: the missing viscous boundary state not detected on the class by one of the methods (also
 # on an empty mesh with an empty declared group); time_step without diffusivity; viscous_volume_residual /
 # viscous_facet_residual on an inviscid law; lifted_gradient on an inviscid law without a viscous boundary state;
 # a law without a boundary group needing a boundary state
@@ -350,7 +348,7 @@ def test_missing_methods(empty):
     flux_only.residual(U2)                                            # the inviscid residual is unchanged
 
 
-# catches (2.1 with unit 5 9.4 / 10.8): a viscous_flux of the wrong shape accepted (it returns the full shape), results
+# catches: a viscous_flux of the wrong shape accepted (it returns the full shape), results
 # of viscous_boundary_state / boundary_viscous_flux / diffusivity that broadcast from the right (a constant [C], a
 # Python number) refused or not broadcast to the batch
 def test_result_shapes_of_the_new_user_functions():
@@ -379,9 +377,9 @@ def test_result_shapes_of_the_new_user_functions():
 
 
 # ======================================================================================
-# test 1: liftings
+# liftings
 # ======================================================================================
-# catches (3.1, test 1, 6.9): a lifting with the wrong sign, without the factor 1/2 on interior facets or 1 on the
+# catches: a lifting with the wrong sign, without the factor 1/2 on interior facets or 1 on the
 # boundary, with the boundary state not entering the jump, the plus side's lifting taken from the minus side, the
 # normal reversed, det J instead of |det J| (cells of both orientations), the affine shortcut on curved cells, the
 # mass of another rule, liftings missing in the lifted gradient, eta in the lifted gradient, the viscous boundary
@@ -403,7 +401,7 @@ def test_lifted_gradient_against_dense_reference(name, p):
     assert float(ref["L"].abs().max()) > 1e-2 * float(ref["grad"].abs().max()), "the data must jump"
 
 
-# catches (6.9): the liftings of a sorted-frame discontinuous family (several table rows) read with the wrong rows,
+# catches: the liftings of a sorted-frame discontinuous family (several table rows) read with the wrong rows,
 # straight and curved
 @pytest.mark.parametrize("name", ["hand2", "hand2c", "hand3"])
 def test_lifted_gradient_sorted_frame(name):
@@ -414,7 +412,7 @@ def test_lifted_gradient_sorted_frame(name):
     close(law.lifted_gradient(U, 0.2), ref["lifted"], what="lifted_gradient, sorted frame")
 
 
-# catches (3.1, test 1): a nonzero lifting of continuous data that matches the boundary state (the trace returned by
+# catches: a nonzero lifting of continuous data that matches the boundary state (the trace returned by
 # viscous_boundary_state, or the exact polynomial on straight cells), straight and curved cells
 @pytest.mark.parametrize("name", ["small-tri", "small-tri6c", "hand3c", "small-tet"])
 def test_lifted_gradient_of_continuous_data(name):
@@ -440,7 +438,7 @@ def test_lifted_gradient_of_continuous_data(name):
         close(exact.lifted_gradient(Up), gp, rtol=1e-10, atol=1e-11, what="exact boundary state")
 
 
-# catches (6.7, 7.8): lifted_gradient refused at p = 0 or on inviscid laws; the Green-Gauss gradient of p = 0 data
+# catches: lifted_gradient refused at p = 0 or on inviscid laws; the Green-Gauss gradient of p = 0 data
 # (the lifting alone) wrong
 @pytest.mark.parametrize("name", ["hand2", "hand3c"])
 def test_lifted_gradient_p0_inviscid(name):
@@ -455,9 +453,9 @@ def test_lifted_gradient_p0_inviscid(name):
 
 
 # ======================================================================================
-# test 2: the viscous residual
+# the viscous residual
 # ======================================================================================
-# catches (3.2, test 2, 6.9, 7.4): a wrong sign of the volume term or of either side of an interior facet or of the
+# catches: a wrong sign of the volume term or of either side of an interior facet or of the
 # boundary term, the global lifting missing in the volume term or multiplied by eta, eta on the wrong term, the global
 # lifting instead of eta r_f on facets (BR1), the plus side's lifting from the minus side, the central flux with one
 # gradient, u- instead of u_b in the boundary viscous flux, the default boundary_viscous_flux not G(u_b, q) . n, an
@@ -487,7 +485,7 @@ def test_viscous_residual_against_dense_reference(name, p, robin):
     assert float(ref["facet"].abs().max()) > 1e-3 and float(ref["volume"].abs().max()) > 1e-3
 
 
-# catches (6.9): the viscous residual of a sorted-frame family (table rows per cell_perm), straight and curved
+# catches: the viscous residual of a sorted-frame family (table rows per cell_perm), straight and curved
 @pytest.mark.parametrize("name", ["hand2", "hand2c", "hand3"])
 def test_viscous_residual_sorted_frame(name):
     law, groups = diff2(name, 2, robin=True, family="sorted")
@@ -497,9 +495,9 @@ def test_viscous_residual_sorted_frame(name):
     close(law.residual(U, 0.4), ref["volume"] + ref["facet"], what="residual, sorted frame")
 
 
-# catches (2.1, 6.7, 1 constraint 1): the inviscid and viscous terms not added, the source dropped from
+# catches: the inviscid and viscous terms not added, the source dropped from
 # volume_residual, the inviscid requirements lost: the Mixed law (flux, Rusanov, source, inviscid boundary states,
-# viscous boundary states) equals my unit-5 dense residual plus my dense BR2 terms
+# viscous boundary states) equals my dense inviscid residual plus my dense BR2 terms
 @pytest.mark.parametrize("name", ["hand2c", "hand3", "small-tri"])
 def test_inviscid_plus_viscous_residual(name):
     m = mesh(name)
@@ -527,14 +525,14 @@ def test_inviscid_plus_viscous_residual(name):
     close(law.facet_residual(U, t), fac_i + ref["facet"], what="facet_residual = inviscid + viscous")
     close(law.residual(U, t), vol_i + fac_i + ref["volume"] + ref["facet"], what="residual")
     close(law.viscous_volume_residual(U, t), ref["volume"], what="viscous_volume_residual alone")
-    # 3.3.3: integral(rhs) = - int B (inviscid) + int S + int B^v
+    # integral(rhs) = - int B (inviscid) + int S + int B^v
     bi = G.boundary_integrals(m, W.degree, W.cell_dofs, U, t, [(ids, bflux) for ids in groups.values()],
                               law.facet_quadrature_order)
     si = G.source_integral(m, W.degree, W.cell_dofs, U, t, mixed_source, law.quadrature_order)
     close(law.integral(law.rhs(U, t)), si - bi + ref["bint"], rtol=1e-10, atol=1e-11, what="conservation, all terms")
 
 
-# catches (6.7): volume_residual without the source for a law without flux
+# catches: volume_residual without the source for a law without flux
 def test_pure_diffusion_volume_residual_includes_source():
     W = V.space(mesh("hand2c"), 2)
     groups = V.two_groups(W.mesh)
@@ -554,7 +552,7 @@ def test_pure_diffusion_volume_residual_includes_source():
 
 
 # ======================================================================================
-# test 3: consistency, symmetry and sign, conservation, compactness
+# consistency, symmetry and sign, conservation, compactness
 # ======================================================================================
 def anisotropic(D, seed=0):
     """A constant coupling tensor A [2, D, 2, D] (G_cd = sum_ke A_cdke d_e u_k), symmetric positive in (c d), (k e)."""
@@ -564,7 +562,7 @@ def anisotropic(D, seed=0):
     return S.reshape(2, D, 2, D)
 
 
-# catches (3.3.1, test 3): an inconsistent viscous residual (wrong facet average, liftings of continuous data not
+# catches: an inconsistent viscous residual (wrong facet average, liftings of continuous data not
 # zero, the boundary term not G(u_b, grad u) . n): for continuous piecewise linear data the residual is the
 # distributional divergence tested with the averages, sum_f int_f [G . n] {phi_i}
 @pytest.mark.parametrize("name", ["small-tri", "hand2", "small-tet"])
@@ -583,7 +581,7 @@ def test_consistency_continuous_p1(name):
     assert float(expected.abs().max()) > 1e-3
 
 
-# catches (3.3.1): M^-1 R_v not the L2 projection of div G for a global polynomial of degree p with its exact trace
+# catches: M^-1 R_v not the L2 projection of div G for a global polynomial of degree p with its exact trace
 # as boundary state (straight cells, G = A grad u, the default rules exact)
 @pytest.mark.parametrize("name, p", [("small-tri", 1), ("small-tri", 2), ("small-tri", 3), ("hand2", 3),
                                      ("small-tet", 1), ("small-tet", 2)])
@@ -629,12 +627,12 @@ def operator_matrix(law, n_dofs, C=1):
     return J.reshape(n_dofs * C, n_dofs * C)
 
 
-#: meshes on which the spectrum is measured (straight cells only, 6.4)
+#: meshes on which the spectrum is measured (straight cells only)
 SPECTRUM_MESHES = [("hand2", 1), ("hand2", 2), ("chain2", 1), ("small-tri", 1), ("small-tri", 2), ("hand3", 1),
                    ("small-tet", 1)]
 
 
-# catches (3.3.2, 6.4, test 3): a non-symmetric operator (the volume term without the global lifting, eta on the wrong
+# catches: a non-symmetric operator (the volume term without the global lifting, eta on the wrong
 # term, the plus side's lifting from the minus side, a wrong lifting factor), an operator that is not negative definite
 # with Dirichlet data at the default penalty and at 2 (D + 2)
 @pytest.mark.parametrize("name, p", SPECTRUM_MESHES)
@@ -650,9 +648,9 @@ def test_symmetry_and_definiteness(name, p):
         assert float(ev.max()) < -1e-8 * scale, "not negative definite with Dirichlet data: %r" % float(ev.max())
 
 
-# catches (3.3.2, test 3): a penalty that does not enter the operator (eta ignored, or always the default): far below
+# catches: a penalty that does not enter the operator (eta ignored, or always the default): far below
 # the threshold D + 1 a positive eigenvalue appears on a mesh found here; the test reports the largest eigenvalue on
-# every candidate mesh and fails only if none shows one (it would then be dropped, as test 3 says)
+# every candidate mesh and fails only if none shows one (it would then be dropped)
 def test_small_penalty_loses_definiteness():
     found = []
     for name, p in SPECTRUM_MESHES + [("hand2", 3)]:
@@ -666,7 +664,7 @@ def test_small_penalty_loses_definiteness():
     assert any(r > 1e-6 for _, _, r in found), "no positive eigenvalue at eta = 0.05 on %r" % found
 
 
-# catches (3.3.2, 6.4, 6.9 7.8): the constants not in the kernel on a connected periodic mesh, or a larger kernel
+# catches: the constants not in the kernel on a connected periodic mesh, or a larger kernel
 @needs_periodic
 @pytest.mark.parametrize("D, p", [(2, 1), (2, 2), (3, 1)])
 def test_periodic_kernel_is_the_constants(D, p):
@@ -687,7 +685,7 @@ def test_periodic_kernel_is_the_constants(D, p):
     close(law.residual(ones), torch.zeros_like(ones), rtol=0, atol=1e-12, what="R(constant) = 0")
 
 
-# catches (3.3.3, test 3): integral(rhs) not equal to the boundary integral of B^v (a residual that is not
+# catches: integral(rhs) not equal to the boundary integral of B^v (a residual that is not
 # conservative: the facet terms of the two sides with different factors, a lifting of the boundary state on the
 # wrong cell), straight and curved, with the default and an overridden boundary viscous flux, plus the inviscid and
 # source integrals for the Mixed law
@@ -701,7 +699,7 @@ def test_conservation_with_boundaries(name):
     close(law.residual(U, 0.6).sum(-2), ref["bint"], rtol=1e-10, atol=1e-11, what="sum of R over the DOFs")
 
 
-# catches (3.3.3): integral(rhs) not zero on a fully periodic mesh
+# catches: integral(rhs) not zero on a fully periodic mesh
 @needs_periodic
 @pytest.mark.parametrize("D", [2, 3])
 def test_conservation_periodic(D):
@@ -721,7 +719,7 @@ def test_conservation_periodic(D):
     close(I, torch.zeros(2, dtype=DT), rtol=0, atol=1e-12 * max(scale, 1.0), what="integral(rhs) = 0, periodic")
 
 
-# catches (6.9, 3.1): a non-compact scheme (the global lifting on facets, BR1, couples a cell with the neighbours of
+# catches: a non-compact scheme (the global lifting on facets, BR1, couples a cell with the neighbours of
 # its neighbours): on a chain of three cells the residual of one end cell does not depend on the other end cell
 @pytest.mark.parametrize("D, curved", [(2, False), (2, True), (3, False), (3, True)])
 def test_compactness(D, curved):
@@ -740,9 +738,9 @@ def test_compactness(D, curved):
 
 
 # ======================================================================================
-# the fused path, overrides, hooks, context (6.5, 7.1, 7.4)
+# the fused path, overrides, hooks, context
 # ======================================================================================
-# catches (6.5, 7.4): a fused residual that differs from volume_residual + facet_residual (a term dropped, the
+# catches: a fused residual that differs from volume_residual + facet_residual (a term dropped, the
 # inviscid state used for the viscous jump, the source missing)
 @pytest.mark.parametrize("which", ["Diff2Robin", "Mixed", "Heat"])
 def test_fused_path_equals_split_methods(which):
@@ -759,7 +757,7 @@ def test_fused_path_equals_split_methods(which):
               rtol=1e-12, atol=1e-12, what="residual = viscous parts")
 
 
-# catches (7.4): volume_residual / facet_residual that inline the viscous terms instead of calling
+# catches: volume_residual / facet_residual that inline the viscous terms instead of calling
 # self.viscous_volume_residual / self.viscous_facet_residual (an override then has no effect on residual)
 def test_overriding_viscous_methods_changes_residual():
     m = mesh("hand2")
@@ -781,7 +779,7 @@ def test_overriding_viscous_methods_changes_residual():
     close(law.facet_residual(U), base.facet_residual(U) + 2 * vf, rtol=1e-12, atol=1e-12, what="facet_residual")
 
 
-# catches (7.1, 8.6): _viscous_context not called exactly once per call of an entry method (twice when a split method
+# catches: _viscous_context not called exactly once per call of an entry method (twice when a split method
 # is called from another one; never by lifted_gradient), its result not passed to the hooks
 def test_viscous_context_once_per_call():
     m = mesh("hand2")
@@ -809,7 +807,7 @@ def test_viscous_context_once_per_call():
         calls.clear()
         seen.clear()
         getattr(law, method)(U)
-        # lifted_gradient computes no context (8.6, which amends 7.1 for it), so a _viscous_context may call it
+        # lifted_gradient computes no context, so a _viscous_context may call it
         expected = 0 if method == "lifted_gradient" else 1
         assert len(calls) == expected, "%s: _viscous_context called %d times" % (method, len(calls))
         if expected:
@@ -818,7 +816,7 @@ def test_viscous_context_once_per_call():
             assert seen and all(seen), "%s: a hook did not receive the context" % method
 
 
-# catches (6.2, 7.1): cells not passed to the hooks (None at the facets, the minus cells on both sides, the plus cells on
+# catches: cells not passed to the hooks (None at the facets, the minus cells on both sides, the plus cells on
 # the boundary): a per-cell viscosity through _viscous_flux_at gives my dense residual with that viscosity, and the
 # hook sees cells None at the cell points, the cells of the side at facet points
 @pytest.mark.parametrize("name", ["hand2", "hand3c"])
@@ -855,7 +853,7 @@ def test_hooks_receive_the_cells(name):
         assert w in lists, "the cells %r of a side were not passed" % (w,)
 
 
-# catches (6.5, 7.4): boundary_state and the viscous boundary state evaluated more than once per group in the fused
+# catches: boundary_state and the viscous boundary state evaluated more than once per group in the fused
 # residual, or merged when the class overrides viscous_boundary_state
 def test_fused_path_evaluates_each_boundary_state_once():
     m = mesh("hand2")
@@ -889,7 +887,7 @@ def test_fused_path_evaluates_each_boundary_state_once():
 
 
 # ======================================================================================
-# test 5: time_step
+# time_step
 # ======================================================================================
 def heat_time_step_reference(law, U, t, cfl, diffusivity, groups, lam=None):
     W = law.space
@@ -900,7 +898,7 @@ def heat_time_step_reference(law, U, t, cfl, diffusivity, groups, lam=None):
                                law.mass_order, law.facet_quadrature_order)
 
 
-# catches (2.1, 6.3, 7.6): another formula than cfl min 1 / (lambda s + c_v max(1, eta / (D + 1)) nu s^2) (s not
+# catches: another formula than cfl min 1 / (lambda s + c_v max(1, eta / (D + 1)) nu s^2) (s not
 # squared, the penalty factor missing or without max(1, .), nu at the cell points only, the facet points of one side
 # only, the viscous boundary state not counted), viscous_step_factor not the documented float, the minimum over the
 # batch missing; a law with an inviscid flux adds lambda s
@@ -921,7 +919,7 @@ def test_time_step_formula(name, penalty):
     assert got.dim() == 0 and got.dtype == DT and not got.requires_grad
 
 
-# catches (6.3, 6.9): nu_K without the diffusivity of the viscous boundary state: a state that is far more diffusive
+# catches: nu_K without the diffusivity of the viscous boundary state: a state that is far more diffusive
 # outside than inside decides the step
 def test_time_step_counts_the_viscous_boundary_state():
     m = mesh("hand2")
@@ -939,7 +937,7 @@ def test_time_step_counts_the_viscous_boundary_state():
     assert float(without) > 1.5 * float(want), "the control must differ"
 
 
-# catches (2.1, 7.1): lambda_K left out for a viscous law with flux, nu left out; the Mixed law: lambda s + nu term
+# catches: lambda_K left out for a viscous law with flux, nu left out; the Mixed law: lambda s + nu term
 def test_time_step_with_inviscid_flux():
     m = mesh("hand2c")
     W = V.space(m, 2)
@@ -954,7 +952,7 @@ def test_time_step_with_inviscid_flux():
     close(law.time_step(U), want, rtol=1e-12, atol=0, what="time_step with lambda and nu")
 
 
-# catches (7.1): time_step that requires the public diffusivity although the class overrides _diffusivity_at, or calls
+# catches: time_step that requires the public diffusivity although the class overrides _diffusivity_at, or calls
 # the hook without the cells (or with the cells of the wrong side): on the chain of three cells K0 - K1 - K2 the end
 # cells see different neighbours, so nu_K depends on which cell's value each facet point gets
 @pytest.mark.parametrize("factors", [(4.0, 1.0, 0.5), (0.5, 1.0, 4.0), (1.0, 0.25, 3.0)])
@@ -970,7 +968,7 @@ def test_time_step_with_the_diffusivity_hook(factors):
     close(law.time_step(U), want, rtol=1e-12, atol=0, what="time_step through _diffusivity_at")
 
 
-# catches (2.1, 6.3, test 5): time_step that does not scale like 1 / nu, h^2 and 1 / max(1, eta / (D + 1)), or is not
+# catches: time_step that does not scale like 1 / nu, h^2 and 1 / max(1, eta / (D + 1)), or is not
 # inf for zero diffusivity; the empty batch
 @pytest.mark.parametrize("D", [2, 3])
 def test_time_step_scaling(D):
@@ -996,7 +994,7 @@ def test_time_step_scaling(D):
     assert math.isinf(float(Heat.from_space(W1, nu=0.2).time_step(U[None][:0])))
 
 
-# catches (1 constraint 1, 2.1): time_step of laws without viscous terms changed (the unit-5 formula)
+# catches: time_step of laws without viscous terms changed (the inviscid formula)
 def test_time_step_without_viscous_terms_unchanged():
     m = mesh("hand2c")
     W = V.space(m, 1)
@@ -1029,15 +1027,15 @@ def heat_operator_spectrum(law, n_dofs):
 
 
 STABILITY = [(2, 1), (2, 2), (2, 3), (3, 1), (3, 2), (3, 3)]
-#: the stable cfl must exceed MIN_STABLE_CFL. 2.1 asks c_v to make cfl = 0.5 stable with a margin of at least 2 on
-#: the implementer's measurements; the limit depends a little on the mesh: on the verifier's mock (c_v = 1) the
-#: stable cfl was 1.056 / 1.173 / 1.275 (2-D, p = 1 / 2 / 3, 3 x 3 Dirichlet box) and 1.193 / 1.333 / 1.491 (3-D, one
-#: cube), within 4 % of the periodic boxes (1.094 / 1.175 / 1.296, 1.226 / 1.365) and of the penalty 2 (D + 2)
-#: (1.011 / 1.113 / 1.196, 1.176 / 1.297 / 1.450); asserted: a margin of 1.8 (10 % below 2 for mesh dependence)
+#: the stable cfl must exceed MIN_STABLE_CFL. The constant c_v is to make cfl = 0.5 stable with a margin of at least
+#: 2 in the library's own measurements; the limit depends a little on the mesh: on an independent implementation
+#: (c_v = 1) the stable cfl was 1.056 / 1.173 / 1.275 (2-D, p = 1 / 2 / 3, 3 x 3 Dirichlet box) and 1.193 / 1.333 /
+#: 1.491 (3-D, one cube), within 4 % of the periodic boxes (1.094 / 1.175 / 1.296, 1.226 / 1.365) and of the penalty 2
+#: (D + 2) (1.011 / 1.113 / 1.196, 1.176 / 1.297 / 1.450); asserted: a margin of 1.8 (10 % below 2 for mesh dependence)
 MIN_STABLE_CFL = 0.9
 
 
-# catches (6.3, 7.6, test 5): a time step that is not stable at cfl = 0.5 for the heat equation with SSPRK3 (nu_K or
+# catches: a time step that is not stable at cfl = 0.5 for the heat equation with SSPRK3 (nu_K or
 # the s^2 term missing, the penalty factor missing), measured from the spectrum; the heat equation then runs some
 # hundreds of steps at cfl = 0.5 without growing and blows up beyond the measured limit
 @pytest.mark.parametrize("D, p", STABILITY)
@@ -1067,13 +1065,13 @@ def test_heat_equation_stability(D, p):
 
 
 # ======================================================================================
-# test 7: gradients, precision, devices, caches, state
+# gradients, precision, devices, caches, state
 # ======================================================================================
 def directional_fd(f, x, d, eps=1e-6):
     return (f(x + eps * d) - f(x - eps * d)) / (2 * eps)
 
 
-# catches (1 constraint 2, test 7): rhs not differentiable in the state or the points (a detached lifting, a cached
+# catches: rhs not differentiable in the state or the points (a detached lifting, a cached
 # mass that ignores the points), a double backward that fails, on straight and curved meshes
 @pytest.mark.parametrize("name", ["hand2", "hand2c"])
 def test_gradients_state_and_points(name):
@@ -1108,8 +1106,8 @@ def test_gradients_state_and_points(name):
     close((gp * dP).sum(), directional_fd(at_points, points, dP), rtol=1e-6, atol=1e-8, what="d loss / d points")
 
 
-# catches (test 7): float32 broken (a float64 table or constant forced into the computation); measured on the mock:
-# max |rhs32 - rhs64| / max |rhs64| = 7.8e-7, asserted 1e-4
+# catches: float32 broken (a float64 table or constant forced into the computation); measured on an independent
+# implementation: max |rhs32 - rhs64| / max |rhs64| = 7.8e-7, asserted 1e-4
 def test_float32():
     m = mesh("hand2c")
     W = V.space(m, 2)
@@ -1125,7 +1123,7 @@ def test_float32():
     assert law32.time_step(U.float()).dtype == torch.float32
 
 
-# catches (test 7): a device mix-up on CUDA (an index or table left on the CPU), results that differ from the CPU
+# catches: a device mix-up on CUDA (an index or table left on the CPU), results that differ from the CPU
 @needs_cuda
 @pytest.mark.parametrize("name", ["hand2c", "hand3"])
 @needs_viscous                                      # evaluated first: the feature guard decides the skip reason
@@ -1144,7 +1142,7 @@ def test_cuda_equals_cpu(name):
         close(a.cpu(), b, rtol=1e-10, atol=1e-10, what="CUDA " + what)
 
 
-# catches (test 7): stale caches of the liftings after update_points (mass factors, h), or changed state_dict keys
+# catches: stale caches of the liftings after update_points (mass factors, h), or changed state_dict keys
 @pytest.mark.parametrize("name", ["hand2", "hand2c"])
 def test_update_points_and_state_dict(name):
     m = mesh(name)
@@ -1166,7 +1164,7 @@ def test_update_points_and_state_dict(name):
     close(law.lifted_gradient(U), ref["lifted"], what="lifted_gradient after update_points")
 
 
-# catches (6.9): the new methods on an empty mesh (shapes, zeros, inf) and with an empty boundary group (the user
+# catches: the new methods on an empty mesh (shapes, zeros, inf) and with an empty boundary group (the user
 # functions called for it, results that change)
 def test_empty_mesh_and_empty_group():
     W0 = V.space(R.empty_mesh(2), 1)
