@@ -1,15 +1,14 @@
 """Tests of ``CompressibleEuler``: fluxes, Riemann solvers, boundary conditions, parameters, convergence and the
 isentropic-vortex example.
 
-Specification: sections 2.3 and 2.5 of the DG design (draft 3) with section 9, items 11 to 13, and tests 8,
-9 and 11 of section 5. State ``(rho, rho v, E)``; ``p = (gamma - 1)(E - rho |v|^2 / 2)``; the Euler flux;
+State ``(rho, rho v, E)``; ``p = (gamma - 1)(E - rho |v|^2 / 2)``; the Euler flux;
 ``max_speed = |v . n| + c``, ``cell_speed = |v| + c``; ``riemann="rusanov"`` or ``"hllc"`` (Davis wave
-speeds, the star states of section 2.3); ``conditions``: ``"wall"`` (normal momentum reflected), a
-constant state [C] or a callable (x, t); the parameter rule of section 2.3 for ``gamma`` and the constant
+speeds, the HLLC star states); ``conditions``: ``"wall"`` (normal momentum reflected), a
+constant state [C] or a callable (x, t); the parameter rule for ``gamma`` and the constant
 states; the example ``examples/fluid/dg_euler/isentropic_vortex.py``.
 
 References: my own Euler formulas, Rusanov flux, HLLC in Toro's rotated frame (``_reference_dg.py``, which
-checks it against the vector formulas of the design and against exact Riemann facts), exact solutions
+checks it against HLLC in vector form and against exact Riemann facts), exact solutions
 checked by autograd to solve the equations, my dense residual, my own projection, errors and time-step
 formula, finite differences.
 """
@@ -49,9 +48,9 @@ def numflux(law, UL, UR, n):
 
 
 # ======================================================================================
-# test 8: fluxes and Riemann solvers
+# fluxes and Riemann solvers
 # ======================================================================================
-# catches (2.3): the Euler flux with a wrong pressure term or energy flux, max_speed without the sound speed
+# catches: the Euler flux with a wrong pressure term or energy flux, max_speed without the sound speed
 # or without |.|, cell_speed not |v| + c, primitive / conservative not inverse to each other, not batched, or
 # with another default gamma
 @pytest.mark.parametrize("D", [2, 3])
@@ -78,7 +77,7 @@ def test_flux_speeds_and_variables(D):
     close(law5.flux(U, x, t), G.euler_flux(U, 1.67), what="flux with gamma = 1.67")
 
 
-# catches (test 8): a numerical flux that is not consistent (F(u, u, n) = F(u) . n), not conservative
+# catches: a numerical flux that is not consistent (F(u, u, n) = F(u) . n), not conservative
 # (F(uL, uR, n) = -F(uR, uL, -n)) or not rotationally invariant (F(Q uL, Q uR, Q n) = Q F(uL, uR, n) for
 # rotations Q acting on the momentum), for both solvers on random admissible states and normals
 @pytest.mark.parametrize("D", [2, 3])
@@ -112,7 +111,7 @@ def _branch(D, g, branch, count=30):
     return tuple(torch.stack([o[j] for o in out[:count]]) for j in range(3))
 
 
-# catches (test 8): HLLC with a wrong star state (tangential velocity, energy), wrong branches, S_L and S_R
+# catches: HLLC with a wrong star state (tangential velocity, energy), wrong branches, S_L and S_R
 # swapped: on states in each of the two subsonic branches (S_L < 0 <= S*, S* < 0 <= S_R) the flux equals my
 # implementation of Toro's formulas; supersonic states (S_L > 0, S_R < 0) give the upwind flux for HLLC (and
 # not for Rusanov)
@@ -130,7 +129,7 @@ def test_hllc_against_toro(D):
             assert float((numflux(rus, UL, UR, n) - upwind).abs().max()) > 1e-3, "control: Rusanov is not upwind"
 
 
-# catches (test 8): HLLC that smears a moving contact with tangential shear (a wrong star state), Rusanov
+# catches: HLLC that smears a moving contact with tangential shear (a wrong star state), Rusanov
 # that resolves it (dissipation missing): q_L = q_R = q != 0, equal pressures, different densities and
 # tangential velocities; HLLC gives F(u_L) . n for q > 0 and F(u_R) . n for q < 0, exactly
 @pytest.mark.parametrize("D", [2, 3])
@@ -149,7 +148,7 @@ def test_moving_contact_with_shear(D):
         assert float((numflux(rus, UL, UR, n) - exact).abs().max()) > 1e-2, "control: Rusanov smears it"
 
 
-# catches (9 item 13): HLLC that is discontinuous where a wave speed vanishes -- a wrong star state makes
+# catches: HLLC that is discontinuous where a wave speed vanishes -- a wrong star state makes
 # F*_L != F*_R at S* = 0; S_L and S_R swapped in the star fluxes make it jump at S_L = 0 or S_R = 0: states with
 # S* = 0 (mirror states with different tangential velocities), S_L = 0 (a sonic left state, supersonic right)
 # and S_R = 0, perturbed by +-1e-7: the flux changes by O(1e-7), and the value at the point lies between
@@ -200,7 +199,7 @@ def test_hllc_continuity_where_wave_speeds_vanish(D):
     _continuity(law, right_zero, D)
 
 
-# catches (2.3, test 8): a wall that reflects the whole momentum (tangential momentum flux appears) or
+# catches: a wall that reflects the whole momentum (tangential momentum flux appears) or
 # leaves the normal momentum: boundary_state of a "wall" group is (rho, rho v - 2 (rho v . n) n, E); the
 # flux through the wall has zero mass and energy and no tangential momentum, for both solvers
 @pytest.mark.parametrize("D", [2, 3])
@@ -224,7 +223,7 @@ def test_wall(D, riemann):
 # ======================================================================================
 # conditions, groups, parameters
 # ======================================================================================
-# catches (2.3, 9 items 11 and 13): several boundary groups at once -- a wall, constant states given as a
+# catches: several boundary groups at once -- a wall, constant states given as a
 # sequence (buffer), a tensor that requires grad and an nn.Parameter, a callable, an empty group, the names
 # "bc.wall" and "" -- conditions applied to the wrong group or stored by name (dots), constant states
 # detached: the residual equals my dense computation and the gradients with respect to the constant states
@@ -268,7 +267,7 @@ def test_several_boundary_groups(riemann):
     assert len(law.state_dict()) == len(plain.state_dict()) + 1, "a sequence becomes a buffer, a tensor does not"
 
 
-# catches (2.3, 9 item 11): construction errors of the Euler law -- an unknown Riemann solver, conditions that
+# catches: construction errors of the Euler law -- an unknown Riemann solver, conditions that
 # are not a mapping, an unknown condition string, a constant state of the wrong shape, a group without a
 # condition, a condition for an unknown group, a numeric gamma <= 1 or not a scalar -- and tensor values of
 # gamma checked when they must not be; a law without boundary groups needs no conditions
@@ -296,7 +295,7 @@ def test_construction_errors():
     Euler().from_space(FunctionSpace(R.empty_mesh(2), "DG", 1))
 
 
-# catches (2.3, 9 item 13): the parameter rule for gamma -- a number not a buffer in the law's precision (not
+# catches: the parameter rule for gamma -- a number not a buffer in the law's precision (not
 # cast by .float(), missing from the state_dict), a plain tensor copied into a buffer (it would then not
 # receive gradients, and casts would touch it), a tensor of another precision accepted, an nn.Parameter not
 # registered, assignment through law.gamma not used by the residual
@@ -319,7 +318,7 @@ def test_gamma_parameter_rule():
     law = law_on("hand2", gamma=p)
     assert law.gamma is p and any(q is p for q in law.parameters())
     p32 = nn.Parameter(torch.tensor(1.4, dtype=torch.float32))
-    assert law_on("hand2", gamma=p32).gamma is p32, "section 10, item 6: an nn.Parameter is not checked for precision"
+    assert law_on("hand2", gamma=p32).gamma is p32, "an nn.Parameter is not checked for precision"
     law = law_on("hand2")
     law.gamma = 1.6
     close(law.residual(U), law_on("hand2", gamma=1.6).residual(U), what="assigned gamma")
@@ -330,7 +329,7 @@ def test_gamma_parameter_rule():
 
 
 # ======================================================================================
-# test 9: convergence
+# convergence
 # ======================================================================================
 def _evolve(law, U, T, cfl, speed):
     """My own SSPRK3 (Shu-Osher) with a fixed step dt <= cfl h_min / ((p + 1)(p + D) speed) ending at T."""
@@ -357,13 +356,14 @@ def _euler_error(mesh, p, exact, T, riemann, speed, cfl=0.25):
 
 
 #: (D, p, levels, interval): the wave vector is not aligned with the grid (with k = (1, 1) on the axis-aligned
-#: unit square the mock showed a pre-asymptotic projection error, rate 1.5 between 4 and 8 squares at p = 2)
+#: unit square an independent implementation showed a pre-asymptotic projection error, rate 1.5 between 4 and 8 squares
+#: at p = 2)
 DENSITY_WAVE = [(2, 1, (8, 16), (1.6, 2.5)), (2, 2, (8, 16), (2.5, 3.6)), (3, 1, (3, 6), (1.4, 2.6)),
                 (3, 2, (3, 6), (2.2, 3.6))]
 WAVE_K, WAVE_V = [1.0, 0.37, 0.55], [0.5, 0.3, -0.2]
 
 
-# catches (test 9): the Euler residual of lower order (a wrong flux or numerical flux, exterior states not
+# catches: the Euler residual of lower order (a wrong flux or numerical flux, exterior states not
 # reaching the boundary, time-dependent conditions frozen at t = 0): the density wave (constant velocity and
 # pressure, exact boundary data) converges at the rate p + 1 in 2-D and 3-D, p = 1, 2, both solvers
 @pytest.mark.parametrize("D, p, levels, interval", DENSITY_WAVE)
@@ -382,8 +382,8 @@ def test_density_wave_convergence(D, p, levels, interval):
         assert interval[0] < r < interval[1], (riemann, errors, r)
 
 
-# catches (test 9): the full nonlinear system (momentum-energy coupling the density wave does not exercise):
-# the isentropic vortex of section 2.5 on [-3, 3]^2 with the exact solution as exterior state converges at
+# catches: the full nonlinear system (momentum-energy coupling the density wave does not exercise):
+# the isentropic vortex on [-3, 3]^2 with the exact solution as exterior state converges at
 # the rate p + 1 (p = 1, 2) over a short time
 @pytest.mark.parametrize("p, interval", [(1, (1.5, 2.7)), (2, (2.4, 3.8))])
 def test_vortex_convergence(p, interval):
@@ -447,7 +447,7 @@ def _my_step(law, cd, groups, t, u, dt):
     return G.ssprk3_shu_osher(my_rhs, t, u, dt)
 
 
-# catches (2.5, 9 item 12): the example with another vortex (initial state or boundary data), a float32 mesh,
+# catches: the example with another vortex (initial state or boundary data), a float32 mesh,
 # another return schema, another mesh, steps that do not end at t_end or are not those of law.time_step, a
 # trajectory that is not SSPRK3 of the HLLC residual, an initial state that is not the projection, main()
 # run on import: run(2, 1) with t_end = 0 returns steps = 0 and the projection error; with t_end > 0 every
@@ -478,7 +478,7 @@ def test_isentropic_vortex_example(monkeypatch, capsys):
     close(pts, grid * 10.0 - 10.0, what="the vertices of 2 x 2 squares of [-10, 10]^2")
     close(R.cell_volumes(mesh).sum(), torch.tensor(400.0, dtype=DT), what="the area of [-10, 10]^2")
     x = (torch.rand(5, 3, 2, generator=gen(10), dtype=DT) - 0.5) * 6
-    close(torch.as_tensor(fn(x)), G.vortex(x, 0.0), what="the initial state is the vortex of section 2.5 at t = 0")
+    close(torch.as_tensor(fn(x)), G.vortex(x, 0.0), what="the initial state is the vortex at t = 0")
     assert list(law.boundary.keys()) and len(law.boundary) == 1
     (tr,) = law.boundary.values()
     assert sorted(tr.facets.cpu().tolist()) == ent.boundary_facets.cpu().tolist()
@@ -518,7 +518,7 @@ def test_isentropic_vortex_example(monkeypatch, capsys):
                                            cell_speed=lambda w, x, r: G.euler_cell_speed(w),
                                            groups=[(groups["boundary"], lambda w, n, x, r: G.vortex(x, r))]))
     first_dt = my_time_step(U0, 0.0)
-    per_step, fixed = True, True              # 2.5 allows both readings: dt from the current state, or once
+    per_step, fixed = True, True              # either reading holds: dt from the current state, or once
     for t0, u_in, dt, u_out in rec["step"]:
         assert abs(t0 - t) < 1e-12
         close(u_in, u, rtol=1e-9, atol=1e-9, what="the state entering step at t = %g" % t)
@@ -533,7 +533,7 @@ def test_isentropic_vortex_example(monkeypatch, capsys):
           atol=1e-10, what="the errors of the final state")
 
 
-# catches (2.5): run(device="cuda") that leaves pieces on the CPU or returns the errors on the GPU or in
+# catches: run(device="cuda") that leaves pieces on the CPU or returns the errors on the GPU or in
 # another precision: the errors are float64 on the CPU and equal those of the CPU run
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="needs CUDA")
 @G.needs_ssprk3

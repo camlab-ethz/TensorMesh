@@ -1,15 +1,15 @@
-"""New capability of ``SpaceAssembler`` against analytical references: tests 4 to 7 of section 5 of
-the assembler design (draft 3), validation catalog tiers 2, 3 and 6 (validation-em.md, entries M-1,
-G-1, G-2, M-5 / D-4; only entries marked [V] or derived here are used).
+"""New capability of ``SpaceAssembler`` against analytical references (the convergence rates and cavity
+eigenvalues as in P. Monk, Finite Element Methods for Maxwell's Equations, Oxford University Press, 2003,
+and D. Boffi, Finite element approximation of eigenvalue problems, Acta Numerica 19 (2010) 1-120).
 
-* 4 -- curl-curl + mass with E = (sin pi y, sin pi z, sin pi x) (and its 2-D analogue), tangential
+* curl-curl + mass with E = (sin pi y, sin pi z, sin pi x) (and its 2-D analogue), tangential
   data through ``boundary_mask`` / ``interpolate`` and the Condenser: first order in L2 and for the
   curl, straight and curved.
-* 5 -- Maxwell cavity eigenvalues of the square and the cube (rotated and shuffled, not sheared),
+* Maxwell cavity eigenvalues of the square and the cube (rotated and shuffled, not sheared),
   converging from lowest-order N1curl at the rate h^2; exactly as many zero eigenvalues as interior
   vertices, also on sheared and curved meshes.
-* 6 -- mixed Poisson RT x DG0: first order for both variables; local conservation per cell.
-* 7 -- N1curl x P1 with a Lagrange multiplier: the discrete gradient block equals M_N1 G.
+* mixed Poisson RT x DG0: first order for both variables; local conservation per cell.
+* N1curl x P1 with a Lagrange multiplier: the discrete gradient block equals M_N1 G.
 
 Errors and eigenvalues are measured with my own tables (``_reference.py``), not with the feature's
 evaluators. Skipped while ``from tensormesh.space import SpaceAssembler`` raises ImportError.
@@ -43,7 +43,7 @@ def source(self, F, f):
 
 
 # ======================================================================================
-# test 4: manufactured curl-curl + mass
+# manufactured curl-curl + mass
 # ======================================================================================
 def maxwell_errors(mesh):
     D = mesh.entities.dim
@@ -64,10 +64,10 @@ def maxwell_errors(mesh):
     return e0, e1, norm
 
 
-# catches (test 4): a curl-curl or mass block that is wrong in any way that matters for the
+# catches: a curl-curl or mass block that is wrong in any way that matters for the
 # solution (missing JxW, wrong Piola map or determinant sign, transposed, misplaced DOFs), a vector
 # inconsistent with the matrix, tangential data imposed on the wrong DOFs -- the method then does not
-# converge at first order in L2 and in the curl (validation catalog M-1; lowest-order N1curl: rate 1
+# converge at first order in L2 and in the curl (lowest-order N1curl: rate 1
 # in both, no Aubin-Nitsche gain). Straight sheared meshes, and smoothly warped P2 meshes (curved
 # cells and boundary, asymptotically affine: R.warp)
 @pytest.mark.parametrize("D, k, curved", [(2, 6, False), (2, 6, True), (3, 3, False), (3, 3, True)])
@@ -85,7 +85,7 @@ def test_curl_curl_mass_converges_at_first_order(D, k, curved):
 
 
 # ======================================================================================
-# test 5: cavity eigenvalues
+# cavity eigenvalues
 # ======================================================================================
 def curl_curl(self, curlE, curlF):
     return (curlE * curlF).sum()
@@ -111,10 +111,10 @@ def zero_count(lam, scale):
     return int((np.abs(lam) < 1e-6 * scale).sum())
 
 
-# catches (test 5): curl-curl or mass blocks with a wrong orientation of shared edges (spurious
+# catches: curl-curl or mass blocks with a wrong orientation of shared edges (spurious
 # modes), a wrong Piola map, the transposed Jacobian, a missing JxW: the eigenvalues of the
 # rotated, shuffled unit square / cube do not converge to (1, 1, 2, 4, 4, 5, 5, 8) / (2, 2, 2, 3, 3)
-# pi^2 at the rate h^2 of lowest-order N1curl (validation catalog G-1, G-2), or the kernel of the
+# pi^2 at the rate h^2 of lowest-order N1curl, or the kernel of the
 # curl is not exactly the gradients of interior vertices
 @pytest.mark.parametrize("D, k", [(2, 6), (3, 3)])
 def test_cavity_eigenvalues_converge(D, k):
@@ -136,7 +136,7 @@ def test_cavity_eigenvalues_converge(D, k):
     assert coarse / fine > 2.5, "eigenvalue errors %.3e -> %.3e: not the rate h^2" % (coarse, fine)
 
 
-# catches (test 5): the kernel of the discrete curl not exactly the gradients of the interior
+# catches: the kernel of the discrete curl not exactly the gradients of the interior
 # vertices on sheared and on curved meshes (one wrongly oriented edge, a covariant map that does not
 # commute with the gradient on curved cells)
 @pytest.mark.parametrize("which", ["sheared-2", "sheared-3", "tri6c", "tet10c"])
@@ -153,7 +153,7 @@ def test_cavity_zero_eigenvalues_on_sheared_and_curved_meshes(which):
 
 
 # ======================================================================================
-# test 6: mixed Poisson with RT x DG0
+# mixed Poisson with RT x DG0
 # ======================================================================================
 def mixed_poisson(self, u, v, divu, divv, p, q):
     return (u * v).sum() - p * divv + divu * q
@@ -190,10 +190,10 @@ def conservation(mesh, VU, uh, f_fn, order):
     return div, (div * t["JxW"]).sum(1), (f * t["JxW"]).sum(1), t["JxW"].sum(1)
 
 
-# catches (test 6): RT x DG0 blocks with a wrong sign or orientation convention (the outward-normal
+# catches: RT x DG0 blocks with a wrong sign or orientation convention (the outward-normal
 # RT basis, a transposed divergence block), wrong offsets or a pruned zero (q, p) block (a singular
-# or wrong system): no first-order convergence of u and p (validation catalog M-5, D-2), and the
-# discrete divergence not the cell average of f on every cell (D-4)
+# or wrong system): no first-order convergence of u and p, and the
+# discrete divergence not the cell average of f on every cell
 @pytest.mark.parametrize("D, k", [(2, 6), (3, 3)])
 def test_mixed_poisson_converges_and_conserves(D, k):
     sol = R.MixedPoissonSolution(D, kind="sheared")
@@ -213,7 +213,7 @@ def test_mixed_poisson_converges_and_conserves(D, k):
     assert 0.8 < R.rate(p0, p1) < 1.35, "pressure rate %.3f (%.3e, %.3e)" % (R.rate(p0, p1), p0, p1)
 
 
-# catches (test 6): local conservation lost on curved cells (the contravariant map and the DG0 test
+# catches: local conservation lost on curved cells (the contravariant map and the DG0 test
 # functions must give sum_q JxW div u_h = sum_q JxW f per cell with the assembler's rule)
 @pytest.mark.parametrize("name", ["tri6c", "tet10c"])
 def test_mixed_poisson_conserves_on_curved_cells(name):
@@ -231,7 +231,7 @@ def test_mixed_poisson_conserves_on_curved_cells(name):
 
 
 # ======================================================================================
-# test 7: N1curl x P1 with a Lagrange multiplier
+# N1curl x P1 with a Lagrange multiplier
 # ======================================================================================
 def multiplier(self, curlE, curlF, E, F, gradphi, gradpsi):
     return (curlE * curlF).sum() + (gradphi * F).sum() + (E * gradpsi).sum()
@@ -247,7 +247,7 @@ def incidence_in_dofs(mesh, VP):
     return out
 
 
-# catches (test 7): the discrete gradient block of the multiplier form not M_N1 G (G the
+# catches: the discrete gradient block of the multiplier form not M_N1 G (G the
 # vertex-edge incidence matrix): edge orientations of N1curl and P1 inconsistent, the (F, phi) block
 # transposed or placed at the (psi, E) offsets, the P1 corner numbering on a curved P2 mesh; M_N1
 # against my reference; the (psi, phi) pair executed and stored with zero values

@@ -1,17 +1,16 @@
 """Orientation and the discrete de Rham complex, without the trace evaluator.
 
-Specification: sections 3.1 to 3.4 of the foundation design (draft 5); from section 6:
-* test 11, second half: tangential continuity of N1curl on 3-D edges through V.tabulate
+* tangential continuity of N1curl on 3-D edges through V.tabulate
   from every incident cell;
 * tangential continuity of N1curl and normal continuity of RT across every interior facet
   through V.tabulate, at matching points that I compute from facet_embed and EMBEDS
-  (xi_q = sum_a lambda_a(r_q) v_{loc_K[a]}, section 3.4), with the canonical tangents and
-  normals from the facet's own nodes (straight and curved); the continuity part of 6b for
+  (xi_q = sum_a lambda_a(r_q) v_{loc_K[a]}), with the canonical tangents and
+  normals from the facet's own nodes (straight and curved); the continuity of
   Lagrange spaces;
-* test 13: the discrete de Rham identities pointwise at ev.x, straight and curved, with G and
+* the discrete de Rham identities pointwise at ev.x, straight and curved, with G and
   C built from edges / faces / face_edges and placed through entity_dofs, and the ranks;
-* test 14, restricted to ev.value / ev.grad and continuity through V.tabulate: a degree-4
-  sorted-frame nodal Lagrange family registered from this test through the protocol.
+* a degree-4 sorted-frame nodal Lagrange family registered from this test through the protocol,
+  restricted to ev.value / ev.grad and continuity through V.tabulate.
 
 Skipped as a whole while ``tensormesh.space`` does not exist.
 """
@@ -30,9 +29,9 @@ def tabulator(V):
 
 
 # ======================================================================================
-# test 11: N1curl on 3-D edges
+# N1curl on 3-D edges
 # ======================================================================================
-# catches (test 11): edge DOFs whose tangential traces differ between the cells around an
+# catches: edge DOFs whose tangential traces differ between the cells around an
 # edge (per-cell orientation instead of the sorted frame, eta = sigma(xi) or xi, a wrong
 # D sigma), on straight and curved edges; and Whitney functions whose tangential trace on
 # their own edge is not 1 (t = dx/dr from the edge's nodes, canonical direction)
@@ -126,7 +125,7 @@ def test_rt_normal_continuity_across_interior_facets(name):
                                                    1.0 if D == 2 else 2.0))
 
 
-# catches (test 6b, continuity): Lagrange spaces (mesh order, degree 1 on curved meshes,
+# catches: Lagrange spaces (mesh order, degree 1 on curved meshes,
 # lagrange_dofmap degrees) whose values jump across interior facets, e.g. edge DOFs not
 # reversed on edges traversed backwards
 @pytest.mark.parametrize("name, degree", [("tri", 2), ("tri", 3), ("gen-tri", 3), ("tri6c", 2), ("tri6c", 3),
@@ -142,9 +141,9 @@ def test_lagrange_continuity_across_interior_facets(name, degree):
 
 
 # ======================================================================================
-# test 13: discrete de Rham complex
+# discrete de Rham complex
 # ======================================================================================
-# catches (test 13): Piola maps that are wrong on curved cells, where no polynomial lies in
+# catches: Piola maps that are wrong on curved cells, where no polynomial lies in
 # the mapped spaces -- the transposed or straight-chord Jacobian, |det| instead of det J~,
 # inconsistent orientations between the P1, N1curl and RT spaces: pointwise at ev.x,
 # N1curl(G u) = grad P1(u), curl N1curl(G u) = 0, RT(C w) = curl N1curl(w), div RT(C w) = 0,
@@ -187,7 +186,7 @@ def test_discrete_de_rham_identities(name):
 
 
 # ======================================================================================
-# test 14: a degree-4 sorted-frame family registered through the protocol
+# a degree-4 sorted-frame family registered through the protocol
 # ======================================================================================
 CUSTOM_MESHES = ["tri", "gen-tri", "tri6c", "tet", "gen-tet", "tet10c"]
 CUSTOM_STRAIGHT = ["tri", "gen-tri", "tet", "gen-tet"]
@@ -231,7 +230,7 @@ def test_custom_family_dofs_sit_at_their_nodes(name):
     close(V.interpolate(f), f(R.custom_node_positions(mesh)), what="degree-4 DOFs = nodal values")
 
 
-# catches (test 14): the identity map in the sorted frame done wrong -- value tables at
+# catches: the identity map in the sorted frame done wrong -- value tables at
 # sigma(xi) or xi instead of sigma^{-1}(xi), a gradient without D sigma^{-T} or with the
 # transposed Jacobian: interpolants of degree-4 polynomials are exact in ev.value and ev.grad
 @pytest.mark.parametrize("name", CUSTOM_STRAIGHT)
@@ -247,7 +246,7 @@ def test_custom_family_interpolants_of_degree_four_are_exact(name):
     close(ev.grad(u), p.grad(x.reshape(-1, D)).reshape(x.shape), atol=1e-9, what="degree-4 gradient")
 
 
-# catches (test 14): the same errors at arbitrary reference points and on curved cells:
+# catches: the same errors at arbitrary reference points and on curved cells:
 # V.tabulate of the protocol family equals phi^(sigma^{-1}(xi)) and J~^{-T} grad phi^
 @pytest.mark.parametrize("name", CUSTOM_MESHES)
 def test_custom_family_tabulate_is_the_mapped_reference_basis(name):
@@ -262,7 +261,7 @@ def test_custom_family_tabulate_is_the_mapped_reference_basis(name):
     close(tab["grad"], ref["grad"], atol=1e-9, what="degree-4 tabulate grad")
 
 
-# catches (test 14): traces that do not agree from both sides of interior facets -- edge DOFs
+# catches: traces that do not agree from both sides of interior facets -- edge DOFs
 # under reversal, face DOFs under all face orientations, on straight and curved meshes
 @pytest.mark.parametrize("name", CUSTOM_MESHES)
 def test_custom_family_continuity_across_interior_facets(name):

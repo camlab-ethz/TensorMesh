@@ -1,25 +1,23 @@
-"""Reference machinery of the tests of the viscous terms of ``tensormesh.dg`` (unit 7b), written from the mathematics.
+"""Reference machinery of the tests of the viscous terms of ``tensormesh.dg``, written from the mathematics.
 
-Specification: sections 1 to 7 of the viscous design ("Unit 7b: viscous fluxes in tensormesh.dg (BR2) and
-compressible Navier-Stokes", draft 3; sections 6 and 7 override the earlier ones, 7 over 6), on top of the unit-5
-design (sections 9 and 10 normative). Nothing in this module calls ``tensormesh.dg``; the guards below only record
+Nothing in this module calls ``tensormesh.dg``; the guards below only record
 whether the feature exists.
 
 Contents
 --------
-* Guards: the viscous terms (``ConservationLaw.lifted_gradient``), periodic meshes (``Mesh.make_periodic``, unit 7a),
+* Guards: the viscous terms (``ConservationLaw.lifted_gradient``), periodic meshes (``Mesh.make_periodic``),
   the two examples.
 * Meshes from connectivity: a chain of three triangles (cells 0 and 2 share a vertex only), the three-tetrahedra chain
-  of the unit-5 tests, structured boxes (shuffled cells, local vertex orders of both orientations), Couette strips,
+  of the inviscid tests, structured boxes (shuffled cells, local vertex orders of both orientations), Couette strips,
   smoothly curved P2 boxes, facet selections by position, a sorted-frame discontinuous family of my own.
-* The BR2 residual of sections 3.1 and 3.2, dense, on any small mesh: my own bases, facet geometry, matching points,
+* The BR2 residual, dense, on any small mesh: my own bases, facet geometry, matching points,
   normals and exact mass matrices (``tests/space/_reference.py``, self-tested there), the local liftings by dense
   solves with those mass matrices, the global lifting as their sum, the volume term with the global lifting, the
   facet terms with eta times the local lifting of each side, the boundary terms; with per-cell viscous fluxes for the
-  hooks of section 7.1.
-* The consistency identity of 3.3.1 written without liftings, the diffusive time step of 2.1 / 6.3 / 7.6.
+  private hooks.
+* The consistency identity written without liftings, the diffusive time step.
 * Navier-Stokes from primitive variables: my own primitive map, the gradients of v and T by autograd of a local
-  affine field, the stress, the heat flux, the wall states and fluxes of 2.3 / 6.6; manufactured sources by
+  affine field, the stress, the heat flux, the wall states and fluxes; manufactured sources by
   automatic differentiation of exact fields.
 * Exact solutions: the heat equation, the travelling decaying wave of advection-diffusion, compressible Couette flow,
   the 2-D Taylor-Green vortex.
@@ -57,10 +55,10 @@ def _viscous_present():
 HAVE_VISCOUS = _viscous_present()
 needs_viscous = pytest.mark.skipif(
     not HAVE_VISCOUS,
-    reason="feature not implemented yet: ConservationLaw has no lifted_gradient (unit 7b, viscous terms)")
+    reason="feature not implemented yet: ConservationLaw has no lifted_gradient (viscous terms)")
 HAVE_PERIODIC = hasattr(Mesh, "make_periodic")
 needs_periodic = pytest.mark.skipif(not HAVE_PERIODIC,
-                                    reason="feature not implemented yet: periodic meshes (unit 7a)")
+                                    reason="feature not implemented yet: periodic meshes")
 HAVE_CUDA = torch.cuda.is_available()
 needs_cuda = pytest.mark.skipif(not HAVE_CUDA, reason="CUDA is not available")
 
@@ -72,7 +70,7 @@ def load_example(name):
     the example tests is the viscous feature plus periodic meshes)."""
     path = EXAMPLES / ("%s.py" % name)
     if not path.exists():
-        pytest.fail("the example %s does not exist (section 2.4)" % path)
+        pytest.fail("the example %s does not exist" % path)
     spec = importlib.util.spec_from_file_location("dg_ns_example_%s" % name, str(path))
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
@@ -97,7 +95,7 @@ def gen(seed):
 #: three triangles in a chain: K0 = {0, 1, 2} and K1 = {1, 2, 3} share the edge (1, 2), K1 and K2 = {1, 3, 4} share the
 #: edge (1, 3), K0 and K2 share the vertex 1 only; det J > 0, < 0, > 0; sizes 1/2, 1/2, 0.4
 CHAIN_2D = (np.array([[0.0, 0.0], [1.0, 0.0], [0.0, 1.0], [1.0, 1.0], [2.0, 0.2]]), [[0, 1, 2], [2, 3, 1], [1, 4, 3]])
-#: the three tetrahedra of the unit-5 tests: K0 = {0, 1, 2, 3} shares a face with K1 = {1, 2, 3, 4} and with
+#: the three tetrahedra of the inviscid tests: K0 = {0, 1, 2, 3} shares a face with K1 = {1, 2, 3, 4} and with
 #: K2 = {0, 2, 3, 5}; K1 and K2 share the edge (2, 3) only; det J < 0, > 0, < 0
 CHAIN_3D = G.HAND_3D
 #: (cell whose residual is tested, cell it must not depend on) of the chains
@@ -115,7 +113,8 @@ def chain_mesh(D, curved=False, seed=5):
 
 
 def hand_mesh(D, curved=False):
-    """The unit-5 hand meshes: three cells of different sizes and both orientations (G.HAND_2D / HAND_3D)."""
+    """The hand meshes of the inviscid tests: three cells of different sizes and both orientations
+    (G.HAND_2D / HAND_3D)."""
     key = ("hand", D, curved)
     if key not in _MESHES:
         _MESHES[key] = G.hand_mesh(D, order=2 if curved else 1, curved=curved)
@@ -288,10 +287,10 @@ def bcast(value, shape):
 
 
 # ======================================================================================
-# the dense BR2 residual (sections 3.1, 3.2)
+# the dense BR2 residual
 # ======================================================================================
 def dense_br2(V, U, t, vflux, groups, orders, eta, points=None, need_residual=True):
-    """The BR2 terms of sections 3.1 / 3.2 with my own tables and exact mass matrices.
+    """The BR2 terms with my own tables and exact mass matrices.
 
     vflux(u, q, x, t, cells) -> [..., C, D]: the viscous flux, ``cells`` the cell of every point row ([E] at the cell
     points, [F] the cells of the side at facet points); groups: [(facet ids, state(u, n, x, t) -> u_b, bflux)] with
@@ -402,9 +401,10 @@ def nonlinear_vflux(u, q, x, t, cells):
 
 
 def consistency_rhs(V, A, U, orders, points=None):
-    """3.3.1 without liftings, for a continuous u_h in the space (nodal interpolant on straight cells) and a G = A grad
-    u with constant A [C, D, C, D]: R_v[i] = sum_K int_K (div G) phi_i + sum_f int_f (G+ - G-) . n {phi_i}, the cell
-    divergence of G being zero for p = 1 (piecewise linear u_h). Valid for p = 1 only."""
+    """The jump formula of the viscous residual without liftings (the liftings of continuous data vanish), for a
+    continuous u_h in the space (nodal interpolant on straight cells) and a G = A grad u with constant A [C, D, C, D]:
+    R_v[i] = sum_K int_K (div G) phi_i + sum_f int_f (G+ - G-) . n {phi_i}, the cell divergence of G being zero for
+    p = 1 (piecewise linear u_h). Valid for p = 1 only."""
     assert V.degree == 1
     mesh = V.mesh
     ent = mesh.entities
@@ -436,10 +436,10 @@ def projection_rhs(V, fn, order, points=None):
 
 
 # ======================================================================================
-# the diffusive time step (2.1, 6.3, 7.6)
+# the diffusive time step
 # ======================================================================================
 def cell_lambdas(V, U, t, orders, max_speed=None, cell_speed=None, groups=()):
-    """lambda_K of unit 5 (section 2.2 / 9 item 1 / 10 item 3), [..., E]: my own, by the rules of G.time_step_reference
+    """lambda_K of the inviscid time step, [..., E]: my own, by the rules of G.time_step_reference
     (cell_speed at the cell points; at the facets max_speed with the normal (or cell_speed), both states, the
     facet's value for both cells; the exterior state where counted). ``groups``: [(facet ids, exterior or None)]."""
     mesh = V.mesh
@@ -499,7 +499,7 @@ def _raise_from_facets(V, U, t, fqo, val, point_value, groups):
 
 
 def cell_nus(V, U, t, orders, diffusivity, groups=()):
-    """nu_K of 2.1 / 6.3, [..., E]: the largest diffusivity(u, x, t, cells) at the cell points, at the facet points of
+    """nu_K, [..., E]: the largest diffusivity(u, x, t, cells) at the cell points, at the facet points of
     the cell (both states, the facet's value for both cells) and at the viscous boundary state on boundary facets.
     ``groups``: [(facet ids, viscous boundary state(u, n, x, t))]."""
     mesh = V.mesh
@@ -519,7 +519,7 @@ def cell_nus(V, U, t, orders, diffusivity, groups=()):
 
 
 def viscous_time_step(V, lam, nu, cfl, eta, c_v, mass_order, facet_order):
-    """cfl min_K 1 / (lambda_K s_K + c_v max(1, eta / (D + 1)) nu_K s_K^2), s_K = (p + 1)(p + D) / h_K (2.1, 6.3, 7.6);
+    """cfl min_K 1 / (lambda_K s_K + c_v max(1, eta / (D + 1)) nu_K s_K^2), s_K = (p + 1)(p + D) / h_K;
     the minimum over the batch too; inf where both vanish."""
     D, p = V.dim, V.degree
     h = G.cell_sizes(V.mesh, mass_order, facet_order)
@@ -566,7 +566,7 @@ def conservative_with_gradient(rho, grho, v, gv, T, gT, gamma=GAMMA, gas_constan
 def primitive_gradients(U, gradU, gamma=GAMMA, gas_constant=1.0):
     """(rho, v, T, grad v [..., D, D] (row i: grad v_i), grad T [..., D]) of states U [..., C] with conservative
     gradients gradU [..., C, D]: the gradients by autograd of my primitive map applied to the local affine field
-    U(y) = U + gradU y at y = 0 (one y per point), independent of the formulas of section 2.3."""
+    U(y) = U + gradU y at y = 0 (one y per point), independent of the closed-form formulas."""
     U = torch.as_tensor(U, dtype=DT)
     gradU = torch.as_tensor(gradU, dtype=DT)
     shape = U.shape[:-1]
@@ -591,7 +591,7 @@ def stress_from(gv, mu):
 
 
 def ns_viscous_flux(U, gradU, mu, gamma=GAMMA, prandtl=0.72, gas_constant=1.0):
-    """G [..., C, D] of 2.3 from my primitive-variable gradients: G[0] = 0, G[1 + i, d] = tau_id,
+    """G [..., C, D] from my primitive-variable gradients: G[0] = 0, G[1 + i, d] = tau_id,
     G[D + 1, d] = sum_i tau_id v_i + kappa d_d T, kappa = mu c_p / Pr, c_p = gamma R / (gamma - 1)."""
     rho, v, T, gv, gT = primitive_gradients(U, gradU, gamma, gas_constant)
     tau = stress_from(gv, mu)
@@ -612,12 +612,12 @@ def ns_reference_flux(mu, gamma=GAMMA, prandtl=0.72, gas_constant=1.0, cell_fact
 
 
 def ns_diffusivity(U, mu, gamma=GAMMA, prandtl=0.72):
-    """max(4/3, gamma / Pr) mu / rho (2.3)."""
+    """max(4/3, gamma / Pr) mu / rho."""
     return max(4.0 / 3.0, gamma / prandtl) * mu / U[..., 0]
 
 
 def wall_mirror_state(U, vw):
-    """(rho, rho (2 v_w - v), E') with E' = E - rho |v|^2 / 2 + rho |2 v_w - v|^2 / 2 (2.3)."""
+    """(rho, rho (2 v_w - v), E') with E' = E - rho |v|^2 / 2 + rho |2 v_w - v|^2 / 2."""
     rho = U[..., :1]
     v = U[..., 1:-1] / rho
     vm = 2 * vw - v
@@ -627,7 +627,7 @@ def wall_mirror_state(U, vw):
 
 def wall_viscous_state(U, vw, Tw=None, gamma=GAMMA, gas_constant=1.0):
     """(rho, rho v_w, E_w): E_w = rho R T_w / (gamma - 1) + rho |v_w|^2 / 2 (isothermal, Tw given) or
-    E - rho |v|^2 / 2 + rho |v_w|^2 / 2 (adiabatic, Tw None) (2.3)."""
+    E - rho |v|^2 / 2 + rho |v_w|^2 / 2 (adiabatic, Tw None)."""
     rho = U[..., :1]
     vw = torch.as_tensor(vw, dtype=U.dtype).expand(U[..., 1:-1].shape)
     kinetic = 0.5 * rho * (vw * vw).sum(-1, keepdim=True)
@@ -642,7 +642,7 @@ def wall_viscous_state(U, vw, Tw=None, gamma=GAMMA, gas_constant=1.0):
 
 def wall_viscous_flux(vflux, vw, adiabatic):
     """B^v of a no-slip wall: G(u_b, q) . n; adiabatic: the energy component replaced by (tau(u_b, q) n) . v_w and
-    the mass component zero (6.6)."""
+    the mass component zero."""
     def bflux(u, ub, q, n, x, t, cells):
         F = (vflux(ub, q, x, t, cells) * n[..., None, :]).sum(-1)
         if not adiabatic:
@@ -741,7 +741,7 @@ def couette_parameters():
 
 
 def couette_exact(x):
-    """The exact Couette state of 2.4 / 7.2 at x [..., 2]: v_1 = U_w y / H, p = p_c,
+    """The exact Couette state at x [..., 2]: v_1 = U_w y / H, p = p_c,
     T = T_w + Pr U_w^2 / (2 c_p) (y/H)(1 - y/H), rho = p_c / (R T)."""
     c = couette_parameters()
     y = x[..., 1] / c["H"]
@@ -752,7 +752,7 @@ def couette_exact(x):
 
 
 def taylor_green_2d(x, mach=0.1, gamma=GAMMA):
-    """The 2-D Taylor-Green state of 6.9: v = (sin x cos y, -cos x sin y), rho = 1,
+    """The 2-D Taylor-Green state: v = (sin x cos y, -cos x sin y), rho = 1,
     p = p_0 + (cos 2x + cos 2y) / 4, p_0 = 1 / (gamma M_0^2)."""
     X, Y = x[..., 0], x[..., 1]
     v = torch.stack([torch.sin(X) * torch.cos(Y), -torch.cos(X) * torch.sin(Y)], -1)

@@ -1,22 +1,21 @@
 """Tests of the example examples/maxwell/waveguide_sparams.py: ``box_mesh``, ``solve_sweep``, ``analytic`` and
-``main`` (em-slice design, draft 3, sections 2.4, 3 and 10, normative; tests 6, 7, 8 and 10 of section 5 and the
-box_mesh / solve_sweep / analytic / main items of section 10).
+``main``.
 
 Every expected value comes from
 
 * my own S-parameters of the guide (``_reference.plug_sparams``, re-derived; checked in test_reference.py
   against an independent solve of the interface conditions);
-* the pipeline of section 2.3 written with hand-made integrands on the real assemblers of units 2 and 3
+* the two-port pipeline written with hand-made integrands on the real SpaceAssembler and SpaceFacetAssembler
   (``_reference.hand_made_sweep``: ports and walls selected by coordinates, my own TE10 profile and plug cells)
   on the very mesh that box_mesh returns -- the discrete reference of solve_sweep, equal to round-off;
-* the formulas of 2.4 and item 10.6 for the grid of box_mesh, and mesh.entities for its facets.
+* the documented formulas for the grid of box_mesh, and mesh.entities for its facets.
 
 The guides of the solved problems are short (a = 2 cm, b = 1 cm, L = 3 cm, so that every grid count is an
-integer: tests avoid Python's round at half-integers, item 10.6) and coarse (n = 4 and 8: 288 and 2304
-tetrahedra). Their tolerances were measured with my mock of the feature at exactly these sizes (values next to
-each check) and carry a margin of at least 3. The example is loaded the way tests/assemble/test_helmholtz_example.py
-loads its own (its directory on sys.path). Skipped while examples/maxwell/waveguide_sparams.py does not exist
-(feature not implemented yet).
+integer: tests avoid Python's round at half-integers) and coarse (n = 4 and 8: 288 and 2304
+tetrahedra). Their tolerances were measured with an independent implementation of the feature at exactly these sizes
+(values next to each check) and carry a margin of at least 3. The example is loaded the way
+tests/assemble/test_helmholtz_example.py loads its own (its directory on sys.path). Skipped while
+examples/maxwell/waveguide_sparams.py does not exist (feature not implemented yet).
 """
 import math
 import os
@@ -37,7 +36,7 @@ A, B, L = 0.02, 0.01, 0.03        # nx = n, ny = n / 2, layers l n / a: integers
 PLUG = (0.005, 0.015)             # off-centre: z1 = 5 mm, L - z2 = 15 mm
 FREQS = [9e9, 10e9, 11e9]         # above the TE10 cut-off 7.49 GHz; TE20 and TE01: 14.99 GHz, 12.24 GHz in eps_r 1.5
 WR90 = (22.86e-3, 10.16e-3, 50e-3)
-LOSSY = 1.5 - 0.4j                # Im eps_r < 0: a passive lossy material (constraint 3)
+LOSSY = 1.5 - 0.4j                # Im eps_r < 0: a passive lossy material
 C128 = torch.complex128
 
 
@@ -61,7 +60,7 @@ def max_error(S, S_ref):
 
 
 # ======================================================================================
-# box_mesh (2.4, item 10.6, test 10)
+# box_mesh
 # ======================================================================================
 def distinct(values, tol):
     """The distinct values of a 1-D tensor (sorted; values closer than tol are one)."""
@@ -75,7 +74,7 @@ BOX_CASES = [(A, B, L, 4, ()), (A, B, L, 4, PLUG), (WR90[0], WR90[1], WR90[2], 3
              (1.0, 0.3, 2.0, 2, (0.6,)), (1.0, 2.5, 0.7, 2, (0.1, 0.4))]
 
 
-# catches (2.4, item 10.6, test 10): a grid that is not the one of the formulas (nx = n, ny = max(1, round(b n / a)),
+# catches: a grid that is not the one of the formulas (nx = n, ny = max(1, round(b n / a)),
 # every interval between consecutive planes divided into max(1, round(l n / a)) equal layers -- the last case has
 # round(0.2) = 0 layers before max), planes not honoured, a split that is not the conforming Kuhn split (6
 # tetrahedra per grid cell, each holding the cell's diagonal from its lowest to its highest corner: a split that
@@ -129,7 +128,7 @@ def test_box_mesh_grid_and_side_sets(args):
         assert bool(((z <= zp + tol).all(1) | (z >= zp - tol).all(1)).all()), "a cell straddles the plane %g" % zp
 
 
-# catches (items 10.6, 11.7): the input checks of box_mesh -- a, b, L not positive, n not an integer >= 1 (0, -1,
+# catches: the input checks of box_mesh -- a, b, L not positive, n not an integer >= 1 (0, -1,
 # 2.0, 1.5, True), a plane at, outside or within 1e-12 L of an end of (0, L), two planes closer than 1e-12 L --
 # ValueError; unsorted planes are sorted
 def test_box_mesh_errors():
@@ -148,14 +147,14 @@ def test_box_mesh_errors():
 
 
 # ======================================================================================
-# analytic (2.4, items 10.7, 10.12)
+# analytic
 # ======================================================================================
 ANALYTIC_CASES = [dict(), dict(eps_r=1.5, plug=PLUG), dict(eps_r=LOSSY, plug=PLUG), dict(eps_r=2.2, plug=(0.004, 0.009)),
                   dict(eps_r=torch.tensor(1.8 - 0.1j), plug=(0.012, 0.027)), dict(eps_r=0.3, plug=PLUG),
                   dict(eps_r=torch.tensor(2.5, dtype=DT), plug=PLUG)]
 
 
-# catches (2.4, items 10.7, 3.3): analytic that is not my closed form -- the reference-plane factor of a centred
+# catches: analytic that is not my closed form -- the reference-plane factor of a centred
 # plug in S11 (e^{-i beta1 (L - d)} instead of e^{-2 i beta1 z1}: the plugs here are off-centre), c = 3e8, float32
 # frequencies (precision and dtype), another branch, eps_r as a Python number or a 0-d tensor (complex64 too), the
 # empty guide -- for frequencies as a list, a NumPy array, a float64 and a float32 tensor (the float32 values are
@@ -178,9 +177,9 @@ def test_analytic_equals_my_formula(case):
         assert abs(z1 - (L_ - z2)) > 1e-3, "control: an off-centre plug"
 
 
-# catches (3.4, 2.4, item 10.12): analytic values that are not lossless for a real eps_r (|S11|^2 + |S21|^2 = 1 for a
+# catches: analytic values that are not lossless for a real eps_r (|S11|^2 + |S21|^2 = 1 for a
 # propagating and for an evanescent plug), a lossy plug (Im eps_r < 0) that does not lose power or a gain medium
-# (Im eps_r > 0, accepted, item 10.7) that does not gain, the branch Im beta2 > 0 (a thick evanescent plug, eps_r =
+# (Im eps_r > 0, accepted) that does not gain, the branch Im beta2 > 0 (a thick evanescent plug, eps_r =
 # 0.1, d = 10 m at 8 GHz, alpha d > 710, overflows there: finite values with S21 = 0 and |S11| = 1 are required),
 # |S21| >= 1 for a thin evanescent plug
 def test_analytic_energy_and_branch():
@@ -204,7 +203,7 @@ def test_analytic_energy_and_branch():
     close(S11.abs(), torch.ones(1, dtype=DT), rtol=1e-12, atol=1e-12, what="|S11| of a thick evanescent plug")
 
 
-# catches (2.4, item 10.12): analytic not differentiable in a tensor eps_r (complex(eps_r) or .item() inside) or with a
+# catches: analytic not differentiable in a tensor eps_r (complex(eps_r) or .item() inside) or with a
 # wrong derivative: autograd of sum |S21|^2 and sum Re S11 against central finite differences of analytic (step 1e-6,
 # agreement measured 1e-9 relative, tolerance 1e-6), a real and a complex eps_r (both parts of the gradient)
 @pytest.mark.parametrize("eps0", [1.5, LOSSY])
@@ -227,9 +226,9 @@ def test_analytic_gradient(eps0):
         assert abs(expected) > 1e-3
 
 
-# catches (items 10.7, 11.5, 11.6, 2.4): the errors of analytic -- a frequency below, exactly at or within the
-# margin of the TE10 cut-off (f <= c / (2a) (1 + 1e-12), item 11.5; just above the margin is accepted), an invalid
-# plug (z1 >= z2, z1 <= 0, z2 >= L), a non-0-d eps_r also without a plug (item 11.6), 0-d or 2-D freqs --
+# catches: the errors of analytic -- a frequency below, exactly at or within the
+# margin of the TE10 cut-off (f <= c / (2a) (1 + 1e-12); just above the margin is accepted), an invalid
+# plug (z1 >= z2, z1 <= 0, z2 >= L), a non-0-d eps_r also without a plug, 0-d or 2-D freqs --
 # ValueError; an eps_r of another type raises (TypeError or ValueError: the type is not given); empty freqs give
 # empty complex128 tensors
 def test_analytic_errors():
@@ -263,14 +262,15 @@ def test_analytic_errors():
 
 
 # ======================================================================================
-# solve_sweep: the discrete problem (2.3, 2.4, items 10.3, 10.7)
+# solve_sweep: the discrete problem
 # ======================================================================================
-# catches (2.4, 2.3): solve_sweep that is not the pipeline of 2.3 on the mesh it is given -- the plug cells chosen
+# catches: solve_sweep that is not the two-port pipeline on the mesh it is given -- the plug cells chosen
 # wrongly (e.g. the layers that touch a plane of the slab), eps_r on the whole guide, the opposite loss sign
 # (conj(eps_r)), gamma = i k0 instead of i beta1, a source without the factor 2 or at both ports, the TE10 profile
 # with another sign or scale at one port, ports or walls from wrong side sets: against my hand-made pipeline on
 # the very mesh of box_mesh (ports, walls and plug cells selected by coordinates), empty, real and lossy plug,
-# three frequencies; CPU complex128 [n]; agreement to round-off (measured with my mock: 2e-15; tolerance 1e-10)
+# three frequencies; CPU complex128 [n]; agreement to round-off (measured with an independent implementation: 2e-15;
+# tolerance 1e-10)
 @pytest.mark.parametrize("case", ["empty", "real", "lossy"])
 def test_solve_sweep_equals_the_hand_made_pipeline(case):
     kwargs = {"empty": {}, "real": dict(eps_r=1.5, plug=PLUG), "lossy": dict(eps_r=LOSSY, plug=PLUG)}[case]
@@ -289,13 +289,13 @@ def per_frequency_rates(coarse, fine):
     return torch.log2(coarse / fine)
 
 
-# catches (test 6, 3.4, 3.5, item 11.1): an empty guide whose S-parameters do not converge (a port that does not
+# catches: an empty guide whose S-parameters do not converge (a port that does not
 # absorb TE10, gamma = i k0, a source with another factor, a read-out that is not normalised): |S11| and
 # |S21 - e^{-i beta1 L}| at least halve from n = 4 to n = 8 at every frequency (rate >= 1 for every quantity). The
-# geometry is one where this step is monotone (item 11.1; on the 50 mm WR-90 guide the S21 error does not halve from
-# n = 6 to 12). Measured with my mock (jobs 4071829, 4071971): rates 1.96 to 2.05 for 4 -> 8 and 1.98 to 2.00 for
+# geometry is one where this step is monotone (on the 50 mm WR-90 guide the S21 error does not halve from
+# n = 6 to 12). Measured with an independent implementation: rates 1.96 to 2.05 for 4 -> 8 and 1.98 to 2.00 for
 # 8 -> 16 at every frequency; |S11| 5.1e-2 -> 1.28e-2, |S21 - e^{-i beta1 L}| 6.4e-2 -> 1.6e-2 at most;
-# |S11|^2 + |S21|^2 <= 1 + 1e-10 (section 3.4)
+# |S11|^2 + |S21|^2 <= 1 + 1e-10
 def test_empty_guide_converges():
     errors = []
     _, E21 = R.plug_sparams(A, L, FREQS)
@@ -309,10 +309,10 @@ def test_empty_guide_converges():
     assert bool((errors[1] <= 0.5 * errors[0]).all()), "an error that does not halve: rates %s" % rates.tolist()
 
 
-# catches (test 7, 3.3, 3.4, item 11.1): a plug whose S-parameters do not converge to the analytic ones (plug cells
+# catches: a plug whose S-parameters do not converge to the analytic ones (plug cells
 # wrong, eps_r misplaced, the loss sign, reference planes of a centred plug): off-centre plug, a real and a lossy
-# eps_r, three frequencies, n = 4 and 8 (a monotone step, item 11.1): |S11 - S11_analytic| and |S21 - S21_analytic|
-# at least halve at every frequency and are below 8e-2 at n = 8 (measured with my mock, jobs 4071829, 4071971: rates
+# eps_r, three frequencies, n = 4 and 8 (a monotone step): |S11 - S11_analytic| and |S21 - S21_analytic|
+# at least halve at every frequency and are below 8e-2 at n = 8 (measured with an independent implementation: rates
 # 2.00 to 2.16 for 4 -> 8 and 1.98 to 2.02 for 8 -> 16 at every frequency; max 1.00e-1 -> 2.38e-2 real, 9.2e-2 ->
 # 2.24e-2 lossy); for the lossy plug |S11|^2 + |S21|^2 approaches the analytic power sum (0.45 to 0.54, well below 1):
 # the largest difference decreases and is below 8e-2 at n = 8 (measured 9.1e-2 -> 2.3e-2); for the real one the
@@ -338,9 +338,9 @@ def test_plug_converges(eps_r):
         assert powers[1] < powers[0] and powers[1] < 8e-2, powers
 
 
-# catches (items 10.7, 11.5, 11.6, test 7): the errors of solve_sweep -- planes of the plug that cut cells (a mesh
+# catches: the errors of solve_sweep -- planes of the plug that cut cells (a mesh
 # without them), a frequency below, exactly at or within the margin of the cut-off (f <= c / (2a) (1 + 1e-12)), an
-# invalid plug (z1 >= z2, z1 <= 0, z2 >= L), a non-0-d eps_r with and without a plug (item 11.6), 0-d or 2-D freqs
+# invalid plug (z1 >= z2, z1 <= 0, z2 >= L), a non-0-d eps_r with and without a plug, 0-d or 2-D freqs
 # -- ValueError; an eps_r of another type raises (TypeError or ValueError: the type is not given)
 def test_solve_sweep_errors():
     solve_sweep = ex().solve_sweep
@@ -368,7 +368,7 @@ def test_solve_sweep_errors():
             solve_sweep(plain, A, B, L, freqs)
 
 
-# catches (items 10.7, 10.12): batch_size ignored or misused in a way that changes the results (batch_size = 7 must
+# catches: batch_size ignored or misused in a way that changes the results (batch_size = 7 must
 # equal -1 to round-off), eps_r used without a plug (plug=None gives the results of eps_r = 1 and carries no gradient
 # of a tensor eps_r), freqs as a list, a NumPy array or a float32 tensor (float64 inside, complex128 out), empty freqs
 # (empty complex128 results)
@@ -422,12 +422,12 @@ def central_differences(sweep, eps0, dtype, h):
     return out
 
 
-# catches (test 8, 2.4, item 10.7): a solve_sweep that is not differentiable in eps_r (a detached eps_r, an eps_r
+# catches: a solve_sweep that is not differentiable in eps_r (a detached eps_r, an eps_r
 # taken as a Python number) or whose gradient is wrong: a real and a complex eps_r (both parts of the gradient), of
 # sum_f |S21|^2 over two frequencies and of sum_f Re S11; at n = 4 against central finite differences of solve_sweep
-# itself (step 1e-5; measured with my mock, job 4071829: 2.5e-10 relative at most; tolerance 1e-6) and the gradient
-# of my hand-made pipeline (measured 1e-16; tolerance 1e-9); at n = 8 against central differences of the analytic
-# S-parameters (loose: the discrete and the continuous derivatives differ by the discretisation error; measured
+# itself (step 1e-5; measured with an independent implementation: 2.5e-10 relative at most; tolerance 1e-6) and the
+# gradient of my hand-made pipeline (measured 1e-16; tolerance 1e-9); at n = 8 against central differences of the
+# analytic S-parameters (loose: the discrete and the continuous derivatives differ by the discretisation error; measured
 # relative differences 8.1e-2, 2.5e-2 (real eps_r) and 1.4e-2, 7.0e-2 (lossy); tolerance 0.3)
 @pytest.mark.parametrize("eps0", [1.5, LOSSY])
 def test_gradient_through_solve_sweep(eps0):
@@ -456,12 +456,12 @@ def test_gradient_through_solve_sweep(eps0):
 
 
 # ======================================================================================
-# main (test 10, item 10.1)
+# main
 # ======================================================================================
-# catches (test 10, item 10.1): main that does not run, returns another schema (keys, nesting, CPU float64 frequencies
+# catches: main that does not run, returns another schema (keys, nesting, CPU float64 frequencies
 # linspace(8e9, 10e9, n_freq), CPU complex128 [n_freq] tensors), _ref values that are not analytic's (my closed form:
-# WR-90, L = 50 mm, the plug eps_r 1.5 in (10 mm, 30 mm)), computed values far from them (at n = 6, measured with my
-# mock, job 4071829: empty 2.5e-2, plug 5.0e-2; tolerance 0.15), a figure or any file written without plot (the
+# WR-90, L = 50 mm, the plug eps_r 1.5 in (10 mm, 30 mm)), computed values far from them (at n = 6, measured with an
+# independent implementation: empty 2.5e-2, plug 5.0e-2; tolerance 0.15), a figure or any file written without plot (the
 # working directory stays empty and the example's directory unchanged)
 def test_main_runs_and_returns_the_schema(tmp_path, monkeypatch):
     module = ex()
@@ -489,7 +489,7 @@ def test_main_runs_and_returns_the_schema(tmp_path, monkeypatch):
         assert err < 0.15, (case, err)
 
 
-# catches (test 10, item 10.1): plot= that writes no figure (matplotlib with the Agg backend, only when plot is given)
+# catches: plot= that writes no figure (matplotlib with the Agg backend, only when plot is given)
 def test_main_writes_the_figure(tmp_path):
     pytest.importorskip("matplotlib")
     target = tmp_path / "s.png"
@@ -500,7 +500,7 @@ def test_main_writes_the_figure(tmp_path):
 # ======================================================================================
 # CUDA (guarded)
 # ======================================================================================
-# catches (item 10.3, test 10, item 10.12): device="cuda" that moves or modifies the mesh, results that differ from the
+# catches: device="cuda" that moves or modifies the mesh, results that differ from the
 # CPU results beyond round-off, the gradient with respect to eps_r lost on the move of A and b to the CPU
 @needs_cuda
 def test_solve_sweep_on_cuda():

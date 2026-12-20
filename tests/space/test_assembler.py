@@ -1,7 +1,6 @@
 """Tests of ``SpaceAssembler``: equivalence with the existing assemblers and the mechanics.
 
-Specification: sections 2 and 3 of the assembler design (draft 3), tests 1 to 3, 8 to 14, 18,
-19 and 21 to 23 of its section 5. Every expected value comes from
+Every expected value comes from
 
 * the existing assemblers (``ElementAssembler``, whose ``u`` is the test (row) function, so its
   integrands below are written with the roles swapped; ``NodeAssembler``;
@@ -10,10 +9,10 @@ Specification: sections 2 and 3 of the assembler design (draft 3), tests 1 to 3,
 * my own dense reference assembler of ``_reference.py`` (my geometry, my Whitney / RT / nodal
   bases and Piola maps, my quadrature or the library's points, placed with ``V.cell_dofs``),
   never from ``SpaceEvaluator.basis``;
-* self-consistency where the specification states an identity (complex = real + i imaginary,
+* self-consistency where the assembler must satisfy an identity (complex = real + i imaginary,
   chunked = unchunked, ``field_data`` = ``quadrature_data`` from ``ev.value``).
 
-Every form used against a reference is non-symmetric (test 21), with an explicit control that its
+Every form used against a reference is non-symmetric, with an explicit control that its
 reference matrix is far from its transpose. Skipped as a whole while ``from tensormesh.space
 import SpaceAssembler`` raises ImportError (feature not implemented yet).
 """
@@ -61,7 +60,7 @@ def coo_pairs(K):
 
 
 # ======================================================================================
-# test 1: scalar Lagrange forms against ElementAssembler / NodeAssembler (mesh order)
+# scalar Lagrange forms against ElementAssembler / NodeAssembler (mesh order)
 # ======================================================================================
 def sa_scalar(self, u, v, gradu, gradv, x, rho, gradrho, beta, gradbeta, eps, J, kappa):
     # trial u -> columns, test v -> rows; every data channel; non-symmetric terms
@@ -96,7 +95,7 @@ def lagrange_data(mesh, Q, seed):
                 J=randn(gen, E, Q))
 
 
-# catches (test 1, constraint 3): a scalar Lagrange form that differs from ElementAssembler's at
+# catches: a scalar Lagrange form that differs from ElementAssembler's at
 # the mesh order, straight and curved, 2-D and 3-D, in any channel -- the transposed matrix (the
 # form is non-symmetric), a missing JxW, point data interpolated with the wrong basis or its
 # gradient with the transposed Jacobian (sheared cells), [*S, D] of a vector point datum's gradient
@@ -137,7 +136,7 @@ def mea_scalar_vector(self, v, gradv, x, rho, gradrho, kappa):
     return kappa * (gradrho @ gradv) + x[0] * v + rho * v
 
 
-# catches (test 1): Lagrange of another degree than the mesh order (lagrange_dofmap numbering,
+# catches: Lagrange of another degree than the mesh order (lagrange_dofmap numbering,
 # corner numbering of P1 on a curved P2 mesh) that differs from MixedElementAssembler's matrix or
 # vector -- wrong numbering, geometry or point-data basis of the wrong order, transposes
 @pytest.mark.parametrize("name, degree", [("tri", 2), ("tri", 3), ("tri6c", 1), ("tri6c", 3), ("tet", 2),
@@ -176,7 +175,7 @@ def qd_vector(self, v, gradv, J):
     return J * v + J * gradv[-1]
 
 
-# catches (test 1): quadrature_data not at the points asm.x, or the quadrature not exact for its
+# catches: quadrature_data not at the points asm.x, or the quadrature not exact for its
 # order (another rule than Element.get_quadrature(quadrature_order), a missing JxW): against my own
 # collapsed rule, exact for these polynomial integrands on straight cells (MixedElementAssembler
 # has no quadrature_data)
@@ -203,7 +202,7 @@ def test_quadrature_data_against_my_own_quadrature(name, degree):
     close(asm.assemble_vector(quadrature_data={"J": J}), b_ref, what="vector", **TIGHT)
 
 
-# catches (2.1): asm.x / asm.JxW / n_quadrature that are not the points and weights of
+# catches: asm.x / asm.JxW / n_quadrature that are not the points and weights of
 # Element.get_quadrature(quadrature_order) mapped by the mesh geometry (straight chords on curved
 # cells, the evaluator of another order), a wrong default quadrature order -- max(1, 2 * max degree)
 # over the spaces, raised to the lowest order whose rule has only positive weights: DG of degree 0
@@ -239,7 +238,7 @@ def test_default_quadrature_order_and_geometry_attributes(name, families, expect
 
 
 # ======================================================================================
-# test 2: vector Lagrange (components = D) against ElementAssembler's block matrix
+# vector Lagrange (components = D) against ElementAssembler's block matrix
 # ======================================================================================
 def elasticity_tensor(D, seed):
     return torch.randn(D, D, D, D, generator=torch.Generator().manual_seed(seed), dtype=DT)
@@ -279,7 +278,7 @@ class NAElasticity(NodeAssembler):
         return torch.sin(x) * v + self.G @ gradv
 
 
-# catches (test 2, constraint 3): components = D numbered component-major instead of node-major
+# catches: components = D numbered component-major instead of node-major
 # (dof = node * D + c), the transposed matrix or transposed component blocks (the elasticity-like
 # tensor C has no major symmetry), the component axes of u [c] and gradu [c, D] swapped, a wrong
 # identity in the one-hot extraction; assemble_vector of a vector field against NodeAssembler
@@ -313,7 +312,7 @@ def test_vector_lagrange_equals_the_element_assembler_block_matrix(name):
 
 
 # ======================================================================================
-# test 3: Taylor-Hood against MixedElementAssembler, block by block through the two layouts
+# Taylor-Hood against MixedElementAssembler, block by block through the two layouts
 # ======================================================================================
 def sa_stokes(self, gradu, gradv, p, q, nu):
     return nu * (gradu * gradv).sum() - p * torch.diagonal(gradv).sum() - q * torch.diagonal(gradu).sum()
@@ -352,7 +351,7 @@ def p1_pairs(cell_dofs):
     return set(zip(r.tolist(), c.tolist()))
 
 
-# catches (test 3): Taylor-Hood blocks that differ from MixedElementAssembler's, wrong block offsets
+# catches: Taylor-Hood blocks that differ from MixedElementAssembler's, wrong block offsets
 # when the field order differs from the order of the arguments or of the ``spaces`` mapping,
 # values of executed pairs concatenated in signature order, component-major velocity, a transposed
 # off-diagonal block (B vs B^T: the Oseen form is non-symmetric), the executed (q, p) block of the
@@ -479,7 +478,7 @@ def ref_rt(mesh, VU, VP, dg_degree, order, A, eps):
                                 (npp, npp))}
 
 
-# catches (test 21 and the new families): an N1curl matrix or vector that differs from my reference
+# catches: an N1curl matrix or vector that differs from my reference
 # (Whitney forms in the sorted frame, covariant Piola map with the signed determinant, the 2-D
 # scalar curl), straight and curved, in any channel; the transposed matrix (A is not symmetric and
 # the (gradrho . E)(x . F) term is not either)
@@ -496,7 +495,7 @@ def test_n1curl_form_against_my_reference(name):
     close(n1_vector_call(asm, d), b_ref, what="N1curl vector", **TIGHT)
 
 
-# catches (test 21 and the new families): RT x DG blocks that differ from my reference (contravariant
+# catches: RT x DG blocks that differ from my reference (contravariant
 # Piola map, (-1)^k RT basis, DG numbering), a transposed off-diagonal block ((v, p) carries
 # -p div v, (q, u) carries +div u q), wrong offsets with the fields declared as [p, u]
 @pytest.mark.parametrize("name, dg", [("tri", 0), ("tri6c", 0), ("tet", 0), ("tet10c", 1)])
@@ -521,7 +520,7 @@ def test_rt_dg_form_against_my_reference(name, dg, field_order):
 
 
 # ======================================================================================
-# test 8: complex coefficients and right-hand sides
+# complex coefficients and right-hand sides
 # ======================================================================================
 def maxwell(self, curlE, curlF, E, F, mu, k2, A):
     return mu * (curlE * curlF).sum() - k2 * (E * F).sum() + ((A @ E) * F).sum()
@@ -531,7 +530,7 @@ def maxwell_vector(self, F, J):
     return (J * F).sum()
 
 
-# catches (test 8): the imaginary part of complex data dropped (cast to the real dtype), a complex
+# catches: the imaginary part of complex data dropped (cast to the real dtype), a complex
 # matrix that is not the combination of two real assemblies, a Python complex scalar truncated to
 # complex64 (k2 = 1/3 + i/7 is not representable), a complex right-hand side through
 # assemble_vector that loses its imaginary part; the result dtype not what the integrand returns
@@ -573,16 +572,16 @@ def test_complex_coefficients(name):
 
 
 # ======================================================================================
-# test 9: layout identity
+# layout identity
 # ======================================================================================
 def mixed_n1_p1(self, curlE, curlF, E, F, gradphi, gradpsi, phi, psi, k2):
     return (curlE * curlF).sum() - k2 * (E * F).sum() + (gradphi * F).sum() + (E * gradpsi).sum() + 0.5 * phi * psi
 
 
-# catches (test 9): row and column tensors rebuilt per call (a Condenser built on the first matrix
+# catches: row and column tensors rebuilt per call (a Condenser built on the first matrix
 # then rejects the second), different index tensors for complex data, for another batch_size, for
 # assemble calls interleaved with vectors, or after a cast or move to the device the assembler is
-# already on (section 3: they are kept)
+# already on (they are kept)
 @pytest.mark.parametrize("name", ["tri", "tet10c"])
 def test_layout_signature_is_stable(name):
     VE, VP = space(name, "N1curl", 1), space(name, "Lagrange", 1)
@@ -612,14 +611,14 @@ def test_layout_signature_is_stable(name):
 
 
 # ======================================================================================
-# test 10: chunked and unchunked assemblies agree
+# chunked and unchunked assemblies agree
 # ======================================================================================
 def chunk_form(self, curlE, curlF, E, F, x, mu, A, eps, J, rho, gradrho, w, divw):
     return n1_form(self, curlE, curlF, E, F, x, mu, A, eps, J, rho, gradrho) + (w * E).sum() * (w * F).sum() \
         + divw * (E * F).sum()
 
 
-# catches (test 10): the last, smaller chunk dropped, element_data / quadrature_data / point_data /
+# catches: the last, smaller chunk dropped, element_data / quadrature_data / point_data /
 # field_data not sliced with the chunk, values scattered with the edge ids of another chunk, a chunk
 # loop that evaluates the probe or the data of the first chunk only -- for every batch_size, also
 # sizes that do not divide the number of cells and sizes beyond it
@@ -640,7 +639,7 @@ def test_chunked_and_unchunked_agree(name):
 
 
 # ======================================================================================
-# test 11 / 19: field_data
+# field_data
 # ======================================================================================
 def conv_form(self, gradu, v, u, w):
     return (w @ gradu) * v + 0.3 * u * v
@@ -650,9 +649,9 @@ def conv_form_q(self, gradu, v, u, wq):
     return (wq @ gradu) * v + 0.3 * u * v
 
 
-# catches (test 11): field_data on another space (N1curl, RT, vector DG through components is test
-# 19) that is not the same form written with quadrature_data from ev.value: the wrong evaluator
-# (another quadrature order, the declared field's basis), values not sliced per cell, a transposed
+# catches: field_data on another space (N1curl, RT; vector DG through components is covered by
+# test_field_data_with_components) that is not the same form written with quadrature_data from ev.value: the wrong
+# evaluator (another quadrature order, the declared field's basis), values not sliced per cell, a transposed
 # matrix (convection is non-symmetric); and my own reference of the field
 @pytest.mark.parametrize("name, wfam", [("tri", "N1curl"), ("tri6c", "RT"), ("tet", "RT"), ("tet10c", "N1curl")])
 def test_field_data_on_another_space_equals_quadrature_data(name, wfam):
@@ -684,7 +683,7 @@ def picard_q(self, gradu, v, wq, p, q, nu):
     return nu * ((gradu @ wq) * v).sum() + q * torch.diagonal(gradu).sum() + p * (wq * v).sum() + p * q
 
 
-# catches (test 11): field_data on a declared field given as (name, values) -- a Picard
+# catches: field_data on a declared field given as (name, values) -- a Picard
 # linearisation -- that differs from quadrature_data built from ev.value per component: the wrong
 # field's basis, [c] read as [n] values, offsets of the field ignored; with a second field declared
 # before the one the data lives on
@@ -713,7 +712,7 @@ def test_field_data_on_a_declared_field(name):
     close(K, K_q, what="field_data on a scalar declared field", **TIGHT)
 
 
-# catches (test 19): derivatives of field data that are not d + name with d the space's derivative
+# catches: derivatives of field data that are not d + name with d the space's derivative
 # (gradw of Lagrange, curlw of N1curl in 2-D and 3-D, divw of RT), or that are wrong: against
 # quadrature_data from ev.grad / ev.curl / ev.div and my own reference
 @pytest.mark.parametrize("name, wfam", [("tri6c", "Lagrange"), ("tri", "N1curl"), ("tet10c", "N1curl"),
@@ -761,7 +760,7 @@ def comp_form_q(self, gradu, u, v, wq, gwq, A):
     return ((gradu @ wq) * v).sum() + (A * gwq).sum() * (u * v).sum()
 
 
-# catches (test 19): field_data on a field with components that does not reach forward as [c] and
+# catches: field_data on a field with components that does not reach forward as [c] and
 # [c, D] (component, then spatial direction): [D, c] (indistinguishable in shape when c = D, hence
 # the asymmetric contraction with A), [n * c] values misread, vector DG and Lagrange
 @pytest.mark.parametrize("name, fam, deg", [("tri6c", "Lagrange", 2), ("tet", "Lagrange", 1), ("tri", "DG", 1)])
@@ -794,14 +793,14 @@ def test_field_data_with_components(name, fam, deg):
 
 
 # ======================================================================================
-# test 12: gradients against finite differences; points=
+# gradients against finite differences; points=
 # ======================================================================================
 def functional(K, weights):
     """sum of weights[row, col] * value over the stored entries (no dependence on the COO order)."""
     return (K.values * weights[K.row_indices, K.col_indices]).sum()
 
 
-# catches (test 12): gradients with respect to every floating data argument (scalar tensor, element,
+# catches: gradients with respect to every floating data argument (scalar tensor, element,
 # quadrature, point data and its gradient, field_data on another space) and to the points that are
 # lost or wrong -- against central finite differences in random directions; matrix and vector
 def gradient_check(asm, W, base, batch_size, seed):
@@ -845,7 +844,7 @@ def gradient_base(mesh, asm, W, seed):
             "points": mesh.points.detach().clone()}
 
 
-# catches (test 12): gradients with respect to every floating data argument (scalar tensors,
+# catches: gradients with respect to every floating data argument (scalar tensors,
 # element, quadrature and point data, field_data on another space) and to the points that are lost
 # or wrong -- against central finite differences in random directions; matrix and vector
 @pytest.mark.parametrize("name", ["small-tri6c", "small-tet"])
@@ -856,7 +855,7 @@ def test_gradients_against_finite_differences(name):
     gradient_check(asm, W, gradient_base(mesh, asm, W, seed=71), batch_size=-1, seed=72)
 
 
-# catches (test 12, 2.3): points= that does not give the matrix (and vector) of the moved mesh, is not
+# catches: points= that does not give the matrix (and vector) of the moved mesh, is not
 # kept for later calls, or leaves asm.x / asm.JxW at the old geometry
 @pytest.mark.parametrize("name", ["tri6c", "tet"])
 def test_points_argument_gives_the_moved_mesh(name):
@@ -877,7 +876,7 @@ def test_points_argument_gives_the_moved_mesh(name):
 
 
 # ======================================================================================
-# test 13: inhomogeneous essential data end to end
+# inhomogeneous essential data end to end
 # ======================================================================================
 def linear_curl_field(D, seed, cplx=False):
     """E(x) = a + B x with B skew (a + b x x in 3-D, a + b (-y, x) in 2-D): in lowest-order N1curl on
@@ -900,7 +899,7 @@ def maxwell_source(self, F, x, a, B, k2, A):
     return ((-k2 * Ex + A.to(Ex.dtype) @ Ex) * F).sum()
 
 
-# catches (test 13): the end-to-end route of section 2.4 broken -- boundary_mask not the closure of
+# catches: the end-to-end route (boundary_mask, cat, Condenser) broken -- boundary_mask not the closure of
 # the boundary facets (missing DOFs leave natural conditions, the solution then differs), cat
 # misplacing the data, a matrix that the Condenser built on it rejects, a vector inconsistent with
 # the matrix; real, and complex with a complex matrix (complex k2) and complex boundary data. The
@@ -943,7 +942,7 @@ def grad_div_source(self, v, x, a, c, A):
     return ((ux + A @ ux) * v).sum()
 
 
-# catches (test 13): the same route for RT (normal-flux data on the boundary facets): grad-div +
+# catches: the same route for RT (normal-flux data on the boundary facets): grad-div +
 # mass with u = a + c x in the space, f = u + A u (grad div u = 0)
 @pytest.mark.parametrize("name", ["tri", "tet"])
 def test_essential_data_end_to_end_rt(name):
@@ -982,7 +981,7 @@ def vector_poisson_source(self, v, x, H, beta, c0):
     return ((-lap + grad @ beta) * v).sum()
 
 
-# catches (test 13): the route for a Lagrange field with components: boundary_mask of all
+# catches: the route for a Lagrange field with components: boundary_mask of all
 # components, cat of [n, c] values, node-major numbering in the condensed system; u quadratic in
 # P2 (straight cells), the discrete solution is its nodal interpolant
 @pytest.mark.parametrize("name", ["tri", "tet"])
@@ -1014,14 +1013,14 @@ def test_essential_data_end_to_end_vector_lagrange(name):
 
 
 # ======================================================================================
-# test 14: errors
+# errors
 # ======================================================================================
 def _raises(exc, fn, what):
     with pytest.raises(exc):
         fn()
 
 
-# catches (test 14, 2.1 to 2.3): invalid declarations accepted or raising anything but ValueError
+# catches: invalid declarations accepted or raising anything but ValueError
 def test_declaration_errors():
     V = space("tri", "N1curl", 1)
     P = space("tri", "Lagrange", 1)
@@ -1061,7 +1060,7 @@ def err_form(self, u, v, gradu, gradv):
     return (gradu @ gradv) + u * v
 
 
-# catches (test 14, 2.2, 2.3): unknown argument names and derivatives the space does not have
+# catches: unknown argument names and derivatives the space does not have
 # (ValueError when called, naming the derivative the space has), data name collisions with fields,
 # derived field names, x, other channels and derived data names (checked for every key passed, used
 # or not), field_data on another mesh, an unknown field name in field_data (KeyError), invalid
@@ -1121,7 +1120,7 @@ def test_call_errors():
             asm(func=lambda u, v, k: k.sum() * u * v if k.dim() else k * u * v, **kwargs)
 
 
-# catches (test 14, 2.3): a non-bilinear forward or a forward_vector with a trial argument accepted;
+# catches: a non-bilinear forward or a forward_vector with a trial argument accepted;
 # an integrand without a trial or a test argument accepted; ValueError expected
 def test_form_errors():
     P = space("tri", "Lagrange", 1)
@@ -1136,15 +1135,15 @@ def test_form_errors():
 
 
 # ======================================================================================
-# test 18: complex data in every channel; a complex constant inside forward
+# complex data in every channel; a complex constant inside forward
 # ======================================================================================
 def all_channels(self, u, v, gradu, gradv, rho, gradrho, eps, J, s, w, gradw):
-    # complex data against real bases: contractions written elementwise (2.2; `@` does not promote)
+    # complex data against real bases: contractions written elementwise (`@` does not promote)
     return (rho * u * v + (gradrho * gradu).sum() * v + eps * (gradu @ gradv) + J * u * v + s * u * gradv[0]
             + w * u * v + (gradw * gradu).sum() * v)
 
 
-# catches (test 18): complex data in one channel cast to the real dtype or losing its imaginary
+# catches: complex data in one channel cast to the real dtype or losing its imaginary
 # part: point_data and its gradient, element_data, quadrature_data, scalar_data (tensor),
 # field_data on another space and its gradient; a complex constant inside forward giving a real
 # result; complex assemble_vector in every channel. K is linear in the data: K(c) = K(Re c) + i K(Im c)
@@ -1191,14 +1190,14 @@ def test_complex_data_in_every_channel(name):
 
 
 # ======================================================================================
-# test 21: orientation of every pair
+# orientation of every pair
 # ======================================================================================
 def three_fields(self, E, F, curlE, curlF, phi, psi, gradphi, gradpsi, p, q, A, b):
     return ((curlE * curlF).sum() + ((A @ E) * F).sum() + (gradphi * F).sum() * 0.7 - 0.2 * (E @ b) * psi
             + (gradphi @ gradpsi) + 0.4 * phi * (b @ gradpsi) + p * psi * 0.3 + 1.1 * q * phi + p * q)
 
 
-# catches (test 21): one transposed off-diagonal pair (rows and columns swapped for one block), values
+# catches: one transposed off-diagonal pair (rows and columns swapped for one block), values
 # of executed pairs concatenated in signature order instead of field order (the parameters are
 # deliberately not in field order), offsets from the spaces mapping instead of fields; every block
 # against my reference
@@ -1247,7 +1246,7 @@ def test_every_block_of_a_three_field_form(name):
 
 
 # ======================================================================================
-# test 22: precision of scalars and data; complex_basis
+# precision of scalars and data; complex_basis
 # ======================================================================================
 def mass_k(self, E, F, k2):
     return k2 * (E * F).sum()
@@ -1257,7 +1256,7 @@ def matmul_form(self, E, F, J):
     return (J @ E) * (F @ J)
 
 
-# catches (test 22): a Python float scalar truncated to float32 (1/3), data in another precision not
+# catches: a Python float scalar truncated to float32 (1/3), data in another precision not
 # converted (float32 data with `@` raises or keeps single precision), a float32 assembler that
 # returns float64 for float64 data, Python scalars on a float32 mesh not in float32
 @pytest.mark.parametrize("name", ["tri6c", "tet"])
@@ -1297,7 +1296,7 @@ def eps_form_elementwise(self, E, F, eps):
     return (F * (eps * E[None, :]).sum(-1)).sum()
 
 
-# catches (2.2, test 22): complex_basis = True not honoured (`F @ (eps @ E)` with a complex tensor eps
+# catches: complex_basis = True not honoured (`F @ (eps @ E)` with a complex tensor eps
 # raises for real bases: measured, torch 2.14 `@` does not promote), the zeros of inactive fields or
 # the identity of a field with components left real, a different result than the elementwise form
 @pytest.mark.parametrize("name", ["tri", "tet10c"])
@@ -1330,13 +1329,13 @@ def test_complex_basis(name):
 
 
 # ======================================================================================
-# test 23: func=, executed pairs and shared patterns
+# func=, executed pairs and shared patterns
 # ======================================================================================
 def two_field(self, E, F, curlE, curlF, gradphi, gradpsi, k2):
     return (curlE * curlF).sum() - k2 * (E * F).sum() + (gradphi * F).sum() + (E * gradpsi).sum()
 
 
-# catches (test 23, 2.3, section 3): func= ignored positionally or by keyword, for the matrix and the
+# catches: func= ignored positionally or by keyword, for the matrix and the
 # vector; two integrands with the same executed pairs and permuted parameters that do not share the
 # row and column tensors (pairs ordered by signature instead of (test, trial) in field order); a
 # different set of executed pairs that shares them; unexecuted pairs stored; the COO not grouped by
@@ -1378,7 +1377,7 @@ def test_func_and_shared_patterns(name):
     close(only[nE:], b[nE:], what="the psi segment", **TIGHT)
 
 
-# catches (2.1): extra arguments of from_spaces not reaching __post_init__
+# catches: extra arguments of from_spaces not reaching __post_init__
 def test_post_init_receives_the_extra_arguments():
     seen = {}
 
@@ -1393,7 +1392,7 @@ def test_post_init_receives_the_extra_arguments():
     close(R.dense(asm()), 2.0 * M, **TIGHT)
 
 
-# catches (2.2): arguments that do not reach forward with the documented shapes and dtypes: values in
+# catches: arguments that do not reach forward with the documented shapes and dtypes: values in
 # V.value_shape and derivatives in V.derivative_shape (the curl [] in 2-D and [3] in 3-D, div []),
 # [c] and [c, D] for a field with components, x [D], scalar data unchanged, element data t[e],
 # quadrature data t[e, q], point data [*S] with its gradient [*S, D]; basis arguments real (the

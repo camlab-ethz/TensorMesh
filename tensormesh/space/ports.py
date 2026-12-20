@@ -1164,7 +1164,7 @@ class WavePort(_PortBase):
         self._norm: Optional[torch.Tensor] = None
         self._profile_norm: Optional[torch.Tensor] = None
         self._readout: Optional[torch.Tensor] = None
-        # 7.2.4: the profile, then the dirichlet argument, then the rim, then the face solve
+        # in this order: the profile, then the dirichlet argument, then the rim, then the face solve
         stage = self._profile_stage()
         given = self._dirichlet_argument(dirichlet)
         rim = self._infer_dirichlet(stage) if given is None else given
@@ -2373,7 +2373,7 @@ class MultiModeWavePort(_PortBase):
                              f"compute the modes again at the current points")
         held = self._asm._evaluators[0].points
         source = _usable(modes._points)
-        # a converted copy keeps the kind of its source (§14.2, as in update_points): made from ordinary points it is
+        # a converted copy keeps the kind of its source (as in update_points): made from ordinary points it is
         # an ordinary tensor also under inference mode, so that the port never holds inference points that a later
         # call tracking gradients would use
         with torch.inference_mode(source.is_inference()):

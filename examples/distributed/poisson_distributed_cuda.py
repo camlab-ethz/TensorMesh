@@ -23,7 +23,7 @@ This file is both:
    spawns workers via ``torch.multiprocessing`` instead of ``torchrun``.
 
 The mesh size is intentionally modest (``chara_length=0.1`` → ~few
-hundred DOFs) so the test path runs in seconds on autodl 2× A100; the
+hundred DOFs) so the test path runs in seconds on two A100 GPUs; the
 ``torchrun`` path is fine on larger meshes too.
 """
 from __future__ import annotations

@@ -1,16 +1,16 @@
 """Evaluator state: cached geometry across in-place changes, casts and moves; partial basis
-requests; the points buffer; the sharing rule of 3.1; devices.
+requests; the points buffer; the sharing rule; devices.
 
-Specification: section 3.4 of the foundation design as amended -- geometry is recomputed after
+The rules tested: geometry is recomputed after
 ``update_points``, after an in-place modification of the points buffer (also for tensors
 without a version counter, such as inference tensors) and after any cast or move of the module
 (cached geometry and working tables are dropped then, never converted); the points buffer is
 always a contiguous real tensor; ``u`` of another device is moved to the evaluator's -- and the
-sharing rule of section 3.1 (a ``MeshEntities`` is a submodule of its mesh only). Every
+sharing rule (a ``MeshEntities`` is a submodule of its mesh only). Every
 expected value comes from ``_reference.py`` (my own geometry and mapped bases at the points
 the evaluator holds).
 
-The points buffer is initialised with the tensor ``mesh.points`` itself (ruling added to 3.4):
+The points buffer is initialised with the tensor ``mesh.points`` itself:
 until ``update_points``, a cast or a move of either object the two alias, and an in-place change
 of one is seen by the other. No test here assumes either a copy or sharing: expected values are
 taken from the evaluator's buffer, and mesh-level references (``interpolate``, ``tabulate``)
@@ -83,13 +83,13 @@ CASTS = {
 }
 
 
-# catches (3.4): a cast that converts cached geometry and working tables instead of dropping
+# catches: a cast that converts cached geometry and working tables instead of dropping
 # them -- after geometry, values, a derivative and the basis were read (cached) and the points
 # were changed in place, .float() / .double() / .to(float32) / .to(complex128) / .to(complex64)
 # must give x, JxW, values, derivative and basis of the new points (a converted cache keeps the
 # old ones, and may be accepted as valid for the new buffer, whose version counter restarts);
 # without a cast ("none"), an in-place change must be seen as well, also when it is made through
-# mesh.points while the evaluator's buffer aliases it (ruling added to 3.4: the buffer is
+# mesh.points while the evaluator's buffer aliases it (the buffer is
 # initialised with mesh.points itself). The expected values come from the evaluator's buffer as
 # it is after the change and the cast, so the test assumes neither a copy nor sharing.
 @pytest.mark.parametrize("name, family, degree", CAST_CASES)
@@ -109,7 +109,7 @@ def test_casts_drop_the_cached_geometry(name, family, degree, cast, target):
     check_against_points(ev, V, mesh, family, degree, u, "%s changed in place, then %s" % (target, cast))
 
 
-# catches (3.4): float32 geometry or tables cached and widened by .double() instead of being
+# catches: float32 geometry or tables cached and widened by .double() instead of being
 # recomputed -- with points exactly representable in float32 (dyadic, |det J_K| = 1) no
 # update_points is needed: JxW must be w_q in float64 (1/6 for the order-2 triangle rule), not
 # the widened float32 value, and everything must agree with a float64-only evaluator
@@ -140,7 +140,7 @@ def test_double_after_float_recomputes_the_geometry(name, family, degree):
         close(b[key], b64[key], what="basis %s" % key, **tight)
 
 
-# catches (3.4): an in-place change of points that carry no version counter (inference
+# catches: an in-place change of points that carry no version counter (inference
 # tensors) not seen because the cache is keyed on the version counter
 @pytest.mark.parametrize("name, family, degree", [("small-tri6c", "N1curl", 1), ("small-tet10c", "RT", 1),
                                                   ("small-tet", "Lagrange", 1)])
@@ -160,7 +160,7 @@ def test_in_place_changes_of_inference_points_are_seen(name, family, degree):
         check_against_points(ev, V, mesh, family, degree, u, "inference points changed in place")
 
 
-# catches (3.4): a points buffer made complex by a complex cast, or kept non-contiguous after
+# catches: a points buffer made complex by a complex cast, or kept non-contiguous after
 # update_points with a non-contiguous tensor
 @pytest.mark.parametrize("name, family, degree", [("small-tri6c", "N1curl", 1), ("small-tet10c", "RT", 1),
                                                   ("small-tet10c", "Lagrange", 2)])
@@ -217,7 +217,7 @@ def test_a_partial_basis_first_does_not_become_the_geometry(name, family, degree
 
 
 # ======================================================================================
-# the sharing rule of 3.1
+# the sharing rule
 # ======================================================================================
 # catches: an evaluator that registers the mesh or its MeshEntities as a submodule (moving or
 # casting the evaluator would then move or cast them out from under the mesh), or whose casts
@@ -254,7 +254,7 @@ def test_evaluators_do_not_hold_the_mesh_or_its_entities(name, family, degree):
 DEVICE_CASES = [("tri6c", "N1curl", 1), ("tet10c", "RT", 1), ("tet10c", "Lagrange", 2), ("tri", "DG", 1)]
 
 
-# catches (3.3, 3.4): a space built on a GPU mesh that moves its index tensors to the GPU (they
+# catches: a space built on a GPU mesh that moves its index tensors to the GPU (they
 # stay on the CPU), interpolate / tabulate / evaluators not on the device of mesh.points, CPU
 # reference points rejected, evaluators that break after .cpu() and back, u of another device
 # rejected instead of moved to the evaluator's
@@ -291,12 +291,12 @@ def test_a_space_built_on_a_gpu_mesh(name, family, degree):
     check_against_points(ev, V, mesh, family, degree, u_cpu, "after .cpu() and .cuda()")
 
 
-# catches (3.3, 3.4): a space whose mesh moves to the GPU after it was built -- index tensors
+# catches: a space whose mesh moves to the GPU after it was built -- index tensors
 # moved along, interpolate / tabulate left on the CPU or disagreeing with the CPU values for the
 # same points, an evaluator with cached geometry that keeps it through .cuda() after its points
 # were changed in place, entities moved by the evaluator's moves, an evaluator built after the
 # move that does not work.
-# The evaluator's points buffer is initialised with mesh.points itself (ruling added to 3.4), so
+# The evaluator's points buffer is initialised with mesh.points itself, so
 # the in-place change below may also change the mesh; neither a copy nor sharing is assumed: the
 # CPU references of interpolate / tabulate are taken after the change, for the mesh as it is then.
 @needs_cuda

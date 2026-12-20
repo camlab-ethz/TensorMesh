@@ -1,8 +1,8 @@
-"""Shared set-ups of the tests of unit 8b: the guard, the API as the tests read it, cached meshes, volume problems
-and solves. The expected values never come from here: see ``_port_modes_reference.py`` and
+"""Shared set-ups of the numerical port-mode tests: the guard, the API as the tests read it, cached meshes, volume
+problems and solves. The expected values never come from here: see ``_port_modes_reference.py`` and
 ``_loaded_mode_matching.py``.
 
-API points the design leaves open, as these tests read them (reported to the coordinator):
+API points the documentation leaves open, as these tests read them:
 
 * ``PortModes.beta``, ``.gamma``, ``.propagating`` (a tensor, or a method without arguments), ``.kinds``,
   ``.n_modes``, ``.k0``, ``.degree``, ``.quadrature_order``, ``.dirichlet`` (bool over the DOFs of
@@ -45,14 +45,13 @@ def _have_8b():
 
 HAVE_8B = _have_8b()
 needs_8b = pytest.mark.skipif(
-    not HAVE_8B, reason="feature not implemented yet: tensormesh.space has no port_modes and PortModes "
-                        "(unit 8b, em-ports-pml design)")
+    not HAVE_8B, reason="feature not implemented yet: tensormesh.space has no port_modes and PortModes")
 
 
 def api(name):
     ports = importlib.import_module("tensormesh.space")
     if not hasattr(ports, name):
-        pytest.fail("tensormesh.space does not define %r (unit 8b)" % name)
+        pytest.fail("tensormesh.space does not define %r" % name)
     return getattr(ports, name)
 
 
