@@ -56,6 +56,7 @@ from ..space.evaluate import SpaceEvaluator, _version_counter
 from ..space.facet_assembler import _select_facets
 from ..space.space import FunctionSpace
 from ..space.tables import positive_order as _positive_order
+from .admissibility import AdmissibilityReport, InadmissibleStateError, _location, _minimum
 from .shock import ArtificialViscosity, modal_sensor, modal_table
 
 __all__ = ["ConservationLaw"]
@@ -331,6 +332,20 @@ def _neighbour_max(values: torch.Tensor, table: torch.Tensor) -> torch.Tensor:
     """
     gathered = values.index_select(-1, table.reshape(-1))
     return gathered.reshape(tuple(values.shape[:-1]) + tuple(table.shape)).amax(-1)
+
+
+def _is_functorch(u: torch.Tensor) -> bool:
+    """Whether ``u`` is a tensor of a :mod:`torch.func` transform (whose values cannot be read)."""
+    test = getattr(getattr(torch._C, "_functorch", None), "is_functorch_wrapped_tensor", None)
+    return bool(test(u)) if test is not None else False
+
+
+def _pick(states, where: str, side: Optional[str] = None, group: Optional[str] = None):
+    """The states of one point set in the list of ``ConservationLaw._point_states`` (``None`` if absent)."""
+    for entry in states:
+        if entry[0] == where and entry[1] == side and entry[2] == group:
+            return entry[3]
+    return None
 
 
 class ConservationLaw(nn.Module):
@@ -1511,6 +1526,22 @@ class ConservationLaw(nn.Module):
         """
         raise NotImplementedError(f"{type(self).__name__}.diffusivity is not implemented")
 
+    @_default
+    def admissibility(self, u, x, t):
+        r"""The quantities that must stay positive for ``u`` to be admissible: ``{name: [...]}``, or ``None``.
+
+        A mapping from names (strings, in the order the check reports them) to
+        tensors that broadcast to ``u.shape[:-1]``: the state ``u`` is
+        admissible at a point when it is finite and every quantity is ``> 0``
+        there (a density, a pressure, a water depth). Default ``None``: every
+        finite state is admissible. :meth:`check_admissible` evaluates it once
+        on the states of every point set the residual uses, concatenated
+        (``u [..., N, C]`` at ``x [N, D]``: write it point by point);
+        :meth:`time_step` checks its state with it first when the class
+        overrides it.
+        """
+        return None
+
     # ------------------------------------------------------------------ #
     # private hooks of the viscous terms (for subclasses of the library)
     # ------------------------------------------------------------------ #
@@ -1660,6 +1691,17 @@ class ConservationLaw(nn.Module):
 
     def _call_av_wave_speed(self, u, x, t):
         return self._broadcast("_av_wave_speed", self._av_wave_speed(u, x, t), u.shape[:-1])
+
+    def _call_admissibility(self, u, x, t) -> Dict[str, torch.Tensor]:
+        """``admissibility(u, x, t)`` checked: ``{name: [*batch, *points]}`` (empty for ``None``)."""
+        result = self.admissibility(u, x, t)
+        if result is None:
+            return {}
+        if not isinstance(result, Mapping) or not all(isinstance(k, str) for k in result):
+            raise TypeError(f"{type(self).__name__}.admissibility must return None or a mapping from names (str) to "
+                            f"tensors, got {type(result).__name__}")
+        return {name: self._broadcast(f"admissibility()[{name!r}]", value, u.shape[:-1])
+                for name, value in result.items()}
 
     def _require_viscous(self, method: str) -> None:
         if not self.has_viscous:
@@ -2930,6 +2972,166 @@ class ConservationLaw(nn.Module):
         return self._apply_mass(self._check_state(r, "r"), inverse=True)
 
     # ------------------------------------------------------------------ #
+    # admissible states
+    # ------------------------------------------------------------------ #
+    def check_admissible(self, u: torch.Tensor, t=0.0, stage=None) -> Dict[str, float]:
+        r"""Check that ``u`` is admissible at every point the residual evaluates it; the smallest values.
+
+        The point sets are those of the residual: the cell quadrature points,
+        both sides of every interior facet, the interior side of every
+        boundary facet, the exterior state ``boundary_state`` of a law whose
+        boundary flux is the default one, and the viscous exterior state of a
+        law that overrides ``viscous_boundary_state`` (those of a law with a
+        physical viscous flux). There the state must be finite and every
+        quantity of :meth:`admissibility` positive. Without gradients (the
+        state and its graph are untouched); the values are read to the host
+        once.
+
+        Parameters
+        ----------
+        u : torch.Tensor
+            ``[..., n_dofs, C]``.
+        t : float or torch.Tensor, optional
+            The time (of the exterior states, and of the report).
+        stage : tensormesh.ode.Stage, optional
+            The stage of a time step, for the report.
+
+        Returns
+        -------
+        dict
+            ``{name: smallest value over every point and batch entry}`` for
+            the quantities of :meth:`admissibility` (empty without them).
+
+        Raises
+        ------
+        InadmissibleStateError
+            If the state is not finite at a point, or a quantity is not
+            positive: its ``report`` (:class:`AdmissibilityReport`) has the
+            time, the stage, the place (cell, or facet and side, or exterior
+            state of a boundary group), the quadrature point, its coordinates,
+            the batch index and the offending value. A state that is not
+            finite is reported first; otherwise the first quantity (in the
+            order of :meth:`admissibility`) that is not positive, where it is
+            smallest (of point sets within round-off of each other, the first
+            in the order above: the interior side of a wall rather than its
+            mirror state).
+        RuntimeError
+            Inside a :mod:`torch.func` transform, whose values cannot be
+            read.
+        ValueError
+            For a state of the wrong shape, dtype or device.
+
+        Examples
+        --------
+        .. code-block:: python
+
+            u = law.project(initial)
+            law.check_admissible(u)          # {"density": 0.125, "pressure": 0.1}, or InadmissibleStateError
+        """
+        u = self._check_state(u)
+        if _is_functorch(u):
+            raise RuntimeError(f"{type(self).__name__}.check_admissible reads the values of the state and cannot run "
+                               f"inside a torch.func transform (vmap, grad, jacrev, ...); check outside the "
+                               f"transform")
+        with torch.no_grad():
+            t = self._time(t)
+            return self._admissibility_check(self._point_states(u, t), t, stage)
+
+    def _point_states(self, u: torch.Tensor, t: torch.Tensor) -> list:
+        r"""The state at every point set the residual evaluates: ``[(where, side, group, states, x, ids, cells)]``.
+
+        ``states [*batch, P, Q, C]`` at the points ``x [P, Q, D]`` of ``P``
+        cells or facets, in this order: the cell quadrature points (``ids``,
+        ``cells`` ``None``: all cells in order; from :meth:`_cell_state`),
+        both sides of the interior facets, and per boundary group with facets
+        its interior side, the exterior state of the default boundary flux
+        and the viscous exterior state (as :meth:`check_admissible` lists
+        them; ``ids`` the facets, ``cells`` the cells of the side).
+        """
+        out = []
+        if self._n_cells:
+            out.append(("cell", None, None, self._cell_state(u), self.evaluator.x, None, None))
+        ut = u.movedim(-1, -2)
+        tr = self.interior
+        if tr.facets.shape[0]:
+            for side in ("minus", "plus"):
+                out.append(("interior facet", side, None, self._on_side(tr, ut, side), tr.x, tr.facets,
+                            tr.cells(side)))
+        exterior = self._overrides("boundary_state") and not self._overrides("boundary_flux")
+        viscous = self._has_physical_viscous() and self._overrides("viscous_boundary_state")
+        for name, trb in zip(self._boundary_names, self._boundary_traces):
+            if not trb.facets.shape[0]:
+                continue
+            um = self._on_side(trb, ut, "minus")
+            n, x, facets, cells = trb.normal, trb.x, trb.facets, trb.cells("minus")
+            out.append(("boundary facet", None, name, um, x, facets, cells))
+            if exterior:
+                ub = self._call_boundary_state(name, um, n, x, t)
+                out.append(("exterior state", None, name, ub, x, facets, cells))
+            if viscous:
+                ub = self._call_viscous_boundary_state(name, um, n, x, t)
+                out.append(("viscous exterior state", None, name, ub, x, facets, cells))
+        return out
+
+    def _admissibility_check(self, sets: list, t: torch.Tensor, stage) -> Dict[str, float]:
+        """:meth:`check_admissible` on the point sets of :meth:`_point_states`.
+
+        The sets are concatenated, so that the quantities are evaluated once
+        on all points (``u [*batch, N, C]`` at ``x [N, D]``) and reduced to
+        one row, read to the host once; the place of a failure is found on
+        that row's tensors afterwards.
+        """
+        if not sets:
+            return {}
+        sizes = [entry[3].shape[-3] * entry[3].shape[-2] for entry in sets]
+        states = torch.cat([entry[3].reshape(tuple(entry[3].shape[:-3]) + (n, entry[3].shape[-1]))
+                            for entry, n in zip(sets, sizes)], -2)                     # [*batch, N, C]
+        x = torch.cat([entry[4].reshape(n, entry[4].shape[-1]) for entry, n in zip(sets, sizes)], 0)   # [N, D]
+        q = self._call_admissibility(states, x, t)                                   # {name: [*batch, N]}
+        names = list(q)
+        row = torch.stack([torch.isfinite(states).all().to(states.dtype)] + [_minimum(q[name]) for name in names])
+        table = row.tolist()                                                # the one host synchronisation
+        minima = {name: table[1 + j] for j, name in enumerate(names)}
+        if table[0] == 1.0 and all(value > 0 for value in minima.values()):
+            return minima
+        N = states.shape[-2]
+        batch_shape = tuple(states.shape[:-2])
+        offsets = [0]
+        for n in sizes:
+            offsets.append(offsets[-1] + n)
+        if table[0] != 1.0:                       # not finite: the first point, in the order of the sets, then batch
+            bad = (~torch.isfinite(states)).any(-1).reshape(-1, N)                   # [B, N]
+            column = int(bad.any(0).nonzero()[0, 0])
+            entry = int(bad[:, column].nonzero()[0, 0])
+            batch = _location(entry, batch_shape)
+            state = states.reshape(-1, N, states.shape[-1])[entry, column]
+            quantity, value = "finite", float(state[int((~torch.isfinite(state)).nonzero()[0, 0])])
+        else:                                     # the first quantity that is not positive, where it is smallest
+            quantity = next(name for name in names if not minima[name] > 0)
+            values = q[quantity].reshape(-1, N)                                       # [B, N]
+            per_set = torch.stack([_minimum(values[:, a:b]) for a, b in zip(offsets[:-1], offsets[1:])]).tolist()
+            per_set = [-math.inf if math.isnan(v) else v for v in per_set]
+            best = min(per_set)
+            slack = 4 * torch.finfo(states.dtype).eps * abs(best)
+            # the first point set within round-off of the worst value (a wall's mirror state: its interior trace)
+            k = next(k for k, v in enumerate(per_set) if v == best or v <= best + slack)
+            block = values[:, offsets[k]:offsets[k + 1]]
+            nan = torch.isnan(block).reshape(-1)
+            flat = int(nan.nonzero()[0, 0]) if bool(nan.any()) else int(block.reshape(-1).argmin())
+            entry, local = divmod(flat, block.shape[-1])
+            batch, column = _location(entry, batch_shape), offsets[k] + local
+            value = float(values[entry, column])
+        k = next(k for k in range(len(sets)) if offsets[k] <= column < offsets[k + 1])
+        where, side, group, states, x, ids, cells = sets[k]
+        p, point = divmod(column - offsets[k], states.shape[-2])
+        index = p if ids is None else int(ids[p])
+        cell = p if cells is None else int(cells[p])
+        report = AdmissibilityReport(quantity=quantity, value=value, where=where, index=index, cell=cell, side=side,
+                                     group=group, point=point, x=tuple(float(c) for c in x[p, point]), batch=batch,
+                                     time=float(t), stage=stage, minima=minima)
+        raise InadmissibleStateError(report)
+
+    # ------------------------------------------------------------------ #
     # projection, integrals, errors, h, time step
     # ------------------------------------------------------------------ #
     def project(self, fn, quadrature_order: Optional[int] = None) -> torch.Tensor:
@@ -3028,7 +3230,7 @@ class ConservationLaw(nn.Module):
         self._derived_put("h", h)
         return h
 
-    def time_step(self, u: torch.Tensor, t=0.0, cfl: float = 0.5) -> torch.Tensor:
+    def time_step(self, u: torch.Tensor, t=0.0, cfl: float = 0.5, *, check: bool = True) -> torch.Tensor:
         r"""A stable explicit time step, ``cfl · min_K h_K / ((p + 1)(p + D) λ_K)``, without gradients.
 
         ``λ_K`` is the largest of: at the facet quadrature points of the cell,
@@ -3055,6 +3257,26 @@ class ConservationLaw(nn.Module):
         largest artificial viscosity of the cell and of its facet neighbours,
         which bounds the stiffness across a facet where ``ε`` jumps.
 
+        A law that overrides :meth:`admissibility` (the compressible laws)
+        first checks ``u`` with :meth:`check_admissible` at the same points
+        (``check``, default ``True``): a wave speed of a state that is not
+        admissible (``sqrt(γ p / ρ)`` with a negative pressure) has no
+        meaning, and the step of such a state was NaN, or finite and
+        arbitrary when both the density and the pressure were negative.
+
+        Parameters
+        ----------
+        u : torch.Tensor
+            ``[..., n_dofs, C]``.
+        t : float or torch.Tensor, optional
+            The time.
+        cfl : float, optional
+            Positive, default 0.5.
+        check : bool, optional
+            Keyword-only: whether a law that overrides :meth:`admissibility`
+            checks ``u`` first (default ``True``; one host synchronisation,
+            on the states the step evaluates anyway).
+
         Returns
         -------
         torch.Tensor
@@ -3064,6 +3286,9 @@ class ConservationLaw(nn.Module):
 
         Raises
         ------
+        InadmissibleStateError
+            With ``check``, for a state that is not admissible (see
+            :meth:`check_admissible`).
         NotImplementedError
             If the class overrides neither ``max_speed`` nor ``cell_speed``
             (not required of a law with a physical viscous flux that overrides
@@ -3126,21 +3351,30 @@ class ConservationLaw(nn.Module):
         if not cfl > 0:
             raise ValueError(f"cfl must be positive, got {cfl}")
         u = self._check_state(u)
+        checking = bool(check) and self._overrides("admissibility")
+        if checking and _is_functorch(u):
+            raise RuntimeError(f"{type(self).__name__}.time_step checks the state and cannot run inside a torch.func "
+                               f"transform; pass check=False")
         with torch.no_grad():
             t = self._time(t)
             if self._n_cells == 0 or u.numel() == 0:
                 return torch.full((), math.inf, dtype=self.dtype, device=self.device)
+            states = None
+            if checking:                          # before any speed of the state: the points are shared with them
+                states = self._point_states(u, t)
+                self._admissibility_check(states, t, None)
             if not viscous:
-                lam = self._cell_speeds(u, t)                                 # [*batch, E]
+                lam = self._cell_speeds(u, t, states)                         # [*batch, E]
                 p, dim = self.degree, self.space.dim
                 dt = self._cell_size() / ((p + 1) * (p + dim) * lam)
                 return float(cfl) * dt.min()
-            with self._viscous_scope(u, t) as context:
-                nu = self._cell_diffusivities(u, t, context)                  # [*batch, E]
+            uq = _pick(states, "cell") if states is not None and self.shock_capturing is not None else None
+            with self._viscous_scope(u, t, uq) as context:
+                nu = self._cell_diffusivities(u, t, context, states)          # [*batch, E]
                 epsilon = self._context_epsilon(context)
                 if epsilon is not None:                                       # ν_K + ε̃_K
                     nu = nu + torch.maximum(epsilon, _neighbour_max(epsilon, self._neighbour_table()))
-                lam = self._cell_speeds(u, t) if speeds else None
+                lam = self._cell_speeds(u, t, states) if speeds else None
             p, dim = self.degree, self.space.dim
             s = (p + 1) * (p + dim) / self._cell_size()                       # [E]
             factor = float(self.viscous_step_factor) * max(1.0, self.viscous_penalty / (dim + 1))
@@ -3149,15 +3383,24 @@ class ConservationLaw(nn.Module):
                 rate = lam * s + rate
             return float(cfl) * (1 / rate).min()
 
-    def _cell_diffusivities(self, u: torch.Tensor, t: torch.Tensor, context) -> torch.Tensor:
+    def _cell_diffusivities(self, u: torch.Tensor, t: torch.Tensor, context, states=None) -> torch.Tensor:
         """``ν_K`` of :meth:`time_step`, ``[*batch, E]``: the largest diffusivity at the points of each cell.
 
         Zero without a physical viscous flux (:meth:`_has_physical_viscous`).
+        ``states``: the point sets of :meth:`_point_states` when the caller
+        has them (else evaluated here).
         """
         if not self._has_physical_viscous():
             return u.new_zeros(tuple(u.shape[:-2]) + (self._n_cells,))
         ev = self.evaluator
-        nu = self._call_diffusivity(self._cell_state(u), ev.x, t, None, context).amax(-1)   # [*batch, E]
+        given = states is not None
+
+        def state(where, side=None, group=None):
+            return _pick(states, where, side, group) if given else None
+
+        uq = state("cell")
+        uq = self._cell_state(u) if uq is None else uq
+        nu = self._call_diffusivity(uq, ev.x, t, None, context).amax(-1)  # [*batch, E]
 
         def into_cells(nu, cells, s):
             return nu.scatter_reduce(-1, cells.expand(s.shape), s, reduce="amax", include_self=True)
@@ -3167,25 +3410,37 @@ class ConservationLaw(nn.Module):
         if tr.facets.shape[0]:
             x = tr.x
             minus, plus = tr.cells("minus"), tr.cells("plus")
-            s = torch.maximum(self._call_diffusivity(self._on_side(tr, ut, "minus"), x, t, minus, context),
-                              self._call_diffusivity(self._on_side(tr, ut, "plus"), x, t, plus, context))
+            um, up = state("interior facet", "minus"), state("interior facet", "plus")
+            um = self._on_side(tr, ut, "minus") if um is None else um
+            up = self._on_side(tr, ut, "plus") if up is None else up
+            s = torch.maximum(self._call_diffusivity(um, x, t, minus, context),
+                              self._call_diffusivity(up, x, t, plus, context))
             s = s.amax(-1)                                                    # [*batch, F]
             nu = into_cells(into_cells(nu, minus, s), plus, s)
         for name, trb in zip(self._boundary_names, self._boundary_traces):
             if not trb.facets.shape[0]:
                 continue
             n, x, cells = trb.normal, trb.x, trb.cells("minus")
-            um = self._on_side(trb, ut, "minus")
-            ub = self._call_viscous_boundary_state(name, um, n, x, t)
+            um = state("boundary facet", None, name)
+            um = self._on_side(trb, ut, "minus") if um is None else um
+            ub = state("viscous exterior state", None, name)
+            ub = self._call_viscous_boundary_state(name, um, n, x, t) if ub is None else ub
             s = torch.maximum(self._call_diffusivity(um, x, t, cells, context),
                               self._call_diffusivity(ub, x, t, cells, context))
             nu = into_cells(nu, cells, s.amax(-1))
         return nu
 
-    def _cell_speeds(self, u: torch.Tensor, t: torch.Tensor) -> torch.Tensor:
-        """``λ_K`` of :meth:`time_step`, ``[*batch, E]``."""
+    def _cell_speeds(self, u: torch.Tensor, t: torch.Tensor, states=None) -> torch.Tensor:
+        """``λ_K`` of :meth:`time_step`, ``[*batch, E]``; ``states`` as in :meth:`_cell_diffusivities`."""
         ev = self.evaluator
-        lam = self._call_cell_speed(self._cell_state(u), ev.x, t).amax(-1)       # [*batch, E]
+        given = states is not None
+
+        def state(where, side=None, group=None):
+            return _pick(states, where, side, group) if given else None
+
+        uq = state("cell")
+        uq = self._cell_state(u) if uq is None else uq
+        lam = self._call_cell_speed(uq, ev.x, t).amax(-1)                    # [*batch, E]
         by_direction = self._overrides("max_speed")
 
         def speed(v, n, x):
@@ -3200,18 +3455,23 @@ class ConservationLaw(nn.Module):
         tr = self.interior
         if tr.facets.shape[0]:
             n, x = tr.normal, tr.x
-            s = torch.maximum(speed(self._on_side(tr, ut, "minus"), n, x),
-                              speed(self._on_side(tr, ut, "plus"), n, x)).amax(-1)      # [*batch, F]
+            um, up = state("interior facet", "minus"), state("interior facet", "plus")
+            um = self._on_side(tr, ut, "minus") if um is None else um
+            up = self._on_side(tr, ut, "plus") if up is None else up
+            s = torch.maximum(speed(um, n, x), speed(up, n, x)).amax(-1)                 # [*batch, F]
             lam = into_cells(into_cells(lam, tr.cells("minus"), s), tr.cells("plus"), s)
         exterior = self._overrides("boundary_state") and not self._overrides("boundary_flux")
         for name, trb in zip(self._boundary_names, self._boundary_traces):
             if not trb.facets.shape[0]:
                 continue
             n, x = trb.normal, trb.x
-            um = self._on_side(trb, ut, "minus")
+            um = state("boundary facet", None, name)
+            um = self._on_side(trb, ut, "minus") if um is None else um
             s = speed(um, n, x)
             if exterior:
-                s = torch.maximum(s, speed(self._call_boundary_state(name, um, n, x, t), n, x))
+                ub = state("exterior state", None, name)
+                ub = self._call_boundary_state(name, um, n, x, t) if ub is None else ub
+                s = torch.maximum(s, speed(ub, n, x))
             lam = into_cells(lam, trb.cells("minus"), s.amax(-1))
         return lam
 

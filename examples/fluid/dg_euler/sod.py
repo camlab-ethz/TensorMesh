@@ -18,33 +18,43 @@ triangles, built from connectivity:
   squares, the ends follow the cells.
 
 The initial state is constant per cell: the cell means of the Riemann data
-smoothed over half a cell (``tanh`` profiles of density and pressure). A
-jump that lies on facets is invisible to the smoothness sensor at ``t =
-0`` (constant cells), and at ``p = 1`` the first step of the unlimited DG
-scheme then drives the pressure of the next cell negative before any
-viscosity acts; the ``L2`` projection of the sharp step over- and
-undershoots in the cells it cuts (negative energy at ``p = 2``). The long
-sides are slip walls (``"wall"``), the ends have the initial left and
-right states as exterior states, HLLC, ``"DG"`` of degree 1 or 2,
-:class:`~tensormesh.ode.SSPRK3` with :meth:`ConservationLaw.time_step` at
-``cfl = 0.5``, and :class:`~tensormesh.dg.ArtificialViscosity` with its
-defaults (density sensor, one neighbour sweep). Before ``t = 0.2`` no wave
-reaches the ends.
+smoothed over half a cell (``tanh`` profiles of density and pressure;
+``start="smoothed"``, the default), or of the Riemann data themselves
+(``start="sharp"``). A jump that lies on facets (``"sharp"`` on the aligned
+strip) is invisible to the smoothness sensor at ``t = 0`` (constant cells),
+and at ``p = 1`` the first step of the unlimited DG scheme then drives the
+pressure on the facets next to the jump negative before any viscosity acts;
+the ``L2`` projection of the sharp step over- and undershoots in the cells
+it cuts (negative energy at ``p = 2``). The long sides are slip walls
+(``"wall"``), the ends have the initial left and right states as exterior
+states, HLLC, ``"DG"`` of degree 1 or 2, :class:`~tensormesh.ode.SSPRK3`
+with :meth:`ConservationLaw.time_step` at ``cfl = 0.5``, and
+:class:`~tensormesh.dg.ArtificialViscosity` with its defaults (density
+sensor, one neighbour sweep). Before ``t = 0.2`` no wave reaches the ends.
 
-``run(n, degree)`` returns the ``L1`` errors of density, velocity and
-pressure per unit length of the strip (the mean of ``|q_h − q|`` over the
-strip of length 1), the oscillations of the profiles along the strip (the
-total variation in excess of the exact one, halved; zero for monotone
-profiles), the over- and undershoots of the profiles, the smallest density
-and pressure at the quadrature points over the whole run, the number of
-steps and the mean reduction of the time step by the artificial viscosity.
-``main()`` prints them for three meshes and both degrees, aligned and
-rotated, with the observed orders of the ``L1`` errors.
+Every stage value of every step is checked by
+:class:`~tensormesh.dg.AdmissibilityCheck` (the stage hook of the
+integrator): positive density and pressure at every point the residual
+evaluates, the cell quadrature points, both sides of every facet and the
+exterior states. A run that leaves that set stops there, before a NaN can
+appear, and reports the time it reached and where it failed.
+
+``run(n, degree)`` returns the time reached and the report of a failure,
+the ``L1`` errors of density, velocity and pressure per unit length of the
+strip (the mean of ``|q_h − q|`` over the strip of length 1, at the time
+reached), the oscillations of the profiles along the strip (the total
+variation in excess of the exact one, halved; zero for monotone profiles),
+the over- and undershoots of the profiles, the smallest density and
+pressure over the whole run at every point the residual evaluates, the
+number of steps and the mean reduction of the time step by the artificial
+viscosity. ``main()`` prints them for three meshes and both degrees,
+aligned and rotated, with the observed orders of the ``L1`` errors.
 
 Usage::
 
     python sod.py                    # CPU
     python sod.py --device cuda
+    python sod.py --start sharp --meshes 16 --degrees 1 2
 """
 import argparse
 import math
@@ -60,7 +70,8 @@ import torch
 sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), "../../..")))
 
 from tensormesh import Mesh                                             # noqa: E402
-from tensormesh.dg import ArtificialViscosity, CompressibleEuler        # noqa: E402
+from tensormesh.dg import (AdmissibilityCheck, ArtificialViscosity, CompressibleEuler,  # noqa: E402
+                           InadmissibleStateError)
 from tensormesh.ode import SSPRK3                                       # noqa: E402
 from tensormesh.space import FunctionSpace                              # noqa: E402
 
@@ -253,7 +264,10 @@ def _profiles(law, u, e_s, n, t):
     s = (x * es).sum(-1)
     rho, v, p = CompressibleEuler.primitive(ev.value(u.movedim(-1, -2)).movedim(-3, -1).detach(), law.gamma)
     q_h = torch.stack([rho, (v * es).sum(-1), p], -1).cpu().double()      # [E, Q, 3]
-    xi = ((s - DIAPHRAGM) / t).cpu().double()
+    if t > 0:
+        xi = ((s - DIAPHRAGM) / t).cpu().double()
+    else:                                                                # the Riemann data at t = 0
+        xi = torch.where(s < DIAPHRAGM, -math.inf, math.inf).cpu().double()
     rho_e, u_e, p_e = exact_solution(xi)
     q_e = torch.stack([rho_e, u_e, p_e], -1)
     w = jxw.cpu().double()
@@ -277,7 +291,7 @@ def _profiles(law, u, e_s, n, t):
 
 
 def run(n: int, degree: int, rotated: bool = False, t_end: float = T_END, cfl: float = 0.5, rows: int = 2,
-        shock_capturing=True, device="cpu") -> dict:
+        shock_capturing=True, start: str = "smoothed", device="cpu") -> dict:
     r"""Sod's shock tube on a strip of ``n`` squares per unit length with ``"DG"`` of the given degree.
 
     Parameters
@@ -286,17 +300,26 @@ def run(n: int, degree: int, rotated: bool = False, t_end: float = T_END, cfl: f
         ``True`` (default): :class:`~tensormesh.dg.ArtificialViscosity` with
         its defaults; ``False``: none (the scheme then oscillates and may
         break down); or an instance.
+    start : str
+        ``"smoothed"`` (default): the cell means of the Riemann data
+        smoothed over half a cell; ``"sharp"``: the cell means of the
+        Riemann data.
 
     Returns
     -------
     dict
-        ``{"l1": tensor [3]`` (density, velocity along the strip, pressure;
-        per unit length), ``"oscillation", "overshoot", "undershoot":
-        tensor [3]`` (of the profiles along the strip, half-cell bins),
-        ``"min_density", "min_pressure": float`` (over the run, at the
-        quadrature points), ``"steps": int, "n_dofs": int, "dt_reduction":
-        float`` (the mean of the time step without shock capturing over the
-        one with it), ``"seconds": float}``; float64 on the CPU.
+        ``{"time": float`` (the time reached: ``t_end``, or the end of the
+        last step that stayed admissible), ``"failure"``
+        (:class:`~tensormesh.dg.AdmissibilityReport` of the stage value that
+        stopped the run, or ``None``), ``"l1": tensor [3]`` (density,
+        velocity along the strip, pressure; per unit length, at the time
+        reached), ``"oscillation", "overshoot", "undershoot": tensor [3]``
+        (of the profiles along the strip, half-cell bins), ``"min_density",
+        "min_pressure": float`` (over every stage value of the run that was
+        admissible, at every point the residual evaluates), ``"steps": int,
+        "n_dofs": int, "dt_reduction": float`` (the mean of the time step
+        without shock capturing over the one with it), ``"seconds":
+        float}``; float64 on the CPU.
     """
     mesh, e_s, width = strip_mesh(n, rows, rotated)
     space = FunctionSpace(mesh, "DG", degree)
@@ -313,59 +336,58 @@ def run(n: int, degree: int, rotated: bool = False, t_end: float = T_END, cfl: f
         rho = RIGHT[0] + (LEFT[0] - RIGHT[0]) * w
         p = RIGHT[2] + (LEFT[2] - RIGHT[2]) * w
         return CompressibleEuler.conservative(rho, torch.zeros_like(x), p, GAMMA)
+    if start not in ("smoothed", "sharp"):
+        raise ValueError(f"start must be 'smoothed' or 'sharp', got {start!r}")
     av = ArtificialViscosity() if shock_capturing is True else (shock_capturing or None)
     common = dict(gamma=GAMMA, riemann="hllc", boundary=_groups(mesh, e_s, width),
                   conditions={"walls": "wall", "ends": initial})
     law = CompressibleEuler.from_space(space, shock_capturing=av, **common).to(device)
     plain = CompressibleEuler.from_space(space, **common).to(device)
-    ev = law.evaluator
-    u = cell_means(law, law.project(smoothed))
-    stepper = SSPRK3(lambda t, u: law.rhs(u, t))
-
-    def minima(u):
-        rho, _, p = CompressibleEuler.primitive(ev.value(u.movedim(-1, -2)).movedim(-3, -1), law.gamma)
-        return float(rho.min()), float(p.min())
-    rho_min, p_min = minima(u)
-    t, steps, ratio = 0.0, 0, 0.0
-    start = time.perf_counter()
-    while t_end - t > 1e-12 * t_end:
-        dt = float(law.time_step(u, t, cfl))
-        ratio += float(plain.time_step(u, t, cfl)) / dt
-        dt = min(dt, t_end - t)
-        u = stepper.step(t, u, dt)
-        t += dt
-        steps += 1
-        r, q = minima(u)
-        rho_min, p_min = min(rho_min, r), min(p_min, q)
-        if not (math.isfinite(r) and math.isfinite(q)):
-            break
-    seconds = time.perf_counter() - start
-    out = _profiles(law, u, e_s, n, t_end)
-    out.update(min_density=rho_min, min_pressure=p_min, steps=steps, n_dofs=law.n_dofs,
+    u = cell_means(law, law.project(smoothed if start == "smoothed" else initial))
+    check = AdmissibilityCheck(law)                  # every stage value, at every point the residual evaluates
+    stepper = SSPRK3(lambda t, u: law.rhs(u, t), stage_hook=check)
+    t, steps, ratio, failure = 0.0, 0, 0.0, None
+    clock = time.perf_counter()
+    try:
+        while t_end - t > 1e-12 * t_end:
+            dt = float(law.time_step(u, t, cfl))
+            ratio += float(plain.time_step(u, t, cfl, check=False)) / dt      # u was checked by the hook
+            dt = min(dt, t_end - t)
+            u = stepper.step(t, u, dt)
+            t += dt
+            steps += 1
+    except InadmissibleStateError as error:          # a stage value left the admissible set: stop there
+        failure = error.report
+    seconds = time.perf_counter() - clock
+    out = _profiles(law, u, e_s, n, t)
+    out.update(time=t, failure=failure, min_density=check.minima.get("density", math.nan),
+               min_pressure=check.minima.get("pressure", math.nan), steps=steps, n_dofs=law.n_dofs,
                dt_reduction=ratio / max(steps, 1), seconds=seconds)
     return out
 
 
-def main(meshes=(50, 100, 200), degrees=(1, 2), device="cpu") -> None:
+def main(meshes=(50, 100, 200), degrees=(1, 2), start="smoothed", device="cpu") -> None:
     p, u, rl, rr = star_state()
     print(f"Sod, gamma = {GAMMA}, t = {T_END}: star region p* = {p:.5f}, u* = {u:.5f}, rho*L = {rl:.5f}, "
-          f"rho*R = {rr:.5f}; HLLC, SSPRK3, cfl 0.5, ArtificialViscosity defaults, {device}")
+          f"rho*R = {rr:.5f}; HLLC, SSPRK3, cfl 0.5, ArtificialViscosity defaults, {start} start, {device}")
     for rotated in (False, True):
         for degree in degrees:
             previous = None
             for n in meshes:
-                out = run(n, degree, rotated=rotated, device=device)
+                out = run(n, degree, rotated=rotated, start=start, device=device)
                 l1 = out["l1"]
-                line = (f"{'rotated' if rotated else 'aligned'} p = {degree} n = {n:3d}  steps = {out['steps']:6d}  "
-                        f"L1 rho {l1[0]:.3e} u {l1[1]:.3e} p {l1[2]:.3e}  osc rho {out['oscillation'][0]:.1e} "
-                        f"u {out['oscillation'][1]:.1e} p {out['oscillation'][2]:.1e}  "
-                        f"min rho {out['min_density']:.3f} min p {out['min_pressure']:.3f}  "
-                        f"dt / {out['dt_reduction']:.1f}")
-                if previous is not None:
+                line = (f"{'rotated' if rotated else 'aligned'} p = {degree} n = {n:3d}  t = {out['time']:.4g}  "
+                        f"steps = {out['steps']:6d}  L1 rho {l1[0]:.3e} u {l1[1]:.3e} p {l1[2]:.3e}  "
+                        f"osc rho {out['oscillation'][0]:.1e} u {out['oscillation'][1]:.1e} "
+                        f"p {out['oscillation'][2]:.1e}  min rho {out['min_density']:.3f} "
+                        f"min p {out['min_pressure']:.3f}  dt / {out['dt_reduction']:.1f}")
+                if out["failure"] is None and previous is not None:
                     rates = torch.log(previous[1] / l1) / math.log(n / previous[0])
                     line += "  orders " + " ".join(f"{r:.2f}" for r in rates.tolist())
                 print(f"{line}  ({out['seconds']:.0f} s)", flush=True)
-                previous = (n, l1)
+                if out["failure"] is not None:
+                    print(f"    stopped: {out['failure'].message()}", flush=True)
+                previous = (n, l1) if out["failure"] is None else None
 
 
 if __name__ == "__main__":
@@ -373,5 +395,6 @@ if __name__ == "__main__":
     parser.add_argument("--device", default="cpu")
     parser.add_argument("--meshes", type=int, nargs="+", default=[50, 100, 200])
     parser.add_argument("--degrees", type=int, nargs="+", default=[1, 2])
+    parser.add_argument("--start", choices=["smoothed", "sharp"], default="smoothed")
     args = parser.parse_args()
-    main(meshes=tuple(args.meshes), degrees=tuple(args.degrees), device=args.device)
+    main(meshes=tuple(args.meshes), degrees=tuple(args.degrees), start=args.start, device=args.device)

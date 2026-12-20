@@ -302,18 +302,25 @@ class ArtificialViscosity(nn.Module):
     ``2``, with the pressure negative at facet points of compressed cells at
     the stagnation corner. Halving the time step does not help, and without
     shock capturing it fails at nearly the same time; such problems need a
-    positivity limiter.
+    positivity limiter. Such a failure is reported where it happens:
+    :meth:`ConservationLaw.time_step` of a compressible law checks its state
+    at every point the residual evaluates (by default), and
+    :class:`~tensormesh.dg.AdmissibilityCheck` checks every stage value of
+    a step.
 
     *Discontinuous initial data.* The sensor works inside cells: a jump that
     lies on facets (cells constant at ``t = 0``) is invisible to it until the
     solution has moved into the cells, and at a jump of the strength of
     Sod's problem the first step of an unlimited DG scheme drives the
-    pressure at the far node of the next cell negative at ``p = 1`` before
-    any viscosity can act (measured: failure at the second step, with and
-    without shock capturing, also with twenty steps at ``cfl = 0.05``
-    first). Start such problems from data smoothed over about a cell (the
-    examples of ``examples/fluid/dg_euler/`` use the cell means of a
-    ``tanh`` profile, or of the Riemann data where they cut cells).
+    pressure on the facets next to the jump negative at ``p = 1`` before
+    any viscosity can act, while it stays positive at the cell quadrature
+    points (measured on 16 cells per unit length: ``-0.035`` on the walls,
+    ``-0.028`` on interior facets; the time step of the next step was NaN,
+    with and without shock capturing, also with twenty steps at ``cfl =
+    0.05`` first; the admissibility check now stops the first step there).
+    Start such problems from data smoothed over about a cell (the examples
+    of ``examples/fluid/dg_euler/`` use the cell means of a ``tanh``
+    profile, or of the Riemann data where they cut cells).
 
     *Calibration* (all with :class:`~tensormesh.ode.SSPRK3`, HLLC and the
     density sensor). The threshold offset ``c_s = 1.4``

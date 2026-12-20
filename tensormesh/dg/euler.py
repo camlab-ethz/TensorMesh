@@ -250,6 +250,17 @@ class CompressibleEuler(ConservationLaw):
         c2 = self.gamma * p / rho
         return torch.sqrt((v * v).sum(-1) + 1e-12 * c2) + torch.sqrt(c2)
 
+    def admissibility(self, u, x, t):
+        r"""``{"density": ρ, "pressure": p}``: an admissible state has both positive (and is finite).
+
+        Checked at every point the residual evaluates by
+        :meth:`~tensormesh.dg.ConservationLaw.check_admissible`,
+        :class:`~tensormesh.dg.AdmissibilityCheck` and
+        :meth:`~tensormesh.dg.ConservationLaw.time_step`.
+        """
+        rho, v, p = self.primitive(u, self.gamma)
+        return {"density": rho, "pressure": p}
+
     def _named_indicator(self, name, u):
         r"""The named sensors of shock capturing: ``"density"``, ``"pressure"``, ``"density_pressure"`` (``ρ p``)."""
         if name == "density":

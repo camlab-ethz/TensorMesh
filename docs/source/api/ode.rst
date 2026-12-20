@@ -44,6 +44,12 @@ Base classes
     :members:
     :show-inheritance:
 
+Stage hooks
+-----------
+
+.. automodule:: tensormesh.ode.stages
+    :members: Stage, call_stage_hook, check_stage_hook
+
 Built-in schemes
 ----------------
 
