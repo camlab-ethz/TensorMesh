@@ -1,9 +1,8 @@
-"""Tests of ``Mesh.make_periodic`` (unit 7a): matching, tolerances, the geometric checks G1 and G2.
+"""Tests of ``Mesh.make_periodic``: matching, tolerances, the geometric checks G1 and G2.
 
-Specification: ``periodic-topology-design.md`` (draft 4), section 2.1 (``make_periodic``), 4 item 2, with
-the changes of 7.2 to 7.8 and 8.1 to 8.6. Written from the specification only. The expected
+The expected
 identification comes from grid indices (structured boxes) or from my own quadratic matcher with the exact
-float64 predicate of 8.2 (``_periodic_reference.expected_make_periodic``); G1 and G2 have brute-force
+float64 predicate (``_periodic_reference.expected_make_periodic``); G1 and G2 have brute-force
 references too (``g1_reference``, ``g2_reference``), self-tested below on every construction used, so that a
 test that fails points at the feature, not at a construction.
 
@@ -42,11 +41,11 @@ from tensormesh import Mesh  # noqa: E402
 needs_periodic = P.needs_periodic
 needs_cuda = P.needs_cuda
 F64 = torch.float64
-#: the warning of 8.1 ("boundary facets lie entirely on a periodic side and were not glued: ..."); matched
+#: the warning ("boundary facets lie entirely on a periodic side and were not glued: ..."); matched
 #: loosely, so that its wording may vary, and so that unrelated UserWarnings (torch) are not taken for it
 G2_MESSAGE = r"(?i)periodic|glue"
-#: 9.3: errors of make_periodic start with "make_periodic:" and name "translation without any pair" where that is
-#: the cause; errors of C0 to T4b start with "invalid point identification:"
+#: errors of make_periodic start with "make_periodic:" and name "translation without any pair" where that is
+#: the cause; errors of the validity checks of an identification start with "invalid point identification:"
 NO_PAIR = r"(?s)^make_periodic:.*translation without any pair"
 CHECK_ERROR = r"^(invalid point identification|make_periodic):"
 
@@ -155,7 +154,7 @@ def test_reference_g1_on_the_constructions():
 
 
 def test_reference_g2_on_the_constructions():
-    """Two-sided (7.5) and one-sided (draft 2) rules on the meshes of the G2 tests."""
+    """Two-sided and one-sided rules on the meshes of the G2 tests."""
     cases = {"flipped-diagonal": P.g2_box(*P.FLIPPED_DIAGONAL), "mismatched-patch": P.g2_box(*P.MISMATCHED_PATCH),
              "vnose": P.vnose_mesh(), "multilobe": P.multilobe_channel(), "wavy": P.wavy_channel(),
              "two-of-three": (P.box(3, (3, 3, 3), seed=7), ([3.0, 0, 0], [0, 3.0, 0]))}
@@ -174,11 +173,11 @@ def test_reference_g2_on_the_constructions():
         two, one = P.g2_reference(Q, pairs)
         assert len(two) == expect_two[name], (name, two)
         if name == "vnose":
-            assert len(one) == 1, one          # the one-sided rule of draft 2 flags the wall (0,1)-(0,3)
+            assert len(one) == 1, one          # the one-sided rule flags the wall (0,1)-(0,3)
 
 
 # ======================================================================================
-# matching: equality with grid indices, displaced and straddling points (4 item 2, 7.2, 8.2)
+# matching: equality with grid indices, displaced and straddling points
 # ======================================================================================
 @needs_periodic
 @pytest.mark.parametrize("name", sorted(BOXES))
@@ -251,7 +250,7 @@ def test_points_displaced_by_less_than_the_tolerance(name):
 def test_points_straddling_any_grid_of_width_tol_or_2tol(name, tol):
     """Pairs whose mismatch is 0.9 tol in every coordinate, at random positions over 0.02 (far more than
     tol or 2 tol): whatever the origin of a grid of width tol or 2 tol, many pairs straddle a bin boundary.
-    A matcher without neighbour lookup misses them; the design's matcher finds every one."""
+    A matcher without neighbour lookup misses them; a KD-tree matcher finds every one."""
     D, n, order, periodic, seed, _ = BOXES[name]
     b, rep, T = fresh_box(name)
     rng = np.random.default_rng(seed + 1)
@@ -318,7 +317,7 @@ def _strip_with_sides(x_left, x_right, ny=3):
 
 @needs_periodic
 def test_a_mismatch_of_exactly_tol_is_matched():
-    """|x_j - x_i - a|_inf <= tol includes equality (8.2: no distance_upper_bound, which is a strict bound in
+    """|x_j - x_i - a|_inf <= tol includes equality (no distance_upper_bound, which is a strict bound in
     SciPy): every pair of a side moved by exactly tol = 2^-10 in y (exact in binary) is matched."""
     tol = 2.0 ** -10
     b, ids = _strip_with_sides(0.0, 1.0)
@@ -334,7 +333,7 @@ def test_a_mismatch_of_exactly_tol_is_matched():
 
 @needs_periodic
 def test_the_decision_uses_the_symmetric_float64_predicate():
-    """The third review's case: x_i = 2^-53, x_j = 1 - 2^-40, a = 1, tol = 2^-40. The predicate of 8.2,
+    """The case x_i = 2^-53, x_j = 1 - 2^-40, a = 1, tol = 2^-40. The predicate of make_periodic,
     max_d |(x_j - x_i)_d - a_d| <= tol in float64, gives 2^-40 + 2^-53 > tol in both directions, so no
     pair (and make_periodic raises 'translation without any pair'); a forward query distance
     |x_j - fl(x_i + a)| = 2^-40 would match it."""
@@ -370,7 +369,7 @@ def test_default_tolerance_is_eps_three_quarters_times_scale():
 
 
 # ======================================================================================
-# matching errors (2.1, 7.3, 8.5, 8.6)
+# matching errors
 # ======================================================================================
 @needs_periodic
 def test_tolerance_too_small_for_a_whole_side():
@@ -391,7 +390,8 @@ def test_tolerance_too_small_for_a_whole_side():
 @pytest.mark.parametrize("D", [2, 3])
 def test_tolerance_too_small_isolates_matched_corners(D):
     """Every point of the side x = L except the box corners moved by 3 tol: only the corners match, no
-    facet is glued, and T4a rejects the classes."""
+    facet is glued, and the check that the corners of a class are connected through glued facets rejects the
+    classes."""
     name = "tri-x-45" if D == 2 else "tet-xy"
     _, n, _, periodic, _, _ = BOXES[name]
     b, rep, T = fresh_box(name)
@@ -472,7 +472,7 @@ def test_translation_without_any_pair(a):
 @needs_periodic
 def test_translation_pairing_only_higher_order_nodes():
     """[2.5, 0.5] on a triangle6 grid of [0, 3]^2 pairs two mid-edge nodes and no corner: 'translation
-    without any pair' (corners only are candidates, 7.2)."""
+    without any pair' (corners only are candidates)."""
     coords, cells, index = P.grid(2, (3, 3))
     b = P.build(2, 2, coords, cells, seed=9, index=index)
     with pytest.raises(ValueError, match=NO_PAIR):
@@ -492,7 +492,7 @@ def test_translation_not_larger_than_twice_the_tolerance():
 
 
 # ======================================================================================
-# G1 (7.4, 7.8, 8.6)
+# G1
 # ======================================================================================
 @needs_periodic
 def test_g1_wall_facets_paired_by_different_translations():
@@ -552,8 +552,9 @@ def swapped_edge_nodes(D):
 @needs_periodic
 @pytest.mark.parametrize("D", [2, 3])
 def test_g1_swapped_edge_nodes_on_order_3_facets(D):
-    """One cell lists the two nodes of an edge on a glued side in swapped order (the mesh constructor warns,
-    7.8): the copies of that facet are not translates at the order-3 lattice (G1, position)."""
+    """One cell lists the two nodes of an edge on a glued side in swapped order (the mesh constructor warns): the
+    copies of that facet are not translates at the order-3 lattice (the geometric check G1 of glued facets fails
+    on their position)."""
     m, rep, _ = swapped_edge_nodes(D)
     T = [[3.0, 0.0]] if D == 2 else [[3.0, 0.0, 0.0]]
     with pytest.raises(ValueError):
@@ -599,7 +600,7 @@ def test_g1_curved_facet_whose_copy_is_not_a_translate():
 
 
 # ======================================================================================
-# G2 (7.5, 8.1, 8.6) and the valid meshes of 7.8
+# G2 and the valid meshes
 # ======================================================================================
 def _expected(b, T, tol=None):
     tol = P.default_tol(b.points, F64) if tol is None else tol
@@ -626,8 +627,8 @@ def test_g2_warns_for_differently_triangulated_sides(flipped):
 @needs_periodic
 def test_g2_two_sided_obstacle_on_the_periodic_boundary_does_not_warn():
     """The 2-D obstacle whose back edge lies on the periodic boundary: the wall facet (0,1)-(0,3) has both
-    corners matched, but the partners lie on no -a-matched facet; the two-sided rule of 7.5 flags nothing,
-    so there is no warning (the one-sided rule of draft 2 would warn)."""
+    corners matched, but the partners lie on no -a-matched facet; the two-sided rule flags nothing,
+    so there is no warning (a one-sided rule would warn)."""
     b, T = P.vnose_mesh()
     rep = _expected(b, T)
     with warnings.catch_warnings(record=True) as caught:
@@ -644,7 +645,7 @@ def test_g2_two_sided_obstacle_on_the_periodic_boundary_does_not_warn():
 def test_valid_meshes_of_7_8_pass(name):
     """A box periodic in two of three directions, a 3-D channel with wavy periodic sides and flat walls
     (order 1 and curved order 2), the multi-lobe channel and the 2-D obstacle array: no error (warnings
-    allowed, 8.6), and the map and the entities equal the references."""
+    allowed), and the map and the entities equal the references."""
     if name == "two-of-three":
         b, T = P.box(3, (3, 4, 3), seed=23), [[3.0, 0.0, 0.0], [0.0, 4.0, 0.0]]
     elif name == "wavy-channel":
@@ -664,7 +665,7 @@ def test_valid_meshes_of_7_8_pass(name):
 
 
 # ======================================================================================
-# input validation and the order of the checks (7.7, 7.8, 8.5, 8.6)
+# input validation and the order of the checks
 # ======================================================================================
 @needs_periodic
 @pytest.mark.parametrize("args, error", [
@@ -761,11 +762,12 @@ def test_make_periodic_on_unsupported_meshes(kind):
 
 @needs_periodic
 def test_tetrahedra_of_order_5_make_periodic_raises_identify_points_works(monkeypatch):
-    """9.4: make_periodic raises NotImplementedError on tetrahedra of order >= 5 (no slot table for G1, 8.7);
+    """make_periodic raises NotImplementedError on tetrahedra of order >= 5 (no node-slot table for the geometric
+    check of glued facets);
     identify_points, which reads the corners only, is not affected. A tetra56 Kuhn box 3 x 3 x 3 whose 52
     higher-order nodes per cell are placeholders. The mesh constructor's node-ordering check is bypassed while
-    the mesh is built: it calls Tetrahedron.get_basis(5), which raises IndexError on dev (the known defect of
-    8.7), so no tetra56 mesh can be built otherwise."""
+    the mesh is built: it calls Tetrahedron.get_basis(5), which raises IndexError (the reference nodes of
+    tetrahedra of order 5 and above are not available), so no tetra56 mesh can be built otherwise."""
     monkeypatch.setattr(Mesh, "check_node_ordering", lambda self, raise_on_error=True: {})
     n = (3, 3, 3)
     coords, cells, index = P.grid(3, n)
@@ -860,7 +862,7 @@ def test_g1_and_g2_on_cuda():
 
 
 # ======================================================================================
-# the large mesh: time and memory (4 item 2, 8.6)
+# the large mesh: time and memory
 # ======================================================================================
 _CHILD = textwrap.dedent(r"""
     import json, resource, sys, time
@@ -871,7 +873,7 @@ _CHILD = textwrap.dedent(r"""
     def strip(ny, width):
         # [0, width] x [0, ny], 3 x ny cells, two triangles each; ids j * 4 + i. width 3: unit squares; width
         # ny: a square of anisotropic cells, in which the +a queries of the side x = width (and the -a queries
-        # of x = 0) leave the box at l_inf distance width from every point of that side (9.1)
+        # of x = 0) leave the box at l_inf distance width from every point of that side
         i, j = np.meshgrid(np.arange(4), np.arange(ny + 1), indexing="xy")
         pts = np.stack([i.ravel() * (width / 3.0), j.ravel()], 1).astype(np.float64)
         pts[:, 0] = np.where(i.ravel() == 3, float(width), pts[:, 0])
@@ -923,7 +925,7 @@ def test_large_mesh_matcher_time_and_memory():
     tiny one (1e-30) give the identification; tol = 0.4 L (1.2) reaches the matcher and fails fast through
     the ambiguity check; tol = 0.5 L (1.5) fails at the |a|_inf <= 2 tol pre-check. The same connectivity
     stretched to the square [0, 50000]^2 (anisotropic cells), periodic in x: the queries of each side leave
-    the box at the same l_inf distance from every point of that side (9.1), default and tiny tolerance. Each
+    the box at the same l_inf distance from every point of that side, default and tiny tolerance. Each
     call within LARGE_SECONDS and LARGE_PEAK_MB of extra peak memory (a dense distance matrix would take
     80 GB); the time grows no faster than about linearly from a quarter of the size."""
     root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))

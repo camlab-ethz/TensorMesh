@@ -1,18 +1,18 @@
-"""My own references for the tests of unit 8a: multi-mode wave ports and bordered port systems.
+"""My own references for the tests of multi-mode wave ports with analytic profiles and bordered port systems.
 
-Specification: em-ports-pml design, 8a only: sections 1, 2, 9.1, 10, 11, 12 (precedence 12 > 11 > 10 > 9.1 > 2).
-Nothing here calls the 8a feature (``rectangular_modes``, ``MultiModeWavePort``, ``PortSystem``, ``structured_box``).
-What is used of TensorMesh is what the unit-8.0 references use (``Mesh``, ``mesh.entities``, the element tables,
-``FunctionSpace`` numbering, the hand-made assemblers of ``_reference.py``). Everything about the ports is mine:
+Nothing here calls the feature (``rectangular_modes``, ``MultiModeWavePort``, ``PortSystem``, ``structured_box``).
+What is used of TensorMesh is what the references of the normalised single-mode port use (``Mesh``, ``mesh.entities``,
+the element tables, ``FunctionSpace`` numbering, the hand-made assemblers of ``_reference.py``). Everything about the
+ports is mine:
 
-* the TE and TM profiles of a rectangle (9.1.2) and their norms ``norm_hint`` by a Gauss product rule, my own mode
-  enumeration (sorted by kc, ties within 1e-12 by TE before TM, then (m, n)); the admittances of 2.2 / 9.1.3;
+* the TE and TM profiles of a rectangle and their norms ``norm_hint`` by a Gauss product rule, my own mode
+  enumeration (sorted by kc, ties within 1e-12 by TE before TM, then (m, n)); the admittances;
 * guides built from connectivity (``_port_norm_reference.Guide``) and my own Kuhn box with cutouts (iris, step);
-* the dense multi-mode port (10.2, 11.3, 11.4): per-mode rim classification of 8.0 (7.3), intersected over the modes
-  (11.7); P, T over P, c_k and m_k from my facet geometry and basis; F = P minus the Dirichlet DOFs,
+* the dense multi-mode port: per-mode rim classification, intersected over the modes;
+  P, T over P, c_k and m_k from my facet geometry and basis; F = P minus the Dirichlet DOFs,
   G = C_F^T T_FF^-1 C_F, the equilibrated G^ and W_F = C^_F G^^-1/2 by my own symmetric eigendecomposition;
-* my own bordered solve (unscaled border: corner -1/d, d = gamma_k - gamma_r, a sparse LU) and the S-parameters of
-  10.4 / 12: S_(q,l),(p,k) = (t_(q,l) - delta) sqrt(gamma_(q,l)) / sqrt(gamma_(p,k)), t = W^T E.
+* my own bordered solve (unscaled border: corner -1/d, d = gamma_k - gamma_r, a sparse LU) and the S-parameters
+  S_(q,l),(p,k) = (t_(q,l) - delta) sqrt(gamma_(q,l)) / sqrt(gamma_(p,k)), t = W^T E.
 """
 import cmath
 import itertools
@@ -40,14 +40,14 @@ def k0_of(f):
 
 
 # ======================================================================================
-# modes of a rectangle (2.1, 9.1.2)
+# modes of a rectangle
 # ======================================================================================
 def te_profile(m, n, corner, u, v):
     return R.te_profile(m, n, corner, u, v)[0]
 
 
 def tm_profile(m, n, corner, u, v):
-    """e = (m/a) cos(m pi s/a) sin(n pi t/b) u^ + (n/b) sin(m pi s/a) cos(n pi t/b) v^ (9.1.2), any dtype of x."""
+    """e = (m/a) cos(m pi s/a) sin(n pi t/b) u^ + (n/b) sin(m pi s/a) cos(n pi t/b) v^, any dtype of x."""
     c0 = torch.as_tensor(corner, dtype=DT).reshape(3)
     u = torch.as_tensor(u, dtype=DT).reshape(3)
     v = torch.as_tensor(v, dtype=DT).reshape(3)
@@ -73,7 +73,7 @@ def kc_of(m, n, a, b):
 
 
 def norm_hint(kind, m, n, a, b):
-    """9.1.2: (ab/4)((m/a)^2 (1 + d_n0) + (n/b)^2 (1 + d_m0)) for TE, (ab/4)((m/a)^2 + (n/b)^2) for TM."""
+    """(ab/4)((m/a)^2 (1 + d_n0) + (n/b)^2 (1 + d_m0)) for TE, (ab/4)((m/a)^2 + (n/b)^2) for TM."""
     if kind == "TE":
         return (a * b / 4) * ((m / a) ** 2 * (1 + (n == 0)) + (n / b) ** 2 * (1 + (m == 0)))
     return (a * b / 4) * ((m / a) ** 2 + (n / b) ** 2)
@@ -94,8 +94,8 @@ def rectangle_rule(corner, u, v, n=24, cells=8):
 
 
 def my_modes(a, b, n_modes, kinds=("TE", "TM")):
-    """My enumeration of 2.1 / 9.1.2: [(kind, m, n, kc)] sorted by kc, ties within relative 1e-12 broken by TE
-    before TM, then (m, n)."""
+    """My enumeration of the TE_mn and TM_mn modes of the rectangle: [(kind, m, n, kc)] sorted by kc, ties within
+    relative 1e-12 broken by TE before TM, then (m, n)."""
     cand = []
     for m in range(n_modes + 1):
         for n in range(n_modes + 1):
@@ -116,7 +116,7 @@ def my_modes(a, b, n_modes, kinds=("TE", "TM")):
 
 
 def beta_of(k0, kc, eps=1.0, mu=1.0):
-    """beta = sqrt(eps mu k0^2 - kc^2) on the branch Im beta <= 0, Re beta >= 0 when Im beta = 0 (2.2)."""
+    """beta = sqrt(eps mu k0^2 - kc^2) on the branch Im beta <= 0, Re beta >= 0 when Im beta = 0."""
     z = complex(eps) * complex(mu) * k0 * k0 - kc * kc
     b = cmath.sqrt(z)
     if b.imag > 0 or (b.imag == 0 and b.real < 0):
@@ -125,7 +125,7 @@ def beta_of(k0, kc, eps=1.0, mu=1.0):
 
 
 def gamma_of(kind, k0, kc, eps=1.0, mu=1.0):
-    """TE: i beta / mu; TM: i k0^2 eps / beta (2.2)."""
+    """TE: i beta / mu; TM: i k0^2 eps / beta."""
     b = beta_of(k0, kc, eps, mu)
     if kind == "TE":
         return 1j * b / complex(mu)
@@ -133,7 +133,7 @@ def gamma_of(kind, k0, kc, eps=1.0, mu=1.0):
 
 
 def sqrt_gamma(g):
-    """The principal root of gamma + 0j (11.8): a -0.0 imaginary part never flips the branch."""
+    """The principal root of gamma + 0j: a -0.0 imaginary part never flips the branch."""
     g = complex(g)
     return cmath.sqrt(complex(g.real, g.imag + 0.0))
 
@@ -208,7 +208,7 @@ def layers(stops, h):
 
 
 # ======================================================================================
-# the dense multi-mode port (10.2, 11.3, 11.4, 11.7)
+# the dense multi-mode port
 # ======================================================================================
 def inv_sqrt(A):
     """A^-1/2 of a symmetric positive definite float64 matrix by my own eigendecomposition (numpy)."""
@@ -221,8 +221,8 @@ def inv_sqrt(A):
 class PortRef:
     """My dense reference of a multi-mode port on the numbering of ``V`` (one N1curl field at offset 0).
 
-    ``profiles``: callables; ``dirichlet``: None (per-mode rim classification of 8.0 intersected over the modes,
-    11.7), a bool [N] mask (the port's Dirichlet DOFs are its DOFs in the mask), or False; ``points``: other point
+    ``profiles``: callables; ``dirichlet``: None (per-mode rim classification intersected over the modes),
+    a bool [N] mask (the port's Dirichlet DOFs are its DOFs in the mask), or False; ``points``: other point
     coordinates than the mesh's (my own geometry at them). Attributes: P, D, F
     (bool [N]); idx (ids of P), free (ids of F); T [|P|, |P|]; T_FF, C_F [|F|, K]; c [N, K]; m [K]; G, Ghat, lam;
     W [N, K] (zero outside F); per-mode classifications ``rims``.
@@ -323,7 +323,7 @@ def orthonormality_defect(W, ref):
 
 
 # ======================================================================================
-# my bordered solve and S-parameters (10.4, 10.5, 12)
+# my bordered solve and S-parameters
 # ======================================================================================
 def system_solve(S, M, k0, pec, ports, eps_cell_scale=None):
     """My own solve of the multi-mode two- (or more-) port problem, every mode of every port driven once.

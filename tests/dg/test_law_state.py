@@ -1,7 +1,6 @@
 """State, batching, derivatives and devices of ``ConservationLaw`` and the ready-made laws.
 
-Specification: section 2.2 (the state, the nn.Module rules, update_points, caches, load_state_dict),
-section 2.3 (parameters), section 9 items 4, 5, 8 and 13, and test 11 of section 5: batched states equal a
+The state, the nn.Module rules, update_points, caches, load_state_dict and parameters: batched states equal a
 loop; gradients of a scalar function of rhs with respect to the state, to parameters of the flux (gamma,
 the velocity: a tensor that requires grad and an nn.Parameter) and to the points against directional
 finite differences; a double backward away from the kinks of the fluxes; float32; CUDA (guarded);
@@ -66,7 +65,7 @@ def direction_avoiding(mesh, candidates):
 # ======================================================================================
 # batches
 # ======================================================================================
-# catches (2.2, test 11): batch dimensions mixed with the DOF or component axes, user functions called with
+# catches: batch dimensions mixed with the DOF or component axes, user functions called with
 # the batch flattened wrongly, a mass or a time step over the batch done wrongly: residual, rhs, mass,
 # mass_inverse, integral and error of a [2, 3, n_dofs, C] state equal the loop over the batch; time_step is
 # the minimum over it
@@ -125,7 +124,7 @@ def _check_second(J, x, d, eps=1e-5, rtol=1e-5, what=""):
     assert abs(got - fd) <= rtol * max(1.0, abs(fd)), "%s: second derivative %.10g, FD %.10g" % (what, got, fd)
 
 
-# catches (test 11): a rhs that is not differentiable in the state (a detached flux, a non-differentiable
+# catches: a rhs that is not differentiable in the state (a detached flux, a non-differentiable
 # scatter, values recomputed without a graph) or whose second derivative is wrong: directional first and
 # second derivatives of sum(w rhs(u)) match finite differences for the scalar law, Euler with both Riemann
 # solvers (states with a uniform flow whose |v . n| stays away from zero, subsonic, away from the kinks of
@@ -159,7 +158,7 @@ def test_derivatives_with_respect_to_the_state(which):
     _check_second(J, U, d, what="d2/du2 (%s)" % which)
 
 
-# catches (2.3, test 11): parameters detached -- gamma or the velocity kept as Python floats, converted with
+# catches: parameters detached -- gamma or the velocity kept as Python floats, converted with
 # detach(), copied into a buffer that loses the graph -- and not registered when they are nn.Parameters:
 # d sum(w rhs) / d gamma and / d velocity, for a tensor that requires grad (non-leaf) and for an nn.Parameter,
 # equal finite differences over laws built with shifted values
@@ -200,7 +199,7 @@ def test_derivatives_with_respect_to_parameters(kind):
     assert abs(float(got @ d) - fd) < 1e-6 * max(1.0, abs(fd)), (float(got @ d), fd)
 
 
-# catches (2.2, test 11): geometry detached from the points (a cached Jacobian, mass or h used while the
+# catches: geometry detached from the points (a cached Jacobian, mass or h used while the
 # points require grad, normals or facet weights detached): the directional derivative of sum(w rhs) with
 # respect to the points matches finite differences over update_points, for the scalar law and Euler (HLLC),
 # straight and curved; and the second derivative for the scalar law
@@ -232,7 +231,7 @@ def test_derivatives_with_respect_to_the_points(name):
 # ======================================================================================
 # precision and devices
 # ======================================================================================
-# catches (2.2): a law that cannot run in float32 or keeps float64 pieces (buffers, caches, temporary
+# catches: a law that cannot run in float32 or keeps float64 pieces (buffers, caches, temporary
 # evaluators) after .float(): rhs, mass, project and time_step of the cast law are float32 and close to the
 # float64 values
 def test_float32():
@@ -254,7 +253,7 @@ def test_float32():
             law32.rhs(U)                                   # a float64 state on a float32 law
 
 
-# catches (2.2, test 11): a law that leaves index tensors, evaluators, buffers or temporary evaluators on the
+# catches: a law that leaves index tensors, evaluators, buffers or temporary evaluators on the
 # CPU after .cuda(), or whose results differ between the devices; a state on another device accepted
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="needs CUDA")
 def test_cuda():
@@ -287,7 +286,7 @@ def test_cuda():
 # ======================================================================================
 # points, caches, casts, state
 # ======================================================================================
-# catches (2.2): update_points that reaches only some evaluators (cells but not facets, or not the
+# catches: update_points that reaches only some evaluators (cells but not facets, or not the
 # temporary evaluators of the mass, project, error), caches (mass, h) that survive new points: after
 # update_points the residual, the mass, h and integral are those of my references at the new points
 @pytest.mark.parametrize("name", ["hand2c", "small-tet10c"])
@@ -311,7 +310,7 @@ def test_update_points(name):
     law.update_points(mesh.points)
 
 
-# catches (2.2, 9 item 8): caches that do not notice an in-place change of the points held (mass factors and
+# catches: caches that do not notice an in-place change of the points held (mass factors and
 # h computed from the old coordinates): after law.update_points(p) and p.mul_(1.3) the mass, h and the
 # residual are those of the scaled points
 @pytest.mark.parametrize("name", ["hand2", "hand3c"])
@@ -331,7 +330,7 @@ def test_in_place_change_of_the_points(name):
     close(law.residual(U), vol + fac, what="residual after p *= 1.3")
 
 
-# catches (2.2, 9 items 8 and 13): after a cast the evaluators hold different points tensors (an in-place
+# catches: after a cast the evaluators hold different points tensors (an in-place
 # change of the cell evaluator's points then misses the facets), caches survive the cast, float32 geometry
 # kept after .double() and update_points: after .float() an in-place change of law.evaluator.points reaches
 # the interior and boundary traces; after .double() and update_points(mesh.points) the residual is exact again
@@ -362,7 +361,7 @@ def test_casts_keep_one_points_tensor():
     close(law.h, G.cell_sizes(mesh, law.mass_order, law.facet_quadrature_order), what="h in float64 again")
 
 
-# catches (9 item 8): a state_dict that changes after a call (caches or temporary evaluators registered as
+# catches: a state_dict that changes after a call (caches or temporary evaluators registered as
 # persistent buffers or submodules): the keys are the same before and after every method
 def test_state_dict_keys_do_not_change():
     V = L.space("hand3c", 1)
@@ -377,7 +376,7 @@ def test_state_dict_keys_do_not_change():
         assert sorted(law.state_dict().keys()) == keys
 
 
-# catches (2.2, 9 items 8 and 13): load_state_dict that writes into mesh.points (assign=False), keeps the
+# catches: load_state_dict that writes into mesh.points (assign=False), keeps the
 # caches of the old points (also when the loaded tensor's version counter equals the old one, assign=True),
 # leaves some evaluators at the old points: a law on another copy of the mesh, loaded with the state of
 # a law at moved points, gives the residual, mass and h of those points; its mesh is untouched
@@ -412,7 +411,7 @@ def test_load_state_dict(assign):
         close(tr.points, target.evaluator.points, rtol=0, atol=0, what="one points tensor after the load")
 
 
-# catches (9 item 7): a law that cannot be deep-copied or pickled (a mappingproxy or a lambda stored, a
+# catches: a law that cannot be deep-copied or pickled (a mappingproxy or a lambda stored, a
 # non-leaf tensor in a buffer), a copy that shares its points with the original
 def test_deepcopy_and_pickle():
     V = L.space("hand3", 1)
@@ -431,7 +430,7 @@ def test_deepcopy_and_pickle():
         assert list(again.boundary.keys()) == list(law.boundary.keys())
 
 
-# catches (2.2, 9 item 8): caches written under inference_mode (inference tensors that autograd cannot use
+# catches: caches written under inference_mode (inference tensors that autograd cannot use
 # afterwards), index tensors created as inference tensors: calls under inference_mode on a fresh law, then
 # a backward through rhs, mass and time_step outside it works and gives the same values
 def test_inference_mode_then_autograd():
@@ -450,7 +449,7 @@ def test_inference_mode_then_autograd():
     close(law.h, h1, what="h")
 
 
-# catches (2.2): states of the wrong precision, device, dtype (integer, complex) or shape silently converted
+# catches: states of the wrong precision, device, dtype (integer, complex) or shape silently converted
 # or accepted by any method that takes a state
 def test_state_errors():
     V = L.space("hand2", 1)
@@ -474,7 +473,7 @@ def test_state_errors():
 # ======================================================================================
 # multi-stage steps of a time-dependent law
 # ======================================================================================
-# catches (9 item 13, test 7): t dropped or detached in the law, the stage times of SSPRK3 not passed: one
+# catches: t dropped or detached in the law, the stage times of SSPRK3 not passed: one
 # SSPRK3 step of law.rhs with a time-dependent source and exterior state equals my Shu-Osher step of my
 # reference rhs (dense residual, exact mass); the derivative of the step with respect to dt (a tensor that
 # requires grad) matches finite differences

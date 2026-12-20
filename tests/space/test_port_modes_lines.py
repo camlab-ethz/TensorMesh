@@ -1,4 +1,4 @@
-"""Tests of unit 8b, part 4: TEM and quasi-TEM modes of transmission lines (design 3, 16.11): a square coax, a
+"""Tests of numerical port modes, part 4: TEM and quasi-TEM modes of transmission lines: a square coax, a
 circular coax on my own extruded annulus, a shielded microstrip with an interior PEC trace (pec=) and a symmetry
 plane (natural=).
 
@@ -70,7 +70,7 @@ def test_reference_square_coax_finite_differences():
 @needs_8b
 @pytest.mark.parametrize("k", [1, 2])
 def test_square_coax_tem_mode(k):
-    # catches (3, 16.10): a TEM mode with kc != 0 (constraints of a doubly connected port, the harmonic field lost),
+    # catches: a TEM mode with kc != 0 (constraints of a doubly connected port, the harmonic field lost),
     # kinds not "TEM"; Z0 converging to my finite-difference reference at the rate of the re-entrant corners (4/3)
     Lo, eps_r = 0.012, 2.08
     k0 = PM.k0_of(2e9)
@@ -91,7 +91,7 @@ def test_square_coax_tem_mode(k):
         errs.append(abs(z0 - ref) / ref)
     rates = np.log2(np.array(errs[:-1]) / np.array(errs[1:]))
     print("[measure] square coax degree %d: Z0 errors %s, rates %s (reference %.5f)" % (k, errs, rates, ref))
-    # job 4095826: degree 1 errors 0.223 0.090 0.036 (rates 1.30 1.33), degree 2 0.036 0.015 (rate 1.24)
+    # measured: degree 1 errors 0.223 0.090 0.036 (rates 1.30 1.33), degree 2 0.036 0.015 (rate 1.24)
     assert rates.min() >= 1.1
     assert errs[-1] <= {1: 0.05, 2: 0.025}[k]
 
@@ -99,7 +99,7 @@ def test_square_coax_tem_mode(k):
 @needs_8b
 @pytest.mark.parametrize("k", [1, 2])
 def test_circular_coax_tem_mode(k):
-    # catches (3, 16.11): beta of the TEM mode off k0 sqrt(eps_r mu_r), Z0 off (eta0 / 2 pi) sqrt(mu_r / eps_r)
+    # catches: beta of the TEM mode off k0 sqrt(eps_r mu_r), Z0 off (eta0 / 2 pi) sqrt(mu_r / eps_r)
     # ln(b / a) beyond the boundary approximation (inscribed polygons) and the discretisation, converging at rate 2
     ra, rb, eps_r, mu_r = 0.003, 0.009, 2.08, 1.0
     k0 = PM.k0_of(3e9)
@@ -137,10 +137,10 @@ def _microstrip(h, w, eps_r, h0):
 
 @needs_8b
 def test_shielded_microstrip_against_closed_form_fits():
-    # catches (3, 9.2, 16.8): pec= on interior facets (the strip) not constrained for e_t and e_z, natural= (the
+    # catches: pec= on interior facets (the strip) not constrained for e_t and e_z, natural= (the
     # symmetry plane) constrained, materials of the wrong cell. Alumina eps_r = 9.8, w = h, the shield 7.5 h from the
     # strip edge and 9 h above it, quasi-static (k0 h = 0.02). Three graded meshes (first cells 0.08 h, 0.04 h, 0.02 h
-    # at the strip edge): eps_eff within 1 % of the Hammerstad-Jensen fit on every mesh (job 4095842: -0.25, -0.54,
+    # at the strip edge): eps_eff within 1 % of the Hammerstad-Jensen fit on every mesh (measured: -0.25, -0.54,
     # -0.62 %); Z0 converges slowly (the r^(-1/2) edge field) from below (the discrete capacitance is too large):
     # -4.05, -2.52, -1.83 %, within 2.5 % on the finest mesh and within the 2 % of the fits after Richardson
     # extrapolation at the observed rate (-1.23 %: the shield and the fit)

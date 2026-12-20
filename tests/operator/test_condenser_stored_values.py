@@ -580,7 +580,7 @@ class TestStoredTensorIsKept:
 
     @pytest.mark.parametrize("mat, g_dtype", ONE_PRECISION_PAIRS, ids=lambda d: NAME[d])
     def test_calls_in_one_precision_never_assign_the_buffer(self, mat, g_dtype):
-        """The literal statement of the specification, where it is strictest:
+        """The rule read literally, where it is strictest:
         matrix, values, right-hand sides and solutions of one precision (real
         and complex), so that no cast is needed. ``__call__`` (with and
         without rhs), ``condense_rhs`` and ``recover`` must not assign

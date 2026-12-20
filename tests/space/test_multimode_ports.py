@@ -1,34 +1,34 @@
-"""Tests of unit 8a: multi-mode wave ports (``rectangular_modes``, ``MultiModeWavePort``) and bordered port systems
-(``PortSystem``), em-ports-pml design, 8a only: sections 1, 2, 9.1, 10, 11, 12 (precedence 12 > 11 > 10 > 9.1 > 2).
+"""Tests of multi-mode wave ports with analytic profiles (``rectangular_modes``, ``MultiModeWavePort``) and bordered
+port systems (``PortSystem``).
 
 Every expected value comes from my own references, never from the feature:
 
-* ``_multimode_reference.py``: the TE / TM profiles, kc, norm hints and admittances of 2.1, 2.2 and 9.1.2-9.1.3; my
-  mode enumeration (ties within 1e-12: TE before TM, then (m, n)); my dense multi-mode port of 10.2 / 11.3 / 11.4 /
-  11.7 (per-mode rim classification of 8.0 intersected over the modes, T over the port's DOFs, c_k, m_k, G, the
+* ``_multimode_reference.py``: the TE / TM profiles, kc, norm hints and admittances; my
+  mode enumeration (ties within 1e-12: TE before TM, then (m, n)); my dense multi-mode port
+  (per-mode rim classification intersected over the modes, T over the port's DOFs, c_k, m_k, G, the
   equilibrated G^ and W_F = C^_F G^^-1/2 by my own eigendecomposition); my own bordered solve (corner -1/d) and the
-  S-parameters of 10.4 / 12 (principal roots of gamma + 0j);
-* ``_port_norm_reference.py`` (unit 8.0): guides from connectivity, the rim classification, the sparse bordered
-  rank-one reference of one mode (12.5: the empty-guide criterion);
+  S-parameters (principal roots of gamma + 0j);
+* ``_port_norm_reference.py``: guides from connectivity, the rim classification, the sparse bordered
+  rank-one reference of one mode (the empty-guide criterion);
 * ``_mode_matching.py``: my mode matching of the thick iris and the H-plane step (tests in
   ``test_multimode_obstacles.py``);
 * finite differences of the feature itself for the gradients.
 
-Meshes: the short guide of 8.0 (a = 2 cm, b = 1 cm, h = a / n; degree 1 at n = 4, 8 and degree 2 at n = 2, 4), the
+Meshes: the short guide (a = 2 cm, b = 1 cm, h = a / n; degree 1 at n = 4, 8 and degree 2 at n = 2, 4), the
 half guide with a magnetic wall, boxes one and two cells wide, a square guide, a graded and a warped guide; all from
 connectivity.
 
-Tolerances: identities to round-off (stated with each check); measured quantities were measured with my mock of the
-feature at exactly these sizes (CPU jobs 4094210 and 4094241; the ``[measure]`` lines print them). They are fixed by
-the discrete problem, which any correct implementation reproduces to round-off (my mock equals my independent dense
-reference to 1e-13), so the stated margins (1.3 to 3) cover platform round-off only; each bound also sits well
-inside the gap to the defect it targets (stated with each check).
+Tolerances: identities to round-off (stated with each check); measured quantities were measured with an independent
+implementation of the feature at exactly these sizes (on the CPU; the ``[measure]`` lines print them). They are fixed by
+the discrete problem, which any correct implementation reproduces to round-off (that implementation equals my
+independent dense reference to 1e-13), so the stated margins (1.3 to 3) cover platform round-off only; each bound also
+sits well inside the gap to the defect it targets (stated with each check).
 
 Skipped with "feature not implemented yet: ..." while ``tensormesh.space.ports`` lacks ``MultiModeWavePort``,
 ``PortSystem`` or ``rectangular_modes``; once they exist every failure fails. The self-tests of my references run
 always.
 
-API points the design leaves open, as these tests read them (reported to the coordinator): mode names in error
+API points the documentation leaves open, as these tests read them: mode names in error
 messages are matched loosely (``TE20``, ``TE_20``, ``TE(2, 0)``, ``TE_{2,0}``); a scaled profile is made with
 ``dataclasses.replace`` (or ``_replace``) of a ``PortMode``; ``mode_slices`` is a sequence of slices in port order
 (a dict keyed by port, or a method, is accepted); a differentiable remainder is a callable returning a 0-d complex
@@ -71,13 +71,13 @@ def _have_8a():
 HAVE_8A = _have_8a()
 needs_8a = pytest.mark.skipif(
     not HAVE_8A, reason="feature not implemented yet: tensormesh.space.ports has no MultiModeWavePort, PortSystem "
-                        "and rectangular_modes (unit 8a, em-ports-pml design)")
+                        "and rectangular_modes")
 
 
 def api(name):
     ports = importlib.import_module("tensormesh.space.ports")
     if not hasattr(ports, name):
-        pytest.fail("tensormesh.space.ports does not define %r (unit 8a)" % name)
+        pytest.fail("tensormesh.space.ports does not define %r" % name)
     return getattr(ports, name)
 
 
@@ -111,14 +111,14 @@ def pick(modes, *names):
 
 def names_mode(message, name):
     """Whether an error message names the mode ``name`` ("TE20"), in any of the forms TE20, TE_20, TE(2, 0),
-    TE_{2,0}, TE 2,0 (the design does not fix the form)."""
+    TE_{2,0}, TE 2,0 (the form is not fixed)."""
     kind, m, n = name[:2], name[2], name[3]
     pattern = r"%s[_\s]*[\(\{\[]?\s*%s\s*,?\s*%s(?!\d)" % (kind, m, n)
     return re.search(pattern, message) is not None
 
 
 class _Scaled:
-    """A picklable profile s * e (the profile-scaling invariance of 11.3)."""
+    """A picklable profile s * e (the profile-scaling invariance)."""
 
     def __init__(self, profile, s):
         self.profile, self.s = profile, s
@@ -223,9 +223,9 @@ _SETUPS = {}
 
 
 def guide(n, k, length=PR.L, kind="empty"):
-    """The short guide a = 2 cm, b = 1 cm of 8.0 (h = a / n): "empty", "half" (x in [0, a/2], magnetic wall at
+    """The short guide a = 2 cm, b = 1 cm (h = a / n): "empty", "half" (x in [0, a/2], magnetic wall at
     a/2), "block" (an asymmetric dielectric block eps 2.5 in x < a/2, y < b/2, L/3 < z < 2L/3), "graded" (the x
-    grid graded, x = a (s + 0.35 sin(pi s) / pi), the same at every z) or "warped" (8.0's graded warp: port2
+    grid graded, x = a (s + 0.35 sin(pi s) / pi), the same at every z) or "warped" (the graded warp: port2
     graded, port1 not, so the two port meshes are not congruent; shuffled numbering)."""
     key = (n, k, length, kind)
     if key not in _SETUPS:
@@ -287,7 +287,7 @@ def feature_sparams(st, ports, k0, A=None):
 
 
 # ======================================================================================
-# 2.1, 9.1.2: rectangular_modes
+# rectangular_modes
 # ======================================================================================
 FRAMES = [((0.0, 0.0, 0.0), (0.02, 0.0, 0.0), (0.0, 0.01, 0.0)),
           ((0.003, -0.01, 0.2), (0.012, 0.0, 0.016), (0.0, 0.015, 0.0)),            # a = b = 2 cm, tilted
@@ -299,9 +299,9 @@ def _frame_ab(frame):
     return float(np.linalg.norm(u)), float(np.linalg.norm(v))
 
 
-# catches (2.1, 9.1.2): TE profiles that are not those of rectangular_te, TM profiles of another scale or sign (the
-# exact formula of 9.1.2), a wrong kc, a norm_hint that is not the integral of |e|^2 (my composite Gauss rule on the
-# rectangle) or not the closed form of 9.1.2, profiles that are not orthogonal (TE11 against TM11 included) or not
+# catches: TE profiles that are not those of rectangular_te, TM profiles of another scale or sign (the
+# exact formula), a wrong kc, a norm_hint that is not the integral of |e|^2 (my composite Gauss rule on the
+# rectangle) or not its closed form, profiles that are not orthogonal (TE11 against TM11 included) or not
 # tangential to the rectangle, profiles that do not pickle, a PortMode that is not immutable
 @needs_8a
 @pytest.mark.parametrize("frame", FRAMES, ids=["xy", "tilted", "yz"])
@@ -343,7 +343,7 @@ def test_rectangular_modes_profiles_and_norms(frame):
     assert float(off.abs().max()) <= 1e-12, "distinct profiles are not orthogonal"
 
 
-# catches (2.1, 9.1.2): an order that is not by kc, ties (relative 1e-12) not broken by TE before TM then (m, n)
+# catches: an order that is not by kc, ties (relative 1e-12) not broken by TE before TM then (m, n)
 # (a = b: TE10 / TE01 and the TE11 / TM11 pairs; a = 2 b: TE01 / TE20 coincide), kinds not honoured (TE only, TM
 # only, the order of kinds irrelevant), TM with m or n zero, TE00, a result that is not a plain list
 @needs_8a
@@ -358,7 +358,7 @@ def test_rectangular_modes_order_and_ties(ab):
         assert got == mine, "order of %s with kinds %s:\n%s\nexpected\n%s" % (ab, kinds, got, mine)
 
 
-# catches (2.1, 9.1.2): kinds as a bare string (TypeError), repeated or unknown kinds, an empty kinds, n_modes < 1
+# catches: kinds as a bare string (TypeError), repeated or unknown kinds, an empty kinds, n_modes < 1
 # or not an integer, edge vectors that are zero or not orthogonal (ValueError as rectangular_te)
 @needs_8a
 def test_rectangular_modes_errors():
@@ -384,9 +384,9 @@ def test_rectangular_modes_errors():
 
 
 # ======================================================================================
-# 2.2, 9.1.3: admittances
+# admittances
 # ======================================================================================
-# catches (2.2, 9.1.3): gamma of the wrong branch or form (TE i beta / mu, TM i k0^2 eps / beta), a real k0 that is
+# catches: gamma of the wrong branch or form (TE i beta / mu, TM i k0^2 eps / beta), a real k0 that is
 # not accepted as a 0-d tensor or that loses its gradient, propagating not Re beta^2 > 0, remainder_gamma of 0.0,
 # "first", a complex number and a callable; lossless signs (propagating Im gamma > 0, evanescent TE > 0, TM < 0)
 @needs_8a
@@ -429,7 +429,7 @@ def test_admittances(material):
         close(grads[i], fd.real, rtol=1e-7, atol=1e-9 * abs(fd), what="d Re gamma / d k0 of %s" % md.kind)
 
 
-# catches (9.1.3): no ValueError when a TM mode is exactly at cut-off (beta = 0), and sparameters that do not raise
+# catches: no ValueError when a TM mode is exactly at cut-off (beta = 0), and sparameters that do not raise
 # when some N_k = gamma_k is zero (a TE mode exactly at cut-off); k0 that is not real positive is refused
 @needs_8a
 def test_cut_off_errors():
@@ -453,7 +453,7 @@ def test_cut_off_errors():
         system.sparameters(st.A(k0), k0, scipy_solve(system.mask(st.pec)))
 
 
-# catches (9.1.1): the dropped remainder "next" accepted; a remainder that is neither "first", a number nor a callable
+# catches: the dropped remainder "next" accepted; a remainder that is neither "first", a number nor a callable
 @needs_8a
 def test_remainder_arguments():
     st = guide(4, 1)
@@ -472,14 +472,14 @@ def test_remainder_arguments():
 
 
 # ======================================================================================
-# 10.2, 11.3, 11.5: the discrete modes, dense W_F^T T_FF^-1 W_F = I
+# the discrete modes, dense W_F^T T_FF^-1 W_F = I
 # ======================================================================================
 FIVE = ("TE10", "TE01", "TE20", "TE11", "TM11")
 CASES = [(1, 4), (1, 8), (2, 2), (2, 4)]
 IDS = ["k1-n4", "k1-n8", "k2-n2", "k2-n4"]
 
 
-# catches (10.2, 11.3, 11.5, 12.1): analytic norms (W = C_F / sqrt(m)), dropped off-diagonals of G (G_TE11,TM11 != 0
+# catches: analytic norms (W = C_F / sqrt(m)), dropped off-diagonals of G (G_TE11,TM11 != 0
 # on a uniform guide with a != b), un-equilibrated Loewdin, a Cholesky factor, a projection over the wrong DOFs:
 # the port's columns must be T-orthonormal (dense W_F^T T_FF^-1 W_F = I with my T_FF, to round-off), zero outside
 # my F, and equal to my equilibrated Loewdin W; gram = my G, profile_norms = my m, dirichlet = my rim (the PEC rim)
@@ -510,10 +510,10 @@ def test_columns_are_the_orthonormal_discrete_modes(k, n):
 
 
 # ======================================================================================
-# 11.5, 10.4: K = 1 with remainder="first" equals WavePort
+# K = 1 with remainder="first" equals WavePort
 # ======================================================================================
-# catches (10.4, 11.5): K = 1, remainder="first" not equal to 8.0's WavePort -- the matrix (A_vol + gamma T on S's
-# index tensors, no border unknown), the S-parameters (8.0's general formula, also between non-congruent ports of the
+# catches: K = 1, remainder="first" not equal to WavePort -- the matrix (A_vol + gamma T on S's
+# index tensors, no border unknown), the S-parameters (the general formula, also between non-congruent ports of the
 # graded guide), the source (WavePort.source(gamma, a / sqrt(m_P)) on F, zero on the port's Dirichlet DOFs) and the
 # amplitudes (sqrt(m_P) WavePort.amplitude(E), for any complex E, batched)
 @needs_8a
@@ -559,7 +559,7 @@ def test_k1_first_equals_waveport(k, n, kind):
 
 
 # ======================================================================================
-# 9.1.5, 10.4, 10.5, 11.1, 12.3: PortSystem against my own bordered solve; apply
+# PortSystem against my own bordered solve; apply
 # ======================================================================================
 def _remainder_cases(k0):
     return {"zero": (0.0, lambda modes: 0.0),
@@ -569,9 +569,9 @@ def _remainder_cases(k0):
             "callable": (lambda k: 1.0 + 0.5j * k / k0, lambda modes: 1.0 + 0.5j)}
 
 
-# catches (9.1.5, 10.4, 10.5, 11.1, 12): S-parameters of the bordered system that differ from my own solve (the
+# catches: S-parameters of the bordered system that differ from my own solve (the
 # remainder applied with the wrong sign or not at all, a wrong border column or corner, a source or read-out of the
-# wrong scale, the wrong normalisation sqrt(gamma_q) / sqrt(gamma_p) or its branch (11.8: sqrt(gamma + 0j), +i
+# wrong scale, the wrong normalisation sqrt(gamma_q) / sqrt(gamma_p) or its branch (sqrt(gamma + 0j), +i
 # sqrt|gamma| for the lossless evanescent TM11, gamma < 0), "first" without its border exemption): an asymmetric
 # dielectric block between the ports, four modes, every remainder form, TE01 / TE20 evanescent at 12 GHz and
 # propagating at 16 GHz, TM11 evanescent at both; the full S symmetric to round-off (evanescent entries included)
@@ -597,7 +597,7 @@ def test_sparameters_equal_my_bordered_solve(which):
         assert system.propagating(k0).tolist() == [z > 0 for z in [k0 * k0 - md.kc ** 2 for md in modes]] * 2
 
 
-# catches (2.2, 9.1.4): apply(E, k0) that is not the port term gamma_r T E + W (Gamma - gamma_r) W^T E (mine), not
+# catches: apply(E, k0) that is not the port term gamma_r T E + W (Gamma - gamma_r) W^T E (mine), not
 # batched over the leading dimensions of E, or not the action of PortSystem.matrix (its Schur complement minus the
 # volume matrix, from the dense bordered matrix)
 @needs_8a
@@ -628,7 +628,7 @@ def test_apply_equals_the_bordered_action(which):
     close(torch.from_numpy(action), y[1, 2], rtol=1e-9, atol=1e-11, what="apply = Schur complement of matrix")
 
 
-# catches (9.1.5): rhs of the wrong shape or content ([N + K'] for amplitudes [K], [N + K', M] for [K, M], omitted
+# catches: rhs of the wrong shape or content ([N + K'] for amplitudes [K], [N + K', M] for [K, M], omitted
 # ports zero, zero rows for the extra unknowns), split that does not return E [N, ...] and lambda [K', ...], mask
 # that constrains an extra unknown, mode_slices not in port order, K' that does not exempt the modes whose admittance
 # equals the remainder by construction ("first": mode 0 and modes of the same kind and kc, here TE01 / TE20 of the
@@ -669,7 +669,7 @@ def test_rhs_split_mask_and_slices():
         PS(st.S, [p1, WP(st.vol, "port2", pick(m, "TE10")[0].profile)])
 
 
-# catches (9.1.5): a volume matrix that is not on S's index tensors accepted (it must be checked like the Condenser
+# catches: a volume matrix that is not on S's index tensors accepted (it must be checked like the Condenser
 # does: equal content in new tensors is refused)
 @needs_8a
 def test_a_volume_matrix_on_other_index_tensors_is_refused():
@@ -686,7 +686,7 @@ def test_a_volume_matrix_on_other_index_tensors_is_refused():
         system.sparameters(copy, k0, scipy_solve(system.mask(st.pec)))
 
 
-# catches (9.1.5, 11.9): bordered matrices whose index tensors change with the frequency or after update_points of
+# catches: bordered matrices whose index tensors change with the frequency or after update_points of
 # the ports (a Condenser built on the first frequency must accept every later matrix), and a solution through the
 # Condenser that differs from my own solve
 @needs_8a
@@ -716,7 +716,7 @@ def test_a_condenser_accepts_every_frequency():
                   what="E through the Condenser at %.0e" % f)
 
 
-# catches (2.3, 2.5.6, review round 1 item 5): a bordered solve that loses accuracy where the volume matrix alone,
+# catches: a bordered solve that loses accuracy where the volume matrix alone,
 # A0 = S - k0^2 M with natural port faces, is singular (Woodbury would divide by it): at the discrete cavity
 # resonance next to 9 GHz the S-parameters equal a dense solve of the explicit matrix A0 + sum W Gamma W^T, and they
 # are continuous in k0 there
@@ -760,12 +760,12 @@ def test_accuracy_across_a_resonance_of_the_volume_matrix():
 
 
 # ======================================================================================
-# 11.4, 12.1, 12.2: rejections
+# rejections
 # ======================================================================================
 VANISHING = r"(?i)vanish|zero"
 
 
-# catches (11.4, 12.2, no per-mode check): [TE10, TE20] on a box one cell wide must raise ValueError naming TE20,
+# catches (no per-mode check): [TE10, TE20] on a box one cell wide must raise ValueError naming TE20,
 # whose projection vanishes (my G_22 / m_2 <= 1e-20; without the per-mode check the equilibration blows round-off up
 # to a unit vector that passes the eigenvalue test), in either order
 @needs_8a
@@ -784,7 +784,7 @@ def test_a_vanishing_projection_is_named(order):
     assert re.search(VANISHING, message), message
 
 
-# catches (11.4, 12.2): an aliased pair -- [TE10, TE30] on a box one cell wide, whose free traces see every odd TE_m0
+# catches: an aliased pair -- [TE10, TE30] on a box one cell wide, whose free traces see every odd TE_m0
 # through one functional (my lambda_min(G^) <= 1e-12 with both G_kk / m_k > 1e-4) -- must raise ValueError naming
 # both modes
 @needs_8a
@@ -801,9 +801,9 @@ def test_an_aliased_pair_is_named(ny):
     assert names_mode(message, "TE10") and names_mode(message, "TE30"), message
 
 
-#: on a box two cells wide at degree 1, [TE20, TE60] is aliased (lambda_min(G^) = 0, 12.2); moving the middle grid
+#: on a box two cells wide at degree 1, [TE20, TE60] is aliased (lambda_min(G^) = 0); moving the middle grid
 #: plane from a / 2 to a / 2 + 1e-4 a leaves lambda_min(G^) = 3.1e-7 (my reference), between the float64 and float32
-#: tolerances of 12.1 (3.7e-11 and 2.4e-5) and far from both (job 4094241)
+#: aliasing tolerances (3.7e-11 and 2.4e-5) and far from both
 NEAR_ALIASED_SHIFT = 1e-4
 
 
@@ -813,8 +813,8 @@ def two_cell_box(shift=0.0, ny=2):
     return Setup(g.mesh, 1, g=g)
 
 
-# catches (12.2): on a box two cells wide at degree 1, [TE20, TE60] is the aliased pair (named both), [TE20, TE40]
-# the vanishing one (TE40 named) and [TE10, TE30] is not aliased (accepted, T-orthonormal), as the second review found
+# catches: on a box two cells wide at degree 1, [TE20, TE60] is the aliased pair (named both), [TE20, TE40]
+# the vanishing one (TE40 named) and [TE10, TE30] is not aliased (accepted, T-orthonormal)
 @needs_8a
 def test_aliasing_on_a_box_two_cells_wide():
     st = two_cell_box()
@@ -835,7 +835,7 @@ def test_aliasing_on_a_box_two_cells_wide():
     assert names_mode(str(info.value), "TE40") and re.search(VANISHING, str(info.value)), str(info.value)
 
 
-# catches (12.1: the float64 rtol on a float32 port): a nearly aliased pair (my lambda_min(G^) between 1e-9 and
+# catches (the float64 rtol on a float32 port): a nearly aliased pair (my lambda_min(G^) between 1e-9 and
 # 1e-6) is accepted on a float64 port and must be refused, naming both modes, on a float32 port (rtol = eps^(2/3)
 # of the port's dtype, 2.4e-5)
 @needs_8a
@@ -856,9 +856,9 @@ def test_the_aliasing_tolerance_follows_the_port_dtype():
 
 
 # ======================================================================================
-# 10.1, 11.7: the rim inferred from every mode
+# the rim inferred from every mode
 # ======================================================================================
-# catches (10.1, 11.7: the rim from mode 0 only, or as a union): on the half guide (PEC on x = 0, y = 0, y = b, a
+# catches (the rim from mode 0 only, or as a union): on the half guide (PEC on x = 0, y = 0, y = b, a
 # natural wall at x = a/2) TE20 of the full guide vanishes on the natural wall and TE10 does not; listing the
 # vanishing mode first, the port's Dirichlet DOFs must be the intersection (the PEC walls only, my classification),
 # in both orders and equal to dirichlet="pec"
@@ -889,7 +889,7 @@ def test_the_rim_is_inferred_from_every_mode(k):
         assert defect <= 1e-11
 
 
-# catches (11.10: S-parameters on the half guide only with odd modes): [TE10, TE30] of the full guide on the half
+# catches (S-parameters on the half guide only with odd modes): [TE10, TE30] of the full guide on the half
 # guide with its magnetic wall -- the S-parameters equal my bordered solve with my inferred rim, reciprocal and
 # unitary on the propagating block to round-off, TE10 transmitted (|S21| within 2e-2 of 1)
 @needs_8a
@@ -910,7 +910,7 @@ def test_half_guide_sparameters_with_odd_modes():
 
 
 # ======================================================================================
-# 10.6, 11.1, 11.2, 12.3, 12.4, 12.6: gradients
+# gradients
 # ======================================================================================
 def square_guide(n=3, length_cells=2):
     """A square guide a = b = 1.5 cm, n x n cells across, length_cells cells along z (uniform: the Kuhn mesh is
@@ -926,7 +926,7 @@ def _port_loss(port, R1, R2):
     return (port.columns * R1).sum() + (port.gram * R2).sum()
 
 
-# catches (10.6, 11.2, 12.4, 12.6: plain eigh backward, NaN at a degeneracy): [TE11, TM11] on a square guide with a
+# catches (plain eigh backward, NaN at a degeneracy): [TE11, TM11] on a square guide with a
 # uniform mesh has G^ = I exactly (TE11 odd, TM11 even under (x, y) <-> (y, x); my |G^_12| <= 1e-13): the gradient of
 # a functional of port.columns and port.gram with respect to the points, at these points, must be finite and equal
 # central differences along a random direction that breaks the symmetry (so the off-diagonal D_ij enter); a second
@@ -992,7 +992,7 @@ def _central(fun, x0, h):
     return (fun(x0 + h) - fun(x0 - h)) / (2 * h)
 
 
-# catches (11.1: the corner -|d|/d loses the gradient with respect to |d|; 10.6): bordered S-parameters with at least
+# catches (the corner -|d|/d loses the gradient with respect to |d|): bordered S-parameters with at least
 # one bordered mode (K' = 2: remainder 0.0, TE10 propagating and TE20 evanescent at 10 GHz) differentiated with
 # respect to k0, the port's eps and mu (0-d tensors), against central differences of the same pipeline; then
 # remainder="first" with K = 3 (k0 enters gamma_r) and a callable remainder (the derivative with respect to gamma_r,
@@ -1046,7 +1046,7 @@ def test_bordered_gradients():
     close(gr.imag, fi, rtol=1e-4, atol=1e-9, what="d/d Im gamma_r")
 
 
-# catches (11.1, 12.3: a where() without the masked denominator gives NaN; the corner -|d|/d is NaN at d = 0): a
+# catches (a where() without the masked denominator gives NaN; the corner -|d|/d is NaN at d = 0): a
 # callable remainder of port 1 equal to gamma_TE20(k0) exactly makes d = 0 for its TE20 -- the border column must be
 # zero and the corner -1, their gradient with respect to the remainder finite and exactly zero, the S-parameters equal
 # to my solve (where TE20 needs no border) and their gradients finite
@@ -1084,7 +1084,7 @@ def test_an_exact_zero_d_has_a_finite_zero_gradient():
 
 
 # ======================================================================================
-# 10.7, 11.10, 12.5: the empty guide
+# the empty guide
 # ======================================================================================
 #: the empty guide: L = 3.5 cm and 18 GHz put |sin(beta_k L)| >= 0.5 for TE10, TE01 / TE20 and TE11 / TM11
 EMPTY_LENGTH, EMPTY_F = 0.035, 18e9
@@ -1096,7 +1096,7 @@ _EMPTY = {}
 def empty_case(k, n, names=FIVE):
     """The empty guide (length 3.5 cm, 18 GHz) with the modes ``names`` at both ports, computed once: the feature's
     S-parameters with remainder 0.0 and "first", my references (dense ports, my bordered solve, the rank-one
-    reference of 8.0 of every mode alone, the analytic-norm port of 9.1 through my solve as the control)."""
+    reference of every mode alone, the analytic-norm port through my solve as the control)."""
     if (k, n, names) in _EMPTY:
         return _EMPTY[k, n, names]
     st = guide(n, k, length=EMPTY_LENGTH)
@@ -1113,7 +1113,7 @@ def empty_case(k, n, names=FIVE):
                                                               (refs[1].c[:, i], refs[1].dg[i])], [gam[i], gam[i]])
         r11.append(complex(lam[0]) - 1)
     saved = [ref.W for ref in refs]
-    for ref in refs:                                    # the control: 9.1's port, W = C_F / sqrt(m)
+    for ref in refs:                                    # the control: the analytic-norm port, W = C_F / sqrt(m)
         W = np.zeros_like(ref.W)
         W[ref.free.numpy()] = ref.C_F.numpy() / np.sqrt(ref.m)
         ref.W = W
@@ -1135,13 +1135,13 @@ def _name(md):
 
 
 #: |S11,kk - S11,kk^rank-one| <= RANK_ONE_FRACTION delta_k for modes the port does not couple (measured: at most
-#: 0.047 delta_k at degree 1, n = 8, and 0.115 delta_k at degree 2, n = 4, job 4094241)
+#: 0.047 delta_k at degree 1, n = 8, and 0.115 delta_k at degree 2, n = 4)
 RANK_ONE_FRACTION = 0.25
 
 
-# catches (10.4, 11.10, 12.5: analytic norms, analytic c_k, any S11 biased by delta_k): the complex S11,kk of every
+# catches (analytic norms, analytic c_k, any S11 biased by delta_k): the complex S11,kk of every
 # propagating mode of a list the port does not couple ([TE10, TE20], [TE01, TE11]: G^ = I) against my rank-one
-# reference of 8.0 for that mode alone, |S11,kk - S11,kk^ref| <= 0.25 delta_k (it is O(h^4k)); the control, 9.1's
+# reference for that mode alone, |S11,kk - S11,kk^ref| <= 0.25 delta_k (it is O(h^4k)); the control, a
 # port with analytic norms through my own solve, is off by at least 0.5 delta_k |sin(beta_k L)|; also the whole S
 # equal to my bordered solve (remainder 0.0 and "first")
 @needs_8a
@@ -1163,7 +1163,7 @@ def test_empty_guide_s11_against_the_rank_one_reference(k, n, names):
         assert err <= RANK_ONE_FRACTION * d, "%s: |S11,kk - S11,kk^rank-one| = %.3f delta_k" % (_name(md), err / d)
 
 
-# catches (11.10, 12.5): with listed modes that the port couples (the five modes: G^_TE10,TE01 and the TE20 / TE11 /
+# catches: with listed modes that the port couples (the five modes: G^_TE10,TE01 and the TE20 / TE11 /
 # TM11 block non-zero) the rank-one reference of each mode alone reflects the partner modes that the multi-mode port
 # absorbs, so the two differ by more than on uncoupled lists (up to 0.24 delta_k at degree 1, n = 8); the difference
 # must still be O(h^4k): it falls faster than delta_k by at least 0.75 in the rate (measured: at least 0.98 at degree 1
@@ -1188,15 +1188,15 @@ def test_empty_guide_coupled_modes_against_the_rank_one_reference(k):
 
 
 #: 1 - |S21,kk| <= FIRST_FRACTION delta_k with remainder "first" at degree 1, n = 8 (measured at most 0.33 delta_k on
-#: the uncoupled lists, job 4094241; analytic norms give 1.2 to 2.7 delta_k)
+#: the uncoupled lists; analytic norms give 1.2 to 2.7 delta_k)
 FIRST_FRACTION = 0.5
 
 
-# catches (11.10, 12.5: analytic norms): with remainder="first" the remainder absorbs what is not the launched
+# catches (analytic norms): with remainder="first" the remainder absorbs what is not the launched
 # discrete mode; 1 - |S21,kk| of a resolved propagating mode is O(h^4k) with the discrete modes and about delta_k
 # Im(gamma_r) / Im(gamma_k) with analytic norms (the control, through my own solve). At degree 1 the first is at most
 # 0.5 delta_k and the second at least delta_k. (At degree 2 on these meshes delta_k is so small that the absorption
-# of the trace outside the listed span dominates both: no separation, reported to the coordinator.)
+# of the trace outside the listed span dominates both: no separation, so degree 2 is not tested.)
 @needs_8a
 @pytest.mark.parametrize("names", DECOUPLED, ids=["te10-te20", "te01-te11"])
 def test_empty_guide_transmission_with_remainder_first(names):
@@ -1212,7 +1212,7 @@ def test_empty_guide_transmission_with_remainder_first(names):
         assert loss <= FIRST_FRACTION * d, "%s: 1 - |S21,kk| = %.3f delta_k with 'first'" % (_name(md), loss / d)
 
 
-# catches (9.1.7, 10.7, 11.10: dropped off-diagonals, analytic norms): with remainder 0.0 (and a real remainder)
+# catches (dropped off-diagonals, analytic norms): with remainder 0.0 (and a real remainder)
 # the propagating block of the full S of the lossless guide is unitary and the full S (evanescent entries included)
 # symmetric, to round-off; the five modes, which the port couples
 @needs_8a
@@ -1231,11 +1231,11 @@ def test_empty_guide_power_and_reciprocity_to_round_off(k, n):
 
 
 # ======================================================================================
-# 11.3, 11.10: non-zero off-diagonal G -- conversion at rate 2k, invariance to scaling and order
+# non-zero off-diagonal G -- conversion at rate 2k, invariance to scaling and order
 # ======================================================================================
 #: the conversions vanish at rate 2k; on these meshes (pre-asymptotic for the higher modes) the rate between n and 2n
-#: must be at least 0.8 * 2k (measured with my mock, job 4094241: TE11 -> TM11 1.89 at degree 1, 5.1 at degree 2;
-#: TE10 -> TE30 on the graded guide 5.1 and 6.3)
+#: must be at least 0.8 * 2k (measured with an independent implementation: TE11 -> TM11 1.89 at degree 1, 5.1 at degree
+#: 2; TE10 -> TE30 on the graded guide 5.1 and 6.3)
 CONVERSION_RATE_MIN = {1: 1.6, 2: 3.2}
 
 
@@ -1255,7 +1255,7 @@ def _te11_tm11_conversion(k, n):
     return max(abs(case["S0"][j, i]), abs(case["S0"][K + j, i])), case["refs"][0].Ghat[i, j]
 
 
-# catches (11.3, 11.10): a conversion between listed modes of an empty guide that does not vanish at rate 2k where
+# catches: a conversion between listed modes of an empty guide that does not vanish at rate 2k where
 # G^_12 != 0: TE11 -> TM11 (reflected and transmitted) on the uniform guide with a != b among the five modes, and
 # TE10 -> TE30 on the graded guide at 24 GHz
 @needs_8a
@@ -1272,7 +1272,7 @@ def test_mode_conversion_vanishes_at_rate_2k(k, which):
     assert rate >= CONVERSION_RATE_MIN[k], "conversion rate %.2f < %.2f" % (rate, CONVERSION_RATE_MIN[k])
 
 
-# catches (11.3: un-equilibrated Loewdin, Cholesky): the port's columns, matrix and S-parameters invariant to positive
+# catches (un-equilibrated Loewdin, Cholesky): the port's columns, matrix and S-parameters invariant to positive
 # per-mode profile scaling and equivariant to the order of the modes, to round-off, where G has non-zero
 # off-diagonals ([TE11, TM11] on the uniform guide, [TE10, TE30] on the graded guide)
 @needs_8a
@@ -1300,9 +1300,9 @@ def test_invariance_to_profile_scaling_and_mode_order(kind, names, f):
 
 
 # ======================================================================================
-# 2.2, 12.1: precision and update_points
+# precision and update_points
 # ======================================================================================
-# catches (2.2, 12.1): a float32 port whose columns, gram and profile norms are not float32 (the face solve in
+# catches: a float32 port whose columns, gram and profile norms are not float32 (the face solve in
 # float64, W cast back), not T-orthonormal to float32 accuracy, or not close to the float64 port's
 @needs_8a
 def test_a_float32_port():
@@ -1322,7 +1322,7 @@ def test_a_float32_port():
     assert torch.equal(p32.dirichlet.cpu(), p64.dirichlet.cpu())
 
 
-# catches (2.2: update_points as WavePort's, all or nothing): points of the wrong shape leave the port as it was;
+# catches (update_points as WavePort's, all or nothing): points of the wrong shape leave the port as it was;
 # new points give the columns of a port built on them
 @needs_8a
 def test_update_points():
@@ -1341,7 +1341,7 @@ def test_update_points():
     close(port.columns, torch.from_numpy(ref.W), rtol=1e-9, atol=1e-10, what="columns at the new points")
 
 
-# catches (2.2: construction and attributes follow WavePort): field, n_dofs, facets, x, normal, FxW,
+# catches (construction and attributes follow WavePort): field, n_dofs, facets, x, normal, FxW,
 # quadrature_order, dtype and device of a MultiModeWavePort equal those of a WavePort on the same facets
 @needs_8a
 @pytest.mark.parametrize("k", [1, 2])
