@@ -44,8 +44,8 @@ def FS(mesh, degree):
 
 
 def layout(cell, degree):
-    from tensormesh.space.families import lagrange_layout
-    return lagrange_layout(cell, degree)
+    from tensormesh.space.families import _lagrange_layout
+    return _lagrange_layout(cell, degree)
 
 
 def lattice(cell, degree):
@@ -73,13 +73,19 @@ def random_mesh(seed, order=1, n=(2,)):
 # layout of the lattice nodes
 # ======================================================================================
 # catches: a wrong number of DOFs per entity (face and cell nodes lumped together, the "interior"
-# of Element.classify_nodes), a canonical order of edge or face DOFs other than the documented one
+# of Element.classify_nodes), a canonical order of edge or face DOFs other than the documented one,
+# canonical coordinates that are not integer barycentric coordinates of the degree (a vertex row
+# [1] instead of [degree])
 @pytest.mark.parametrize("D, degree", [(3, 1), (3, 2), (3, 3), (3, 4), (2, 1), (2, 3), (2, 4), (2, 6)])
 def test_layout_counts_and_canonical_orders(D, degree):
     lay = layout(CELLS[D], degree)
     expected = tuple(math.comb(degree - 1, d) for d in range(D + 1))
     assert lay.counts == expected
     assert api("get_family")("Lagrange").dofs_per_entity(CELLS[D], degree) == expected
+    assert lay.canonical[0].tolist() == [[degree]]
+    for d, rows in enumerate(lay.canonical):
+        assert rows.dtype == torch.long and tuple(rows.shape) == (expected[d], d + 1), d
+        assert bool((rows.sum(1) == degree).all()) and bool((rows > 0).all()), d
     assert lay.canonical[1].tolist() == [[degree - j, j] for j in range(1, degree)]
     if D == 3:
         faces = {3: [[1, 1, 1]], 4: [[2, 1, 1], [1, 2, 1], [1, 1, 2]]}.get(degree, [])
@@ -132,7 +138,7 @@ def test_reference_basis_is_unisolvent_and_reproduces_monomials(degree):
     # Linux, the tolerance is 1e-14 * cond)
     tol = 1e-14 * cond
     tab = fam.tabulate(Tetrahedron, degree, nodes)
-    close(tab["value"], torch.eye(nodes.shape[0], dtype=DT), atol=tol, what="phi_i(node_j)")
+    close(tab["value"], torch.eye(nodes.shape[0], dtype=DT), rtol=0, atol=tol, what="phi_i(node_j)")
     x = R.random_ref_points(3, 40, seed=301)
     tab = fam.tabulate(Tetrahedron, degree, x)
     mx, gx = R.monomials(x, exps)
@@ -288,15 +294,23 @@ def test_mesh_node_numbering_at_the_mesh_order(name, degree):
     close(f["value"][0], f["value"][1], atol=1e-10, what="trace")
 
 
-# catches: degrees 5 and above accepted on tetrahedra, where Tetrahedron.get_basis has no nodes
+# catches: degrees 5 and above accepted on tetrahedra, where Tetrahedron.get_basis has no nodes,
+# and family methods that fail with an unrelated error (IndexError, AssertionError) on a degree
+# the family does not support instead of NotImplementedError
 def test_degree_five_or_more_is_refused_on_tetrahedra():
     fam = api("get_family")("Lagrange")
     for degree in (1, 2, 3, 4):
         assert fam.supports(Tetrahedron, degree)
+    x = torch.full((1, 3), 0.25, dtype=DT)
     for degree in (5, 6, 8):
         assert not fam.supports(Tetrahedron, degree)
         with pytest.raises(NotImplementedError, match="degree %d on Tetrahedron" % degree):
             FS(R.fixture("tet"), degree)
+    for degree in (0, 5):
+        for call in (lambda: fam.dofs_per_entity(Tetrahedron, degree), lambda: fam.dual(Tetrahedron, degree),
+                     lambda: fam.tabulate(Tetrahedron, degree, x)):
+            with pytest.raises(NotImplementedError, match="degree %d on Tetrahedron" % degree):
+                call()
     assert fam.supports(Triangle, 7)
 
 
@@ -357,6 +371,31 @@ def test_interpolation_reproduces_polynomials(name, degree):
     scale = float(p(x).abs().max())
     close(ev.value(u), p(x).reshape(ev.x.shape[:2]), rtol=0, atol=1e-11 * scale, what="value")
     close(ev.grad(u), p.grad(x).reshape(ev.x.shape), rtol=0, atol=1e-9 * scale, what="gradient")
+
+
+# catches: interpolation or evaluation on curved cells that is not the pull-back of P_k. The space holds the
+# functions whose pull-back to the reference cell lies in P_k: on a quadratic geometry the interpolant of a physical
+# polynomial of degree floor(k / 2), whose pull-back has degree <= k, is exact in value and gradient, while a physical
+# polynomial of degree k (pull-back of degree 2k) is not reproduced
+@pytest.mark.parametrize("name", ["tet10c", "gen-tet10c"])
+@pytest.mark.parametrize("degree", [3, 4])
+def test_interpolation_on_curved_meshes_reproduces_pulled_back_polynomials(name, degree):
+    mesh = R.fixture(name)
+    V = FS(mesh, degree)
+    ev = V.evaluator(2 * degree + 2)
+    x = ev.x.reshape(-1, 3)
+    errors = []
+    for deg in (degree // 2, degree):
+        p = R.Polynomial(3, deg, seed=311 + degree)
+        u = V.interpolate(p)
+        scale = float(p(x).abs().max())
+        errors.append(float((ev.value(u) - p(x).reshape(ev.x.shape[:2])).abs().max()) / scale)
+        if deg == degree // 2:
+            close(ev.value(u), p(x).reshape(ev.x.shape[:2]), rtol=0, atol=1e-11 * scale, what="value")
+            close(ev.grad(u), p.grad(x).reshape(ev.x.shape), rtol=0, atol=1e-9 * scale, what="gradient")
+    print("[measure] %s P%d: physical degree %d %.2e, physical degree %d %.2e relative"
+          % (name, degree, degree // 2, errors[0], degree, errors[1]))
+    assert errors[1] > 1e-7, "a physical polynomial of degree k is not in the space on curved cells"
 
 
 # catches: boundary DOFs that miss the face DOFs of boundary faces or take those of interior faces
