@@ -243,6 +243,21 @@ nitpick_ignore = [
     # torch.nn.Module.type's inherited signature uses dst_type — see
     # nitpick_ignore_regex below for the py:class case; this is py:attr.
     ('py:attr',  'dst_type'),
+    # Informal type phrases of NumPy-style parameter types ("number,
+    # torch.Tensor or nn.Parameter", "array_like or callable", "Mapping[str,
+    # selector]", "Mapping[str, condition]"), as in tensormesh.dg and
+    # tensormesh.mesh.MeshEntities.
+    ('py:class', 'number'),
+    ('py:class', 'callable'),
+    ('py:class', 'array_like'),
+    ('py:class', 'selector'),
+    ('py:class', 'condition'),
+    ('py:class', 'nn.Parameter'),
+    # ConservationLaw documents mass_order in one entry with the other rule
+    # orders, which gives no target of its own; _viscous_context is a private
+    # hook of ConservationLaw named in a docstring.
+    ('py:attr',  'mass_order'),
+    ('py:meth',  '_viscous_context'),
 ]
 
 nitpick_ignore_regex = [

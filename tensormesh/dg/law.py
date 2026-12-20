@@ -34,8 +34,7 @@ is ``M⁻¹ R``. Everything is batched over leading dimensions of the state and
 differentiable in the state, in the parameters of the fluxes and in the mesh
 points; no matrix is assembled.
 
-**Experimental:** not part of the API reference yet; the interface may still
-change.
+**Experimental:** the interface may still change.
 """
 import contextlib
 import contextvars
@@ -381,20 +380,22 @@ class ConservationLaw(nn.Module):
     functions, with gradients ``grad_u [*batch, *points, C, D]`` (the
     derivative axis last):
 
-    ===============================================  ===============================  ===============================
-    method                                           result                           default
-    ===============================================  ===============================  ===============================
-    ``viscous_flux(u, grad_u, x, t)``                ``[*batch, *points, C, D]``,     not overridden: no viscous
-                                                     ``G``                            terms
-    ``viscous_boundary_state(name, u, n, x, t)``     ``[*batch, *points, C]``, the    ``boundary_state(name, u, n,
-                                                     state ``u_b`` the viscous        x, t)``
-                                                     terms see on the boundary
-    ``boundary_viscous_flux(name, u, ub, grad_u,     ``[*batch, *points, C]``, the    ``viscous_flux(ub, grad_u, x,
-    n, x, t)``                                       viscous flux ``G · n`` into      t) · n``
-                                                     the boundary facet
-    ``diffusivity(u, x, t)``                         ``[*batch, *points]``, ``>= 0``  required by :meth:`time_step`
-                                                                                      of a viscous law
-    ===============================================  ===============================  ===============================
+    =======================================================  ============================  ============================
+    method                                                   result                        default
+    =======================================================  ============================  ============================
+    ``viscous_flux(u, grad_u, x, t)``                        ``[*batch, *points, C, D]``,  not overridden: no viscous
+                                                             ``G``                         terms
+    ``viscous_boundary_state(name, u, n, x, t)``             ``[*batch, *points, C]``,     ``boundary_state(name, u,
+                                                             the state ``u_b`` the         n, x, t)``
+                                                             viscous terms see on the
+                                                             boundary
+    ``boundary_viscous_flux(name, u, ub, grad_u, n, x, t)``  ``[*batch, *points, C]``,     ``viscous_flux(ub, grad_u,
+                                                             the viscous flux ``G · n``    x, t) · n``
+                                                             into the boundary facet
+    ``diffusivity(u, x, t)``                                 ``[*batch, *points]``,        required by
+                                                             ``>= 0``                      :meth:`time_step` of a
+                                                                                           viscous law
+    =======================================================  ============================  ============================
 
     ``viscous_flux`` returns the full shape; the other three may return
     anything that broadcasts to their target from the right. The viscous
@@ -455,7 +456,7 @@ class ConservationLaw(nn.Module):
         Passed to :meth:`__post_init__`.
     boundary : Mapping[str, selector], optional
         Boundary groups: names (any strings) to facet selectors as in
-        :meth:`FunctionSpace.boundary_dofs` (``None`` for every boundary
+        :meth:`~tensormesh.space.FunctionSpace.boundary_dofs` (``None`` for every boundary
         facet, a side-set name, a boolean facet mask, facet ids). Every
         boundary facet must be in exactly one group; a group may be empty.
         Default: one group ``"boundary"`` with every boundary facet (no group
@@ -901,7 +902,7 @@ class ConservationLaw(nn.Module):
     # ------------------------------------------------------------------ #
     @property
     def dtype(self) -> torch.dtype:
-        """The precision of the law: the dtype of its points."""
+        """The precision of the law, the dtype of its points."""
         return self.evaluator.points.dtype
 
     @property
@@ -1086,7 +1087,7 @@ class ConservationLaw(nn.Module):
         condition (``None`` for a law without kinds of conditions), the number
         of its ``facets``, the SHA-256 of their corner point ids
         (``sha256``) and the keys of its constants in the ``state_dict``
-        (``state``, by field). :meth:`load_state_dict` reads it to restore the
+        (``state``, by field). :meth:`~torch.nn.Module.load_state_dict` reads it to restore the
         constants of the groups by name (see the class notes on checkpoints).
         """
         return _encode_groups(self._groups_description())
@@ -1094,7 +1095,7 @@ class ConservationLaw(nn.Module):
     def set_extra_state(self, state) -> None:
         r"""Accept the description of the law's own boundary groups.
 
-        :meth:`load_state_dict` checks the description of a checkpoint and
+        :meth:`~torch.nn.Module.load_state_dict` checks the description of a checkpoint and
         matches its groups to the law's before it loads anything, then passes
         the law's own description here.
 

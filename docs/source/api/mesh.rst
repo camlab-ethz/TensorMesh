@@ -14,6 +14,24 @@ Mesh
 .. autofunction:: tensormesh.mesh.mesh.local_facets
 
 
+Mesh entities
+-------------
+
+:attr:`tensormesh.Mesh.entities`, a cached :class:`MeshEntities`, numbers
+the vertices, edges, faces and facets of a triangle or tetrahedron mesh of
+any order from the corner vertices of the connectivity alone, and records
+the cells around every entity with its local position and orientation in
+them. The function spaces of :mod:`tensormesh.space` and the laws of
+:mod:`tensormesh.dg` are numbered through it; on a periodic mesh the
+entities are those of the quotient. The class is experimental: its
+interface may still change.
+
+.. autoclass:: tensormesh.mesh.MeshEntities
+    :members:
+    :exclude-members: extra_repr, vertices, vertex_g2l, edges, faces, cell_edges, cell_faces, face_edges, cell_perm,
+        edge_cell, edge_local, facets, cell_facets, facet_cells, facet_local, facet_embed, facet_sorted_local,
+        interior_facets, boundary_facets, periodic_facets, dim, n_vertex, n_edge, n_face, n_facet, n_cell
+
 Periodic meshes
 ---------------
 

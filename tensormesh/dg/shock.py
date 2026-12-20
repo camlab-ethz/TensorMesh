@@ -9,8 +9,7 @@ the BR2 machinery of the viscous terms. No limiter is involved, so the
 residual stays differentiable almost everywhere (in the state, the
 parameters of the law and of the viscosity, and the mesh points).
 
-**Experimental:** not part of the API reference yet; the interface may still
-change.
+**Experimental:** the interface may still change.
 """
 import math
 import numbers

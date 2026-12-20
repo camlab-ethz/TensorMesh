@@ -78,7 +78,7 @@ class CompressibleEuler(ConservationLaw):
     0`` (a gas at rest, the initial state of a shock tube), where
     ``cell_speed`` is not differentiable. The artificial viscosity passes no
     flux through boundary facets, so in a closed box of slip walls the
-    integrals of mass and total energy of :meth:`rhs` vanish with shock
+    integrals of mass and total energy of :meth:`~tensormesh.dg.ConservationLaw.rhs` vanish with shock
     capturing as without it.
 
     Examples
