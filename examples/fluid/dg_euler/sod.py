@@ -23,9 +23,9 @@ smoothed over half a cell (``tanh`` profiles of density and pressure;
 (``start="sharp"``). A jump that lies on facets (``"sharp"`` on the aligned
 strip) is invisible to the smoothness sensor at ``t = 0`` (constant cells),
 and at ``p = 1`` the first step of the unlimited DG scheme then drives the
-pressure on the facets next to the jump negative before any viscosity acts;
-the ``L2`` projection of the sharp step over- and undershoots in the cells
-it cuts (negative energy at ``p = 2``). The long sides are slip walls
+pressure on the facets next to the jump negative before any viscosity acts
+(on the rotated strip the cells the diaphragm cuts take mixed means, and
+the jump is spread over them). The long sides are slip walls
 (``"wall"``), the ends have the initial left and right states as exterior
 states, HLLC, ``"DG"`` of degree 1 or 2, :class:`~tensormesh.ode.SSPRK3`
 with :meth:`ConservationLaw.time_step` at ``cfl = 0.5``, and
