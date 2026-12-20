@@ -86,8 +86,9 @@ with any leading batch dimensions. :meth:`~ConservationLaw.rhs` is
 ``M⁻¹ R(u, t)`` and :meth:`~ConservationLaw.residual` is ``R(u, t)``.
 :meth:`~ConservationLaw.integral` integrates the DG function exactly, so
 ``law.integral(law.rhs(u, t))`` is the rate of change of the totals: it
-vanishes on a periodic mesh and equals the net flux through the boundary
-(plus the integral of the source) otherwise. With boundaries, give the
+vanishes on a periodic mesh and otherwise equals the net flux into the
+domain through the boundary plus the integral of the source. With
+boundaries, give the
 groups and their conditions at construction, for instance
 ``Euler.from_space(V, boundary={"wall": "obstacle", "far": "outer"},
 conditions={"wall": "wall", "far": far_state})`` (see
