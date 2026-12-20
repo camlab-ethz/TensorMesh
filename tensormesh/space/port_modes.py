@@ -39,6 +39,7 @@ modes biorthogonal, ``x_kᵀ r_l = 0`` for ``k ≠ l``, also in lossy media.
 import functools
 import math
 import numbers
+import warnings
 from collections.abc import Sequence
 from typing import Dict, List, Optional, Tuple
 
@@ -87,6 +88,10 @@ BLOCK_RTOL = 1e-8
 #: a mode has no transverse curl (no ``H_z``), or no ``e_z``, when the energy ratio, or the norm ratio, of ``kinds``
 #: is at most this
 KIND_RTOL = 1e-6
+#: ``reference=``: a listed mode matches a mode of the reference when the squared cosine of the angle between them in
+#: the inner product of the port operator ``T`` (between a mode and the span of a degenerate cluster, where one of them
+#: belongs to one) is at least this; above 1/2 no other mode of nearly orthogonal modes can match as well
+MATCH_MIN = 0.5
 #: after a symmetric diagonal scaling, an LU pivot of ``B`` counts as zero below ``eps^(2/3)`` of the largest
 PIVOT_RTOL = torch.finfo(torch.float64).eps ** (2.0 / 3.0)
 
@@ -1162,6 +1167,11 @@ class PortModes:
         each as a tuple of mode indices.
     norms : torch.Tensor
         ``[K]`` complex, ``N_k = H_kk``.
+    aligned : torch.Tensor
+        ``[K]`` bool: the modes aligned to the modes of ``reference=`` of
+        :func:`port_modes` (simple modes matched to simple ones, scaled to
+        ``|N_k| = 1`` with the sign that follows the reference); all
+        ``False`` without a reference.
     biorthogonality : float
         ``max_{k≠l} |H_kl| / sqrt(|H_kk H_ll|)`` of ``H = sym(Xᵀ R)`` (``0`` for
         one mode): round-off for well separated modes, larger for nearly
@@ -1194,20 +1204,24 @@ class PortModes:
 
     Notes
     -----
-    The phase of every mode is fixed by its largest transverse DOF, which is
-    ``1`` (real for a real ``β²`` of real materials, given in a real dtype);
-    it is not continuous over a frequency sweep. The index of that DOF is
-    chosen without gradient, so the scale-dependent outputs (``vectors``,
+    Without ``reference=``, the phase of every mode is fixed by its largest
+    transverse DOF, which is ``1`` (real for a real ``β²`` of real
+    materials, given in a real dtype). The index of that DOF is chosen
+    without gradient, so the scale-dependent outputs (``vectors``,
     ``functionals``, ``norms``, the 2-D fields, the profiles) are not
     continuous where two DOFs tie for the largest modulus, as on symmetric
     meshes: there mode ``k`` changes by a factor ``c_k`` of modulus 1 (``−1``
-    for a real mode). An S-parameter follows the normalisation of both of
-    its modes: from mode ``k`` of one port to mode ``l`` of the same or
-    another port it changes by ``c_k / c_l``, so that a transmission
-    coefficient or the coupling of two modes can jump (change sign, for real
-    modes) where the index of one of its modes changes. Continuous are
-    ``β``, ``γ``, the port term, every ``|S|`` (the powers) and the
-    reflection of a mode into itself (``k = l`` at one port). Inside a
+    for a real mode). The S-parameters use the vectors ``x_k / sqrt(N_k)``
+    (principal root), which such a factor changes by the sign ``σ_k = c_k
+    sqrt(N_k) / sqrt(c_k² N_k) = ±1``: an S-parameter from mode ``k`` to
+    mode ``l`` of the same or another port changes by ``σ_k σ_l``, so that a
+    transmission coefficient or the coupling of two modes can change sign
+    where the index of one of its modes changes, and, for a lossy mode, also
+    where ``N_k`` crosses the negative real axis. Continuous are ``β``,
+    ``γ``, the port term, every ``|S|`` (the powers) and the reflection of a
+    mode into itself (``k = l`` at one port). With ``reference=`` the
+    S-parameters are continuous along a sweep (see *Phase reference* in
+    :func:`port_modes`, and :attr:`aligned`). Inside a
     degenerate cluster the modes are one biorthogonal basis of its span,
     which is arbitrary (it may differ between platforms): the port term
     depends on the span only, and per-mode S-parameters inside a cluster
@@ -1278,6 +1292,12 @@ class PortModes:
     def norms(self) -> torch.Tensor:
         """``[K]`` complex: ``N_k = x_kᵀ r_k``."""
         return _usable(self._N)
+
+    @property
+    def aligned(self) -> torch.Tensor:
+        """``[K]`` bool: the modes aligned to the modes of ``reference=`` (simple modes matched to simple ones; all
+        ``False`` without a reference), on the mesh's device (a copy)."""
+        return self._aligned.clone()
 
     def _dense(self, free: torch.Tensor) -> torch.Tensor:
         out = torch.zeros(self.n_dofs, free.shape[1], dtype=free.dtype, device=free.device)
@@ -1417,8 +1437,86 @@ def _kinds(section: _Section, k0: float, et2: torch.Tensor, ez2: torch.Tensor, b
     return tuple(out)
 
 
+
+# ---------------------------------------------------------------------------
+# the phase reference: the listed modes matched to the modes of a reference
+# ---------------------------------------------------------------------------
+def _check_reference(reference, section: _Section, degree: int) -> None:
+    """``reference`` is :class:`PortModes` of the same port: its facets, free DOFs and degree (private)."""
+    if not isinstance(reference, PortModes):
+        raise TypeError(f"reference must be PortModes (from port_modes), got {type(reference).__name__}")
+    theirs = reference._section
+    if reference.degree != degree or not np.array_equal(theirs.ids, section.ids) \
+            or not np.array_equal(theirs.free3, section.free3):
+        raise ValueError(f"the reference holds the modes of another port: {theirs.ids.size} facets, "
+                         f"{theirs.free3.size} free DOFs and degree {reference.degree}, against {section.ids.size}, "
+                         f"{section.free3.size} and {degree} here (the same facets, PEC DOFs and degree are needed)")
+
+
+def _span_cosines(Q: np.ndarray, TQ: np.ndarray, TV: np.ndarray, hermitian: np.ndarray) -> np.ndarray:
+    """``cos²`` of the angles between the columns of ``V`` and the span of the columns of ``Q`` in the inner product
+    of ``T`` (``TQ = T Q``, ``TV = T V``, ``hermitian = diag(Vᴴ T V)``; private)."""
+    gram = Q.conj().T @ TQ
+    c = Q.conj().T @ TV
+    return np.einsum("ij,ij->j", c.conj(), np.linalg.solve(gram, c)).real / hermitian
+
+
+def _match(reference, units, X: torch.Tensor, N: torch.Tensor, T: torch.Tensor):
+    """The listed modes matched to the modes of ``reference`` (plain tensors, see :class:`_Bottom`; private).
+
+    The affinity of reference mode ``j`` and listed mode ``k`` is ``cos²`` of the angle between ``x_j`` and ``x_k``
+    in the inner product of ``T`` (``|x_jᴴ T x_k|² / (x_jᴴ T x_j · x_kᴴ T x_k)``), or between one of them and the
+    span of the degenerate cluster the other belongs to; the assignment of largest total affinity matches them, and
+    a place is aligned when its match has at least :data:`MATCH_MIN`, both modes are simple and their phases agree
+    up to a sign. Returns ``order`` (``order[j]``: the listed mode in place of the reference's mode ``j``), whether
+    each place is aligned and its sign ``s_j``: that of ``Re ê_jᴴ T ê_k``, ``ê = x / sqrt(N)`` the vectors that the
+    S-parameters use, and the simple modes of the reference without a clear counterpart (a description of each).
+    """
+    import scipy.optimize
+
+    Xn, Nn, Tm = X.numpy(), N.numpy(), T.numpy()
+    Xr = reference._X.detach().to(device=_CPU, dtype=torch.complex128).numpy()
+    Nr = reference._N.detach().to(device=_CPU, dtype=torch.complex128).numpy()
+    K, Kr = Xn.shape[1], Xr.shape[1]
+    if Kr != K:
+        raise ValueError(f"the reference lists {Kr} modes, these modes {K}: a crossing of modes at the truncation "
+                         f"boundary changed the count (degenerate clusters and conjugate pairs are never cut); align "
+                         f"to modes with the same count, or list another n_modes")
+    TXn, TXr = Tm @ Xn, Tm @ Xr
+    hn = np.einsum("ij,ij->j", Xn.conj(), TXn).real
+    hr = np.einsum("ij,ij->j", Xr.conj(), TXr).real
+    affinity = np.abs(Xr.conj().T @ TXn) ** 2 / np.outer(hr, hn)              # [Kr, K]
+    new_clusters = [list(unit) for unit in units if len(unit) > 1]
+    old_clusters = [list(cluster) for cluster in reference.clusters]
+    for h in new_clusters:
+        affinity[:, h] = _span_cosines(Xn[:, h], TXn[:, h], TXr, hr)[:, None]
+    for g in old_clusters:
+        affinity[g, :] = _span_cosines(Xr[:, g], TXr[:, g], TXn, hn)[None, :]
+    _, order = scipy.optimize.linear_sum_assignment(affinity, maximize=True)
+    order = [int(k) for k in order]
+    # inside the places of a reference cluster, and among the modes of a cluster here, the affinities tie: keep the
+    # listed order there (any assignment inside is as good)
+    groups = old_clusters + [[j for j in range(K) if order[j] in h] for h in new_clusters]
+    for places in groups:
+        places = sorted(places)
+        for j, k in zip(places, sorted(order[j] for j in places)):
+            order[j] = k
+    clustered_new = {k for h in new_clusters for k in h}
+    clustered_old = {j for g in old_clusters for j in g}
+    matched, signs, lost = [], [], []
+    for j, k in enumerate(order):
+        simple = j not in clustered_old and k not in clustered_new
+        overlap = complex((Xr[:, j] / np.sqrt(Nr[j] + 0j)).conj() @ (TXn[:, k] / np.sqrt(Nn[k] + 0j)))
+        clear = affinity[j, k] >= MATCH_MIN and abs(overlap.real) >= 0.5 * abs(overlap)
+        if simple and not clear:
+            lost.append(f"{j} (cos² {float(affinity[j, k]):.3f})")
+        matched.append(simple and clear)
+        signs.append(-1.0 if simple and clear and overlap.real < 0 else 1.0)
+    return order, matched, signs, lost
+
+
 def port_modes(mesh, facets, k0, *, eps=None, mu=None, pec=None, natural=None, n_modes: int = 4, degree: int = 1,
-               quadrature_order: Optional[int] = None, max_dense: int = 2000) -> PortModes:
+               quadrature_order: Optional[int] = None, max_dense: int = 2000, reference=None) -> PortModes:
     r"""The guided modes of the planar cross-section of a waveguide port (experimental).
 
     Solves the eigenproblem of Lee, Sun and Cendes (see the module notes) on
@@ -1474,6 +1572,15 @@ def port_modes(mesh, facets, k0, *, eps=None, mu=None, pec=None, natural=None, n
     max_dense : int, optional
         The largest number of free transverse unknowns ``n_t`` of the dense
         eigenproblem. Default 2000.
+    reference : PortModes, optional
+        Modes of the same port to follow, those of the previous step of a
+        sweep over ``k0``, the materials or the points, say: the listed
+        modes (the same set) take the order of the reference's, matched by
+        their overlaps, and every simple mode matched to a simple mode is
+        scaled to ``|N_k| = 1`` with the sign that follows the reference, so
+        that the S-parameters are continuous along the sweep (see *Phase
+        reference*). Default ``None``: the modes in the order of ``Re β²``,
+        each with its largest transverse DOF ``1``.
 
     Returns
     -------
@@ -1488,7 +1595,8 @@ def port_modes(mesh, facets, k0, *, eps=None, mu=None, pec=None, natural=None, n
     TypeError
         For a ``mesh`` that is not a :class:`~tensormesh.Mesh`, non-integer
         counts, a ``k0`` that is not a real number or real 0-d tensor,
-        materials that are not numbers or floating tensors.
+        materials that are not numbers or floating tensors, a ``reference``
+        that is not :class:`PortModes`.
     ValueError
         For a mesh that is not made of tetrahedra, invalid counts, a ``k0``
         that is not positive and finite, materials of the wrong shape or with
@@ -1500,7 +1608,9 @@ def port_modes(mesh, facets, k0, *, eps=None, mu=None, pec=None, natural=None, n
         defective cluster, a singular biorthogonality matrix (the smallest
         singular value of the equilibrated ``sym(Xᵀ R)`` at most ``1e-12`` of
         the largest), and when derivatives are requested (in reverse or
-        forward mode) and a listed mode is degenerate.
+        forward mode) and a listed mode is degenerate. For a ``reference``
+        of another port (facets, PEC DOFs, degree) or with another number of
+        modes.
     KeyError
         For an unknown side set.
     NotImplementedError
@@ -1580,10 +1690,11 @@ def port_modes(mesh, facets, k0, *, eps=None, mu=None, pec=None, natural=None, n
     forward mode. The scale-dependent outputs (``vectors``, ``functionals``,
     ``norms``, the profiles) follow the index of the largest transverse DOF,
     chosen without gradient: where two DOFs tie for it (symmetric meshes) a
-    mode changes by a factor of modulus 1 (a sign for a real mode), and so
-    may the S-parameters between two different modes or ports, while ``β``,
-    ``γ``, every ``|S|`` and the reflection of a mode into itself stay
-    continuous (see :class:`PortModes`).
+    mode changes by a factor of modulus 1 (a sign for a real mode), and the
+    S-parameters between two different modes or ports may change sign,
+    while ``β``, ``γ``, every ``|S|`` and the reflection of a mode into
+    itself stay continuous (see :class:`PortModes`); with ``reference=`` no
+    such jump remains (*Phase reference*).
 
     =======================================================  ======================================
     Derivative                                               Support
@@ -1607,6 +1718,37 @@ def port_modes(mesh, facets, k0, *, eps=None, mu=None, pec=None, natural=None, n
     :mod:`torch.autograd.forward_ad`. :func:`torch.func.vmap` would batch
     eigenproblems whose listed modes (their count, order and normalisation)
     are chosen from their values: call ``port_modes`` per batch element.
+
+    *Phase reference.* No normalisation computed from the modes at one point
+    alone is continuous everywhere: a real eigenvector carried around a
+    degeneracy of two modes in a plane of parameters comes back with the
+    opposite sign (G. Herzberg and H. C. Longuet-Higgins, Discuss. Faraday
+    Soc. 35, 77–82, 1963), so a continuous sign belongs to a path, and
+    ``reference=`` follows one. The listed modes are matched to the
+    reference's by ``cos²`` of the angle between them in the inner product
+    of the port operator ``T``, ``|x_jᴴ T x_k|² / (x_jᴴ T x_j · x_kᴴ T
+    x_k)``, in the assignment of largest total (each match at least
+    ``1/2``), and take the reference's order, so that modes that cross in
+    ``Re β²`` keep their places. A simple mode matched to a simple mode is
+    scaled to ``|N_k| = 1``: ``N_k = 1`` for a complex mode, while a real
+    mode stays real (``N_k = ±i`` when propagating, ``±1`` when
+    evanescent), with the sign that makes ``Re ê_jᴴ T ê_k > 0``, ``ê = x /
+    sqrt(N)`` the vectors of the S-parameters. Passing each step's modes on
+    as the next step's reference, the S-parameters of these modes are
+    continuous along the sweep, also through ties and where a lossy norm
+    crosses the negative real axis, and differentiable; their moduli and the
+    symmetry of a reciprocal structure are those of the default modes (the
+    two differ by signs and the order only). The modes of a degenerate
+    cluster, in the reference or here, have no identity of their own: they
+    are matched as a subspace (``cos²`` of the angle to the cluster's span),
+    take the places of their counterparts and keep the default
+    normalisation, ``False`` in :attr:`PortModes.aligned`; across such a
+    step only invariants of the cluster (its summed power) compare. A simple
+    mode of the reference without a clear counterpart (``cos²`` below
+    ``1/2``, or a phase that does not follow by a sign: a step too large,
+    nearly degenerate modes that mix, a crossing at the truncation boundary)
+    warns (:class:`UserWarning`); the listed modes left take the remaining
+    places, unaligned. Another number of modes raises :class:`ValueError`.
 
     *Sweeps.* :meth:`~tensormesh.space.MultiModeWavePort.set_modes` replaces
     the modes of a port for another ``k0`` with the same count; when a
@@ -1669,6 +1811,8 @@ def port_modes(mesh, facets, k0, *, eps=None, mu=None, pec=None, natural=None, n
         return section
 
     section = _bottom(static, points, *(selectors[i] for i in given))
+    if reference is not None:
+        _check_reference(reference, section, degree)
 
     # the live 2-D points, in the frame of the live points (differentiable in them), and the materials of the cells
     # behind the facets
@@ -1716,12 +1860,35 @@ def port_modes(mesh, facets, k0, *, eps=None, mu=None, pec=None, natural=None, n
     flip = forward_branch & (power < 0)
     sign = torch.where(flip, -1.0, 1.0).to(cdtype)
     beta, R, N = beta * sign, R * sign[None, :], N * sign
-    Ez = (1j * beta)[None, :] * Y                                        # the DOFs of e_z = iβ y, [n_z, K]
 
     # the biorthogonality matrix H = sym(Xᵀ R) (§18.1: the port uses it whole), and the checks
     H = (X.T @ R + R.T @ X) / 2
     _check_modes(beta, X, R, H, k_value, epsmu)
     biorthogonality = _off_diagonal(H)
+
+    aligned = torch.zeros(K, dtype=torch.bool)
+    if reference is not None:
+        # the reference's order, and the simple modes matched to simple ones scaled to |N_k| = 1 with the sign that
+        # follows the reference (see the notes): the matching on the values, the scaling in the graph
+        order, matched, signs, lost = _bottom(functools.partial(_match, reference, units), X, N, pencil.T)
+        if lost:
+            warnings.warn(f"port_modes: modes {', '.join(lost)} of the reference have no clear counterpart among the "
+                          f"listed modes (cos² of the angle in the inner product of T below {MATCH_MIN}, or a phase "
+                          f"that does not follow by a sign): they take the remaining places unaligned "
+                          f"(PortModes.aligned), and their S-parameters need not be continuous. The modes changed too "
+                          f"much between the reference and here (take a smaller step), nearly degenerate modes mix "
+                          f"(compare the summed power of the group), or a mode crossed the truncation boundary (list "
+                          f"more modes)", stacklevel=2)
+        perm = torch.tensor(order)
+        b2, scale_b2, real, beta = b2[perm], scale_b2[perm], real[perm], beta[perm]
+        X, Y, R, N, H = X[:, perm], Y[:, perm], R[:, perm], N[perm], H[perm][:, perm]
+        position = {k: j for j, k in enumerate(order)}
+        units = sorted(tuple(sorted(position[k] for k in unit)) for unit in units)
+        aligned = torch.tensor(matched, dtype=torch.bool)
+        root = torch.where(real, N.abs().sqrt().to(cdtype), torch.sqrt(N + 0j))
+        c = torch.where(aligned, torch.tensor(signs, dtype=cdtype) / root, torch.ones((), dtype=cdtype))
+        X, Y, R, N, H = X * c[None, :], Y * c[None, :], R * c[None, :], N * c * c, H * c[:, None] * c[None, :]
+    Ez = (1j * beta)[None, :] * Y                                        # the DOFs of e_z = iβ y, [n_z, K]
 
     # outputs: Rayleigh admittances, propagation, kinds, 2-D fields
     T = pencil.T.to(cdtype)
@@ -1758,6 +1925,6 @@ def port_modes(mesh, facets, k0, *, eps=None, mu=None, pec=None, natural=None, n
         _propagating=propagating.to(device), _kinds=kinds, _clusters=clusters,
         _N=N.to(device=device, dtype=ctype), _X=X.to(device=device, dtype=ctype), _R=R.to(device=device, dtype=ctype),
         _et=et2, _ez=ez2, _mu_inv2=mu_inv2, _eps2=eps2, _real=real & real_input, _b2_real=b2.detach().real,
-        _biorthogonality=biorthogonality,
+        _biorthogonality=biorthogonality, _aligned=aligned.to(device),
         _axes=axes,
     )
