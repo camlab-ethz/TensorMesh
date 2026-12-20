@@ -8,9 +8,12 @@ derivatives, against central finite differences and against each other.
   ``torch.func.grad`` against the forward tangent contracted with the same weights;
 * the S-parameters of a two-port guide with five modes per port: reverse mode and the forward tangent of all entries
   against finite differences;
-* second derivatives: a double backward against finite differences of the reverse gradient, ``torch.func.hessian``
-  and forward over reverse (``jacfwd(jacrev)``);
-* ``torch.func.vmap`` raises ``NotImplementedError``; a listed degenerate cluster refuses every derivative mode.
+* second derivatives, for real and for lossy materials: a double backward against finite differences of the reverse
+  gradient, ``torch.func.hessian``, forward over reverse (``jacfwd(jacrev)``) and reverse over reverse;
+* single-precision inputs (``float32`` points and ``k0``, a ``complex64`` permittivity) against double precision;
+* forward mode over forward mode (``jacfwd(jacfwd)``, ``jvp`` of ``jvp``) raises ``NotImplementedError`` while every
+  composition with reverse mode agrees; ``torch.func.vmap`` over ``k0``, the materials or the points raises
+  ``NotImplementedError`` (over an unrelated tensor it runs); a listed degenerate cluster refuses every derivative mode.
 
 Finite differences: central, relative step 1e-5 (truncation ~1e-10, rounding ~1e-10 relative); tolerances 1e-6
 relative to the largest entry. Forward and reverse mode solve transposed bordered systems: they agree to round-off.
@@ -34,7 +37,7 @@ WALLS = ["xmin", "xmax", "ymin", "ymax"]
 
 
 def _guide(cells):
-    """The guide of the reports: (0, 0, 0) to (2, 1, 0.5), PEC walls around the ports ``zmin`` and ``zmax``."""
+    """A rectangular guide from (0, 0, 0) to (2, 1, 0.5): PEC walls around the ports ``zmin`` and ``zmax``."""
     return structured_box((0, 0, 0), (2, 1, 0.5), cells=cells)
 
 
@@ -174,9 +177,10 @@ def test_forward_and_reverse_agree_on_the_source_of_a_port(name):
     assert abs(reverse - contracted) <= 1e-12 * float((weights.abs() * forward.abs()).sum())
 
 
-def test_forward_mode_on_the_reference_guide():
-    # the reported case: reverse mode gives d Re beta / d k0 = 1.27822703377 (= finite differences); forward mode gave
-    # no tangent on beta and -1.15e-30 on Im gamma (TE10: gamma = i beta), torch.func.jvp a storage-access error
+def test_forward_mode_on_the_coarse_guide():
+    # TE10 of the coarse guide at k0 = 2.5: reverse mode gives d Re beta / d k0 = 1.27822703377 (= finite differences);
+    # without a forward-mode rule, forward mode gave no tangent on beta and -1.15e-30 on Im gamma (gamma = i beta), and
+    # torch.func.jvp a storage-access error
     mesh = _guide((4, 2, 1))
     one = torch.ones((), dtype=DT)
     with fwAD.dual_level():
@@ -301,6 +305,77 @@ def test_second_derivatives_of_the_modes():
     assert float((fwd_over_rev - double).abs().max()) <= 1e-10 * scale
 
 
+def test_second_derivatives_with_lossy_materials():
+    # catches: a conjugation slip in the second derivatives of a complex X_t (lossy materials), which the real case
+    # above cannot see: the Hessian in k0, Re eps and Im eps of real and imaginary parts of beta, gamma and the norms
+    # against finite differences of the reverse gradient, symmetric, and the same by double backward,
+    # torch.func.hessian, forward over reverse and reverse over reverse
+    w = torch.tensor([1.0, -0.6, 0.4], dtype=DT)
+
+    def loss(q):
+        eps = torch.where(LOAD, q[1] + 1j * q[2], torch.ones((), dtype=C128))
+        md = port_modes(MESH, "zmin", q[0], eps=eps, n_modes=N_MODES)
+        b, g, n = md.beta, md.gamma, md.norms
+        return (((b.real + 0.7 * b.imag) + 0.05 * (n.real - n.imag)) * w).sum() + 0.2 * g[1].imag - 0.3 * g[2].real
+    q0 = torch.tensor([K0, 3.0, -0.2], dtype=DT)                       # a passive loss, Im eps < 0
+    q = q0.clone().requires_grad_(True)
+    (g,) = torch.autograd.grad(loss(q), q, create_graph=True)
+    double = torch.stack([torch.autograd.grad(g[i], q, retain_graph=True)[0] for i in range(3)])
+    others = {"func.hessian": torch.func.hessian(loss)(q0),
+              "jacrev(jacrev)": torch.func.jacrev(torch.func.jacrev(loss))(q0),
+              "jacrev(jacfwd)": torch.func.jacrev(torch.func.jacfwd(loss))(q0)}
+    fd = torch.zeros(3, 3, dtype=DT)
+    for j in range(3):
+        step = torch.zeros(3, dtype=DT)
+        step[j] = 1e-5 * max(abs(float(q0[j])), 1.0)
+        grads = []
+        for sign in (1, -1):
+            qq = (q0 + sign * step).requires_grad_(True)
+            grads.append(torch.autograd.grad(loss(qq), qq)[0])
+        fd[:, j] = (grads[0] - grads[1]) / (2 * step[j])
+    scale = float(fd.abs().max())
+    print("[measure] lossy Hessian (k0, Re eps, Im eps): double backward vs finite differences %.2e, asymmetry %.2e "
+          "(relative to %.3e); %s" % (float((double - fd).abs().max()) / scale, float((double - double.T).abs().max())
+                                      / scale, scale, ", ".join("%s vs double backward %.2e" % (
+                                          name, float((value - double).abs().max()) / scale)
+                                          for name, value in others.items())))
+    assert float((double - fd).abs().max()) <= 1e-6 * scale
+    assert float((double - double.T).abs().max()) <= 1e-10 * scale
+    for value in others.values():
+        assert float((value - double).abs().max()) <= 1e-10 * scale
+
+
+def test_single_precision_inputs():
+    # catches: derivative rules that fail for float32 / complex64 inputs or return a gradient of another dtype: the
+    # gradient in k0, a lossy eps and the points, the forward tangent in k0 and the second derivative in k0, against
+    # double precision (the modes are computed in double precision from the rounded inputs)
+    def derivatives(real, cplx):
+        k0 = torch.tensor(K0, dtype=real).requires_grad_(True)
+        e = torch.tensor(3.0 - 0.2j, dtype=cplx).requires_grad_(True)
+        points = X0.to(real).requires_grad_(True)
+
+        def loss(k, eps_load):
+            md = port_modes(MESH, "zmin", k, eps=torch.where(LOAD, eps_load, torch.ones((), dtype=cplx)),
+                            n_modes=N_MODES)
+            return (md.beta.real + 0.3 * md.beta.imag).sum() + 0.2 * md.gamma[1].imag
+        MESH.points = points
+        try:
+            gk, ge, gp = torch.autograd.grad(loss(k0, e), (k0, e, points), create_graph=True)
+            (hk,) = torch.autograd.grad(gk, k0)
+            with fwAD.dual_level():
+                tk = fwAD.unpack_dual(loss(fwAD.make_dual(k0.detach(), torch.ones((), dtype=real)), e.detach())).tangent
+        finally:
+            MESH.points = X0
+        assert (gk.dtype, ge.dtype, gp.dtype, hk.dtype) == (real, cplx, real, real)
+        return [v.detach().to(C128 if v.is_complex() else DT) for v in (gk, ge, gp, hk, tk)]
+    single = derivatives(torch.float32, torch.complex64)
+    double = derivatives(DT, C128)
+    for name, a, b in zip(("d/dk0", "d/deps", "d/dpoints", "d2/dk02", "forward d/dk0"), single, double):
+        error = float((a - b).abs().max()) / float(b.abs().max())
+        print("[measure] single vs double precision inputs, %s: %.2e" % (name, error))
+        assert error <= 1e-5
+
+
 # --------------------------------------------------------------------------------------------------------------------
 # what is refused
 # --------------------------------------------------------------------------------------------------------------------
@@ -392,6 +467,20 @@ def test_vmap_raises():
     with pytest.raises(NotImplementedError, match="torch.func.vmap"):
         torch.func.vmap(lambda m: port_modes(MESH, "zmin", K0, eps=eps, mu=m, n_modes=1).beta)(
             torch.tensor([1.0, 1.2], dtype=DT))
+
+    def over_points(points):
+        MESH.points = points
+        try:
+            return port_modes(MESH, "zmin", K0, eps=eps, n_modes=1).beta
+        finally:
+            MESH.points = X0
+    with pytest.raises(NotImplementedError, match="torch.func.vmap"):
+        torch.func.vmap(over_points)(torch.stack([X0, X0 + 0.01 * SHIFT]))
+    # over a tensor that does not reach port_modes, vmap runs
+    beta = port_modes(MESH, "zmin", K0, eps=eps, n_modes=1).beta
+    scaled = torch.func.vmap(lambda w: w * port_modes(MESH, "zmin", K0, eps=eps, n_modes=1).beta)(
+        torch.tensor([1.0, 2.0], dtype=DT))
+    assert torch.equal(scaled, torch.stack([beta, 2 * beta]))
 
 
 def test_a_listed_cluster_refuses_every_derivative_mode():
