@@ -17,9 +17,10 @@
   clusters on both sides, also where a cluster of the reference and one here share part of their spans; a mode
   without a counterpart warns; the checks of the reference;
 * a lossy norm that crosses the negative real axis (where the default normalisation flips the sign of a mode),
-  evanescent modes (``N_k = ±1``), first and second derivatives through aligned modes in reverse mode, forward mode
-  and ``torch.func``, single-precision inputs, and the reference as a constant (no derivative flows into it, also when
-  it is computed inside a transform; a reference batched by ``vmap`` raises).
+  evanescent modes (``N_k = ±1``), a deformation of the port in its plane through a tie (a sweep over the points),
+  first and second derivatives through aligned modes in reverse mode, forward mode and ``torch.func``,
+  single-precision inputs, and the reference as a constant (no derivative flows into it, also when it is computed
+  inside a transform; a reference batched by ``vmap`` raises).
 """
 import copy
 import itertools
@@ -468,8 +469,9 @@ def _aligned_outputs(m):
 def _check_hessians(name, loss, q0):
     double, fd, others = _hessians(loss, q0)
     scale = float(fd.abs().max())
+    asymmetry = float((double - double.T).abs().max()) / scale
     print(f"[measure] {name}: Hessian double backward vs finite differences "
-          f"{float((double - fd).abs().max()) / scale:.2e}, asymmetry {float((double - double.T).abs().max()) / scale:.2e} "
+          f"{float((double - fd).abs().max()) / scale:.2e}, asymmetry {asymmetry:.2e} "
           f"(relative to {scale:.3e}); " + ", ".join(f"{key} vs double backward "
                                                     f"{float((value - double).abs().max()) / scale:.2e}"
                                                     for key, value in others.items()))
@@ -527,6 +529,64 @@ def test_evanescent_aligned_modes():
     assert abs(float(forward) - float(reverse @ direction)) <= 1e-12 * size
     assert abs(float(jvp) - float(forward)) <= 1e-12 * size
     _check_hessians("evanescent aligned modes (k0, eps)", loss, q0)
+
+
+#: an in-plane displacement of the vertices of the port zmin: zero normal to the walls, and not symmetric under the
+#: half-turn of the cross-section, so that it breaks the tie of the empty guide one way or the other
+_X0 = GUIDE.points.detach().clone()
+_ON_ZMIN = _X0[:, 2].abs() <= 1e-12
+SHIFT = torch.zeros_like(_X0)
+SHIFT[:, 0] = torch.where(_ON_ZMIN, 0.1 * torch.sin(math.pi * _X0[:, 0] / 2) * (1 + _X0[:, 1]),
+                          torch.zeros((), dtype=DT))
+SHIFT[:, 1] = torch.where(_ON_ZMIN, 0.08 * torch.sin(2 * math.pi * _X0[:, 1]) * (1 + _X0[:, 0] / 2),
+                          torch.zeros((), dtype=DT))
+
+
+def _deformed(p, reference=None):
+    """The modes of the port zmin of the empty guide, with its vertices moved by ``p * SHIFT``."""
+    GUIDE.points = _X0 + p * SHIFT
+    try:
+        return port_modes(GUIDE, "zmin", K0, n_modes=5, reference=reference)
+    finally:
+        GUIDE.points = _X0
+
+
+def test_a_sweep_over_the_points():
+    # catches: a reference refused where only the points of the port moved (its DOFs still correspond), and an
+    # alignment or its derivatives that fail in the points: the port zmin of the empty guide deformed in its plane by
+    # p * SHIFT. At p = 0 its largest DOFs tie (the half-turn symmetry), so the default normalisation flips modes
+    # between p = +h and -h; with one reference, central differences of the aligned outputs across p = 0 equal the
+    # forward derivative there, and reverse mode, torch.func.grad and torch.func.jvp equal forward mode
+    h = 1e-7
+    plus, minus = _deformed(h), _deformed(-h)
+    e = [m.vectors / torch.sqrt(m.norms + 0j) for m in (plus, minus)]
+    flips = [j for j in range(5) if float((e[0][:, j].conj() * e[1][:, j]).sum().real) < 0]
+    reference = _deformed(h, plus)
+    aligned = [_deformed(sign * h, reference) for sign in (1, -1)]
+    assert all(bool(m.aligned.all()) for m in aligned)
+    fd = (_aligned_outputs(aligned[0]) - _aligned_outputs(aligned[1])) / (2 * h)
+    with fwAD.dual_level():
+        dual = fwAD.make_dual(torch.tensor(0.0, dtype=DT), torch.tensor(1.0, dtype=DT))
+        forward = fwAD.unpack_dual(_aligned_outputs(_deformed(dual, reference))).tangent
+    weights = torch.cos(0.37 * torch.arange(forward.numel(), dtype=DT))
+
+    def loss(p):
+        return (weights * _aligned_outputs(_deformed(p, reference))).sum()
+    p = torch.tensor(0.0, dtype=DT, requires_grad=True)
+    (reverse,) = torch.autograd.grad(loss(p), p)
+    grad = torch.func.grad(loss)(torch.tensor(0.0, dtype=DT))
+    _, jvp = torch.func.jvp(loss, (torch.tensor(0.0, dtype=DT),), (torch.tensor(1.0, dtype=DT),))
+    contracted = float((weights * forward).sum())
+    scale = float(forward.abs().max())
+    print(f"[measure] the points: default modes flipped across the tie {flips}; aligned: finite differences across "
+          f"the tie vs forward {float((fd - forward).abs().max()) / scale:.2e} (relative to {scale:.3e}); projection "
+          f"reverse {float(reverse):.12e}, func.grad {float(grad):.12e}, func.jvp {float(jvp):.12e}, forward "
+          f"{contracted:.12e}")
+    assert flips                                                   # the default normalisation jumps here
+    assert float((fd - forward).abs().max()) <= 1e-5 * scale
+    size = float((weights.abs() * forward.abs()).sum())
+    for value in (reverse, grad, jvp):
+        assert abs(float(value) - contracted) <= 1e-10 * size
 
 
 def test_single_precision_inputs_with_a_reference():
