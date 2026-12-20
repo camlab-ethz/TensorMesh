@@ -82,21 +82,29 @@ everywhere.
   the waves)
 - **Boundary conditions:** slip walls on the long sides, the initial left and
   right states as exterior states at the ends
-- **Initial state:** the cell means of the Riemann data smoothed over half a
-  cell. A jump that lies on facets is invisible to the sensor (constant
-  cells), and the first step of an unlimited DG scheme at $p = 1$ then drives
-  the pressure in the next cell negative before any viscosity can act
+- **Initial state:** constant per cell, the cell means of the Riemann data
+  smoothed over half a cell (`start="smoothed"`, the default) or of the
+  Riemann data themselves (`start="sharp"`). A jump that lies on facets is
+  invisible to the sensor (constant cells), and the first step of an
+  unlimited DG scheme at $p = 1$ then drives the pressure next to the jump
+  negative before any viscosity can act
 - **Discretization:** `"DG"` of degree 1 to 3, HLLC,
   `ArtificialViscosity()` with its defaults (density sensor, threshold
   offset 1.4, strength 0.25, one neighbour sweep)
 - **Time stepping:** `SSPRK3` with `law.time_step(u, t, cfl=0.5)`, which
   includes the artificial viscosity
+- **Admissibility:** `AdmissibilityCheck` as the stage hook of `SSPRK3`
+  checks every stage value: positive density and pressure at every point the
+  residual evaluates (the cell quadrature points, both sides of every facet
+  and the exterior states). A run that leaves that set stops there, before a
+  NaN can appear, and reports the time and the point
 
 ## Usage
 
 ```bash
 python sod.py                               # CPU: n = 50, 100, 200, p = 1, 2, aligned and rotated
 python sod.py --meshes 100 --degrees 2 --device cuda
+python sod.py --start sharp --meshes 16 50 100 200 --degrees 1 2
 ```
 
 ```python
@@ -111,29 +119,30 @@ out = run(n=100, degree=2, rotated=True)    # L1 errors, oscillations, minima, s
 $t = 0.2$: the `L1` errors per unit length, their observed order (density),
 the oscillations of the profiles (the total variation in excess of the exact
 one, halved), the overshoot of the velocity, the smallest density and
-pressure at the quadrature points over the whole run (exact: 0.125 and 0.1)
-and the factor by which the artificial viscosity shortens the mean time step.
+pressure over the whole run at every point the residual evaluates, in every
+stage (exact: 0.125 and 0.1), and the factor by which the artificial
+viscosity shortens the mean time step.
 
 | mesh | $p$ | $n$ | steps | `L1` $\rho$ | `L1` $u$ | `L1` $p$ | order $\rho$ | osc. $\rho$ | osc. $u$ | over. $u$ | min $\rho$ | min $p$ | $\Delta t$ factor |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| aligned | 1 | 50 | 710 | 9.09e-3 | 1.64e-2 | 7.73e-3 | | 0.026 | 0.16 | 0.034 | 0.106 | 0.078 | 1.65 |
-| aligned | 1 | 100 | 1440 | 4.70e-3 | 9.12e-3 | 3.91e-3 | 0.95 | 0.027 | 0.18 | 0.039 | 0.106 | 0.078 | 1.63 |
-| aligned | 1 | 200 | 2902 | 2.46e-3 | 5.19e-3 | 1.95e-3 | 0.94 | 0.029 | 0.20 | 0.041 | 0.106 | 0.078 | 1.62 |
-| aligned | 2 | 50 | 1803 | 7.62e-3 | 1.32e-2 | 6.68e-3 | | 0.013 | 0.091 | 0.016 | 0.104 | 0.079 | 2.26 |
-| aligned | 2 | 100 | 3716 | 3.98e-3 | 6.97e-3 | 3.40e-3 | 0.94 | 0.020 | 0.094 | 0.0070 | 0.104 | 0.079 | 2.28 |
-| aligned | 2 | 200 | 7545 | 2.13e-3 | 3.92e-3 | 1.80e-3 | 0.91 | 0.023 | 0.11 | 0.0043 | 0.104 | 0.079 | 2.30 |
-| aligned | 3 | 50 | 3838 | 7.34e-3 | 1.18e-2 | 6.41e-3 | | 0.0026 | 0.038 | 0.0044 | 0.113 | 0.084 | 2.87 |
-| aligned | 3 | 100 | 7931 | 3.83e-3 | 6.22e-3 | 3.25e-3 | 0.94 | 0.013 | 0.039 | 0.0013 | 0.113 | 0.084 | 2.91 |
-| aligned | 3 | 200 | 16124 | 2.06e-3 | 3.17e-3 | 1.73e-3 | 0.90 | 0.019 | 0.074 | 0.0017 | 0.113 | 0.084 | 2.93 |
-| rotated | 1 | 50 | 695 | 1.05e-2 | 1.80e-2 | 9.02e-3 | | 0.028 | 0.14 | 0.041 | 0.111 | 0.084 | 1.63 |
-| rotated | 1 | 100 | 1415 | 5.45e-3 | 9.40e-3 | 4.53e-3 | 0.95 | 0.032 | 0.17 | 0.039 | 0.111 | 0.084 | 1.60 |
-| rotated | 1 | 200 | 2850 | 2.82e-3 | 4.54e-3 | 2.27e-3 | 0.95 | 0.029 | 0.14 | 0.033 | 0.111 | 0.084 | 1.58 |
-| rotated | 2 | 50 | 2003 | 8.45e-3 | 1.41e-2 | 7.24e-3 | | 0.018 | 0.12 | 0.026 | 0.114 | 0.085 | 2.41 |
-| rotated | 2 | 100 | 4163 | 4.25e-3 | 7.45e-3 | 3.64e-3 | 0.99 | 0.014 | 0.10 | 0.026 | 0.114 | 0.085 | 2.45 |
-| rotated | 2 | 200 | 8480 | 2.14e-3 | 3.62e-3 | 1.77e-3 | 0.99 | 0.015 | 0.096 | 0.020 | 0.114 | 0.085 | 2.47 |
-| rotated | 3 | 50 | 3821 | 8.72e-3 | 1.37e-2 | 7.72e-3 | | 0.0044 | 0.030 | 0.0077 | 0.116 | 0.088 | 2.85 |
-| rotated | 3 | 100 | 7963 | 4.50e-3 | 6.94e-3 | 3.96e-3 | 0.95 | 0.010 | 0.041 | 0.0037 | 0.116 | 0.088 | 2.90 |
-| rotated | 3 | 200 | 16202 | 2.39e-3 | 3.54e-3 | 2.02e-3 | 0.92 | 0.013 | 0.041 | 0.00074 | 0.116 | 0.088 | 2.92 |
+| aligned | 1 | 50 | 710 | 9.09e-3 | 1.64e-2 | 7.73e-3 | | 0.026 | 0.16 | 0.034 | 0.095 | 0.057 | 1.65 |
+| aligned | 1 | 100 | 1440 | 4.70e-3 | 9.12e-3 | 3.91e-3 | 0.95 | 0.027 | 0.18 | 0.039 | 0.095 | 0.057 | 1.63 |
+| aligned | 1 | 200 | 2902 | 2.46e-3 | 5.19e-3 | 1.95e-3 | 0.94 | 0.029 | 0.20 | 0.041 | 0.095 | 0.057 | 1.62 |
+| aligned | 2 | 50 | 1803 | 7.62e-3 | 1.32e-2 | 6.68e-3 | | 0.013 | 0.091 | 0.016 | 0.096 | 0.065 | 2.26 |
+| aligned | 2 | 100 | 3716 | 3.98e-3 | 6.97e-3 | 3.40e-3 | 0.94 | 0.020 | 0.094 | 0.0070 | 0.096 | 0.065 | 2.28 |
+| aligned | 2 | 200 | 7545 | 2.13e-3 | 3.92e-3 | 1.80e-3 | 0.91 | 0.023 | 0.11 | 0.0043 | 0.096 | 0.065 | 2.30 |
+| aligned | 3 | 50 | 3838 | 7.34e-3 | 1.18e-2 | 6.41e-3 | | 0.0026 | 0.038 | 0.0044 | 0.113 | 0.080 | 2.87 |
+| aligned | 3 | 100 | 7931 | 3.83e-3 | 6.22e-3 | 3.25e-3 | 0.94 | 0.013 | 0.039 | 0.0013 | 0.113 | 0.080 | 2.91 |
+| aligned | 3 | 200 | 16124 | 2.06e-3 | 3.17e-3 | 1.73e-3 | 0.90 | 0.019 | 0.074 | 0.0017 | 0.113 | 0.080 | 2.93 |
+| rotated | 1 | 50 | 695 | 1.05e-2 | 1.80e-2 | 9.02e-3 | | 0.028 | 0.14 | 0.041 | 0.101 | 0.061 | 1.63 |
+| rotated | 1 | 100 | 1415 | 5.45e-3 | 9.40e-3 | 4.53e-3 | 0.95 | 0.032 | 0.17 | 0.039 | 0.101 | 0.061 | 1.60 |
+| rotated | 1 | 200 | 2850 | 2.82e-3 | 4.54e-3 | 2.27e-3 | 0.95 | 0.029 | 0.14 | 0.033 | 0.100 | 0.061 | 1.58 |
+| rotated | 2 | 50 | 2003 | 8.45e-3 | 1.41e-2 | 7.24e-3 | | 0.018 | 0.12 | 0.026 | 0.108 | 0.071 | 2.41 |
+| rotated | 2 | 100 | 4163 | 4.25e-3 | 7.45e-3 | 3.64e-3 | 0.99 | 0.014 | 0.10 | 0.026 | 0.108 | 0.071 | 2.45 |
+| rotated | 2 | 200 | 8480 | 2.14e-3 | 3.62e-3 | 1.77e-3 | 0.99 | 0.015 | 0.096 | 0.020 | 0.108 | 0.071 | 2.47 |
+| rotated | 3 | 50 | 3821 | 8.72e-3 | 1.37e-2 | 7.72e-3 | | 0.0044 | 0.030 | 0.0077 | 0.110 | 0.084 | 2.85 |
+| rotated | 3 | 100 | 7963 | 4.50e-3 | 6.94e-3 | 3.96e-3 | 0.95 | 0.010 | 0.041 | 0.0037 | 0.108 | 0.082 | 2.90 |
+| rotated | 3 | 200 | 16202 | 2.39e-3 | 3.54e-3 | 2.02e-3 | 0.92 | 0.013 | 0.041 | 0.00074 | 0.109 | 0.083 | 2.92 |
 
 The `L1` errors converge at first order, as they must across a shock, and
 the velocity oscillations shrink with the degree (0.14 to 0.20 at $p = 1$,
@@ -142,9 +151,22 @@ meshes give errors within 20 % of each other. Without
 shock capturing (`run(..., shock_capturing=False)`) the same start runs at
 $p = 1$ with larger velocity oscillations (0.29 and 0.42 aligned, 0.22 and
 0.20 rotated, at $n = 50, 100$) and blows up at $p = 2$ and $p = 3$ within
-216 to 400 steps on every mesh. The artificial viscosity is not a positivity
-limiter: from a jump that lies on facets, or from the `L2` projection of the
-sharp step, $p = 1$ fails within a few steps with or without it.
+216 to 400 steps on every mesh.
+
+The artificial viscosity is not a positivity limiter. From the sharp start
+(`--start sharp`) the aligned strip at $p = 1$ stops at the end of its first
+step on every mesh ($n = 16$ to 200): the pressure is −0.035 at a point of a
+wall facet of the cell right of the jump, and the smallest density 0.013.
+On the rotated strip, where the cells the diaphragm cuts take mixed means,
+$p = 1$ runs to $t = 0.2$, and so does $p = 2$ on both strips, with errors
+of first order (the smallest values over the four meshes):
+
+| mesh | $p$ | `L1` $\rho$, $n = 16, 50, 100, 200$ | min $\rho$ | min $p$ |
+|---|---:|---|---:|---:|
+| aligned | 1 | stops at the end of the first step | | |
+| rotated | 1 | 2.95e-2, 9.78e-3, 5.17e-3, 2.60e-3 | 0.074 | 0.044 |
+| aligned | 2 | 1.26e-2, 4.18e-3, 2.15e-3, 1.15e-3 | 0.045 | 0.017 |
+| rotated | 2 | 1.92e-2, 6.51e-3, 3.39e-3, 1.84e-3 | 0.099 | 0.071 |
 
 Stronger problems need a positivity limiter, which `tensormesh.dg` does not
 have. The Mach 3 forward-facing step of Woodward and Colella, for one, breaks
@@ -157,3 +179,38 @@ compressed cells while it stays positive at the cell points. At $p = 1$ these
 failures come at the same time with half the time step, nearly the same time
 without shock capturing, and a little later with twice the strength or the
 pressure sensor.
+
+# Cost of the Admissibility Check (`admissibility_cost.py`)
+
+`law.time_step` of a compressible law checks, by default, the states it
+evaluates for its wave speeds anyway (`check=False` turns this off), and
+`AdmissibilityCheck` as a stage hook checks every stage value as well, three
+per step of `SSPRK3`. `admissibility_cost.py` times a step (`time_step` and
+an `SSPRK3` step) without any check, with the check of `time_step` and with
+the stage hook as well, on the isentropic vortex in the unit square (two
+triangles per square) or the unit cube (six tetrahedra per cube) with slip
+walls, `float64`, $p = 1$ to 3 (the ranges below are over the degrees).
+
+```bash
+python admissibility_cost.py                     # CPU
+python admissibility_cost.py --device cuda
+```
+
+| device | cells | shock capturing | one check / `rhs` | `time_step` check | + stage hook |
+|---|---|:---:|---:|---:|---:|
+| NVIDIA RTX 4090 | 32768 triangles | no | 0.22–0.23 | +2.6 to +2.8 % | +35 to +41 % |
+| NVIDIA RTX 4090 | 32768 triangles | yes | 0.14–0.15 | +1.5 to +1.7 % | +15 to +20 % |
+| NVIDIA RTX 4090 | 48000 tetrahedra | no | 0.29–0.37 | +4.8 to +6.3 % | +31 to +39 % |
+| NVIDIA RTX 4090 | 48000 tetrahedra | yes | 0.10–0.13 | +1.8 to +2.4 % | +12 to +15 % |
+| AMD EPYC 7H12, 8 threads | 8192 triangles | no | 0.40–0.43 | +6.0 to +8.1 % ¹ | +34 to +39 % ¹ |
+| AMD EPYC 7H12, 8 threads | 8192 triangles | yes | 0.15–0.19 | +1.2 to +2.5 % | +15 to +18 % |
+| AMD EPYC 7H12, 8 threads | 10368 tetrahedra | no | 0.35–0.38 | +1.1 to +7.6 % | +31 to +42 % |
+| AMD EPYC 7H12, 8 threads | 10368 tetrahedra | yes | 0.13–0.15 | +2.1 to +2.4 % | +12 to +18 % |
+
+¹ $p = 2, 3$; at $p = 1$ the step without checks timed slower than with
+them, by noise.
+
+torch 2.10. The check of `time_step` adds a few per cent to a step, the
+stage hook +31 to +42 % without shock capturing and +12 to +20 % with it. A
+single check costs a tenth to two fifths of a residual evaluation: it
+evaluates the states at the same points, but no fluxes.
