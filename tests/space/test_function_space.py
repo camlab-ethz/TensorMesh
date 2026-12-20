@@ -567,7 +567,7 @@ def test_interpolate_complex_fn(name, family, degree):
     close(uc, u1 + 1j * u2, what="complex interpolant")
 
 
-# catches: the dtype rule of 3.3 -- the result has the precision of mesh.points
+# catches: the dtype rule -- the result has the precision of mesh.points
 # (float32 mesh: float32 / complex64 whatever fn returns; float64 mesh: float64 / complex128
 # also for a float32 / complex64 fn), fn receives points in the dtype of mesh.points
 @pytest.mark.parametrize("name", ["tri", "tet10c"])

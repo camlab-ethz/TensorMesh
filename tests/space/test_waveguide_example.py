@@ -12,10 +12,10 @@ Every expected value comes from
 
 The guides of the solved problems are short (a = 2 cm, b = 1 cm, L = 3 cm, so that every grid count is an
 integer: tests avoid Python's round at half-integers) and coarse (n = 4 and 8: 288 and 2304
-tetrahedra). Their tolerances were measured with my mock of the feature at exactly these sizes (values next to
-each check) and carry a margin of at least 3. The example is loaded the way tests/assemble/test_helmholtz_example.py
-loads its own (its directory on sys.path). Skipped while examples/maxwell/waveguide_sparams.py does not exist
-(feature not implemented yet).
+tetrahedra). Their tolerances were measured with an independent implementation of the feature at exactly these sizes
+(values next to each check) and carry a margin of at least 3. The example is loaded the way
+tests/assemble/test_helmholtz_example.py loads its own (its directory on sys.path). Skipped while
+examples/maxwell/waveguide_sparams.py does not exist (feature not implemented yet).
 """
 import math
 import os
@@ -269,7 +269,8 @@ def test_analytic_errors():
 # (conj(eps_r)), gamma = i k0 instead of i beta1, a source without the factor 2 or at both ports, the TE10 profile
 # with another sign or scale at one port, ports or walls from wrong side sets: against my hand-made pipeline on
 # the very mesh of box_mesh (ports, walls and plug cells selected by coordinates), empty, real and lossy plug,
-# three frequencies; CPU complex128 [n]; agreement to round-off (measured with my mock: 2e-15; tolerance 1e-10)
+# three frequencies; CPU complex128 [n]; agreement to round-off (measured with an independent implementation: 2e-15;
+# tolerance 1e-10)
 @pytest.mark.parametrize("case", ["empty", "real", "lossy"])
 def test_solve_sweep_equals_the_hand_made_pipeline(case):
     kwargs = {"empty": {}, "real": dict(eps_r=1.5, plug=PLUG), "lossy": dict(eps_r=LOSSY, plug=PLUG)}[case]
@@ -292,7 +293,7 @@ def per_frequency_rates(coarse, fine):
 # absorb TE10, gamma = i k0, a source with another factor, a read-out that is not normalised): |S11| and
 # |S21 - e^{-i beta1 L}| at least halve from n = 4 to n = 8 at every frequency (rate >= 1 for every quantity). The
 # geometry is one where this step is monotone (on the 50 mm WR-90 guide the S21 error does not halve from
-# n = 6 to 12). Measured with my mock: rates 1.96 to 2.05 for 4 -> 8 and 1.98 to 2.00 for
+# n = 6 to 12). Measured with an independent implementation: rates 1.96 to 2.05 for 4 -> 8 and 1.98 to 2.00 for
 # 8 -> 16 at every frequency; |S11| 5.1e-2 -> 1.28e-2, |S21 - e^{-i beta1 L}| 6.4e-2 -> 1.6e-2 at most;
 # |S11|^2 + |S21|^2 <= 1 + 1e-10
 def test_empty_guide_converges():
@@ -311,7 +312,7 @@ def test_empty_guide_converges():
 # catches: a plug whose S-parameters do not converge to the analytic ones (plug cells
 # wrong, eps_r misplaced, the loss sign, reference planes of a centred plug): off-centre plug, a real and a lossy
 # eps_r, three frequencies, n = 4 and 8 (a monotone step): |S11 - S11_analytic| and |S21 - S21_analytic|
-# at least halve at every frequency and are below 8e-2 at n = 8 (measured with my mock: rates
+# at least halve at every frequency and are below 8e-2 at n = 8 (measured with an independent implementation: rates
 # 2.00 to 2.16 for 4 -> 8 and 1.98 to 2.02 for 8 -> 16 at every frequency; max 1.00e-1 -> 2.38e-2 real, 9.2e-2 ->
 # 2.24e-2 lossy); for the lossy plug |S11|^2 + |S21|^2 approaches the analytic power sum (0.45 to 0.54, well below 1):
 # the largest difference decreases and is below 8e-2 at n = 8 (measured 9.1e-2 -> 2.3e-2); for the real one the
@@ -424,9 +425,9 @@ def central_differences(sweep, eps0, dtype, h):
 # catches: a solve_sweep that is not differentiable in eps_r (a detached eps_r, an eps_r
 # taken as a Python number) or whose gradient is wrong: a real and a complex eps_r (both parts of the gradient), of
 # sum_f |S21|^2 over two frequencies and of sum_f Re S11; at n = 4 against central finite differences of solve_sweep
-# itself (step 1e-5; measured with my mock: 2.5e-10 relative at most; tolerance 1e-6) and the gradient
-# of my hand-made pipeline (measured 1e-16; tolerance 1e-9); at n = 8 against central differences of the analytic
-# S-parameters (loose: the discrete and the continuous derivatives differ by the discretisation error; measured
+# itself (step 1e-5; measured with an independent implementation: 2.5e-10 relative at most; tolerance 1e-6) and the
+# gradient of my hand-made pipeline (measured 1e-16; tolerance 1e-9); at n = 8 against central differences of the
+# analytic S-parameters (loose: the discrete and the continuous derivatives differ by the discretisation error; measured
 # relative differences 8.1e-2, 2.5e-2 (real eps_r) and 1.4e-2, 7.0e-2 (lossy); tolerance 0.3)
 @pytest.mark.parametrize("eps0", [1.5, LOSSY])
 def test_gradient_through_solve_sweep(eps0):
@@ -459,8 +460,8 @@ def test_gradient_through_solve_sweep(eps0):
 # ======================================================================================
 # catches: main that does not run, returns another schema (keys, nesting, CPU float64 frequencies
 # linspace(8e9, 10e9, n_freq), CPU complex128 [n_freq] tensors), _ref values that are not analytic's (my closed form:
-# WR-90, L = 50 mm, the plug eps_r 1.5 in (10 mm, 30 mm)), computed values far from them (at n = 6, measured with my
-# mock: empty 2.5e-2, plug 5.0e-2; tolerance 0.15), a figure or any file written without plot (the
+# WR-90, L = 50 mm, the plug eps_r 1.5 in (10 mm, 30 mm)), computed values far from them (at n = 6, measured with an
+# independent implementation: empty 2.5e-2, plug 5.0e-2; tolerance 0.15), a figure or any file written without plot (the
 # working directory stays empty and the example's directory unchanged)
 def test_main_runs_and_returns_the_schema(tmp_path, monkeypatch):
     module = ex()

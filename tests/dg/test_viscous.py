@@ -627,7 +627,7 @@ def operator_matrix(law, n_dofs, C=1):
     return J.reshape(n_dofs * C, n_dofs * C)
 
 
-#: meshes on which the spectrum is measured (straight cells only, 6.4)
+#: meshes on which the spectrum is measured (straight cells only)
 SPECTRUM_MESHES = [("hand2", 1), ("hand2", 2), ("chain2", 1), ("small-tri", 1), ("small-tri", 2), ("hand3", 1),
                    ("small-tet", 1)]
 
@@ -1027,11 +1027,11 @@ def heat_operator_spectrum(law, n_dofs):
 
 
 STABILITY = [(2, 1), (2, 2), (2, 3), (3, 1), (3, 2), (3, 3)]
-#: the stable cfl must exceed MIN_STABLE_CFL. 2.1 asks c_v to make cfl = 0.5 stable with a margin of at least 2 on
-#: the implementer's measurements; the limit depends a little on the mesh: on the verifier's mock (c_v = 1) the
-#: stable cfl was 1.056 / 1.173 / 1.275 (2-D, p = 1 / 2 / 3, 3 x 3 Dirichlet box) and 1.193 / 1.333 / 1.491 (3-D, one
-#: cube), within 4 % of the periodic boxes (1.094 / 1.175 / 1.296, 1.226 / 1.365) and of the penalty 2 (D + 2)
-#: (1.011 / 1.113 / 1.196, 1.176 / 1.297 / 1.450); asserted: a margin of 1.8 (10 % below 2 for mesh dependence)
+#: the stable cfl must exceed MIN_STABLE_CFL. The constant c_v is to make cfl = 0.5 stable with a margin of at least
+#: 2 in the library's own measurements; the limit depends a little on the mesh: on an independent implementation
+#: (c_v = 1) the stable cfl was 1.056 / 1.173 / 1.275 (2-D, p = 1 / 2 / 3, 3 x 3 Dirichlet box) and 1.193 / 1.333 /
+#: 1.491 (3-D, one cube), within 4 % of the periodic boxes (1.094 / 1.175 / 1.296, 1.226 / 1.365) and of the penalty 2
+#: (D + 2) (1.011 / 1.113 / 1.196, 1.176 / 1.297 / 1.450); asserted: a margin of 1.8 (10 % below 2 for mesh dependence)
 MIN_STABLE_CFL = 0.9
 
 
@@ -1106,8 +1106,8 @@ def test_gradients_state_and_points(name):
     close((gp * dP).sum(), directional_fd(at_points, points, dP), rtol=1e-6, atol=1e-8, what="d loss / d points")
 
 
-# catches: float32 broken (a float64 table or constant forced into the computation); measured on the mock:
-# max |rhs32 - rhs64| / max |rhs64| = 7.8e-7, asserted 1e-4
+# catches: float32 broken (a float64 table or constant forced into the computation); measured on an independent
+# implementation: max |rhs32 - rhs64| / max |rhs64| = 7.8e-7, asserted 1e-4
 def test_float32():
     m = mesh("hand2c")
     W = V.space(m, 2)

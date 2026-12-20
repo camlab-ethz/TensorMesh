@@ -45,7 +45,7 @@ F64 = torch.float64
 #: loosely, so that its wording may vary, and so that unrelated UserWarnings (torch) are not taken for it
 G2_MESSAGE = r"(?i)periodic|glue"
 #: errors of make_periodic start with "make_periodic:" and name "translation without any pair" where that is
-#: the cause; errors of C0 to T4b start with "invalid point identification:"
+#: the cause; errors of the validity checks of an identification start with "invalid point identification:"
 NO_PAIR = r"(?s)^make_periodic:.*translation without any pair"
 CHECK_ERROR = r"^(invalid point identification|make_periodic):"
 
@@ -317,7 +317,7 @@ def _strip_with_sides(x_left, x_right, ny=3):
 
 @needs_periodic
 def test_a_mismatch_of_exactly_tol_is_matched():
-    """|x_j - x_i - a|_inf <= tol includes equality (8.2: no distance_upper_bound, which is a strict bound in
+    """|x_j - x_i - a|_inf <= tol includes equality (no distance_upper_bound, which is a strict bound in
     SciPy): every pair of a side moved by exactly tol = 2^-10 in y (exact in binary) is matched."""
     tol = 2.0 ** -10
     b, ids = _strip_with_sides(0.0, 1.0)
@@ -390,7 +390,8 @@ def test_tolerance_too_small_for_a_whole_side():
 @pytest.mark.parametrize("D", [2, 3])
 def test_tolerance_too_small_isolates_matched_corners(D):
     """Every point of the side x = L except the box corners moved by 3 tol: only the corners match, no
-    facet is glued, and T4a rejects the classes."""
+    facet is glued, and the check that the corners of a class are connected through glued facets rejects the
+    classes."""
     name = "tri-x-45" if D == 2 else "tet-xy"
     _, n, _, periodic, _, _ = BOXES[name]
     b, rep, T = fresh_box(name)
@@ -471,7 +472,7 @@ def test_translation_without_any_pair(a):
 @needs_periodic
 def test_translation_pairing_only_higher_order_nodes():
     """[2.5, 0.5] on a triangle6 grid of [0, 3]^2 pairs two mid-edge nodes and no corner: 'translation
-    without any pair' (corners only are candidates, 7.2)."""
+    without any pair' (corners only are candidates)."""
     coords, cells, index = P.grid(2, (3, 3))
     b = P.build(2, 2, coords, cells, seed=9, index=index)
     with pytest.raises(ValueError, match=NO_PAIR):
@@ -551,8 +552,9 @@ def swapped_edge_nodes(D):
 @needs_periodic
 @pytest.mark.parametrize("D", [2, 3])
 def test_g1_swapped_edge_nodes_on_order_3_facets(D):
-    """One cell lists the two nodes of an edge on a glued side in swapped order (the mesh constructor warns,
-    7.8): the copies of that facet are not translates at the order-3 lattice (G1, position)."""
+    """One cell lists the two nodes of an edge on a glued side in swapped order (the mesh constructor warns): the
+    copies of that facet are not translates at the order-3 lattice (the geometric check G1 of glued facets fails
+    on their position)."""
     m, rep, _ = swapped_edge_nodes(D)
     T = [[3.0, 0.0]] if D == 2 else [[3.0, 0.0, 0.0]]
     with pytest.raises(ValueError):
@@ -643,7 +645,7 @@ def test_g2_two_sided_obstacle_on_the_periodic_boundary_does_not_warn():
 def test_valid_meshes_of_7_8_pass(name):
     """A box periodic in two of three directions, a 3-D channel with wavy periodic sides and flat walls
     (order 1 and curved order 2), the multi-lobe channel and the 2-D obstacle array: no error (warnings
-    allowed, 8.6), and the map and the entities equal the references."""
+    allowed), and the map and the entities equal the references."""
     if name == "two-of-three":
         b, T = P.box(3, (3, 4, 3), seed=23), [[3.0, 0.0, 0.0], [0.0, 4.0, 0.0]]
     elif name == "wavy-channel":
@@ -760,11 +762,12 @@ def test_make_periodic_on_unsupported_meshes(kind):
 
 @needs_periodic
 def test_tetrahedra_of_order_5_make_periodic_raises_identify_points_works(monkeypatch):
-    """make_periodic raises NotImplementedError on tetrahedra of order >= 5 (no slot table for G1);
+    """make_periodic raises NotImplementedError on tetrahedra of order >= 5 (no node-slot table for the geometric
+    check of glued facets);
     identify_points, which reads the corners only, is not affected. A tetra56 Kuhn box 3 x 3 x 3 whose 52
     higher-order nodes per cell are placeholders. The mesh constructor's node-ordering check is bypassed while
-    the mesh is built: it calls Tetrahedron.get_basis(5), which raises IndexError on dev (the known defect of
-    8.7), so no tetra56 mesh can be built otherwise."""
+    the mesh is built: it calls Tetrahedron.get_basis(5), which raises IndexError (the reference nodes of
+    tetrahedra of order 5 and above are not available), so no tetra56 mesh can be built otherwise."""
     monkeypatch.setattr(Mesh, "check_node_ordering", lambda self, raise_on_error=True: {})
     n = (3, 3, 3)
     coords, cells, index = P.grid(3, n)

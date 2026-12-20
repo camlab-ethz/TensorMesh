@@ -68,12 +68,12 @@ def at(g, x):
 # ======================================================================================
 # the object, its attributes, defaults and parameter names
 # ======================================================================================
-# catches: V.trace returning something other than a TraceEvaluator nn.Module, a trace that
-# defines forward (neither evaluator does), attributes missing or of the wrong dtype
-# or shape (facets long [F] as given, is_interior bool [F], x [F, Qf, D], FxW [F, Qf], normal
-# [F, Qf, D], orientation [F] in the points dtype), a default quadrature order other than
-# max(2, 2 k) (the facet rules of these orders have positive weights), the parameter names (facets, quadrature_order, side, index) not accepted as keywords, a
-# per-call points= argument (there is none; x and FxW must belong to the values' geometry)
+# catches: V.trace returning something other than a TraceEvaluator nn.Module, a trace that defines forward (neither
+# evaluator does), attributes missing or of the wrong dtype or shape (facets long [F] as given, is_interior bool [F], x
+# [F, Qf, D], FxW [F, Qf], normal [F, Qf, D], orientation [F] in the points dtype), a default quadrature order other
+# than max(2, 2 k) (the facet rules of these orders have positive weights), the parameter names (facets,
+# quadrature_order, side, index) not accepted as keywords, a per-call points= argument (there is none; x and FxW must
+# belong to the values' geometry)
 @pytest.mark.parametrize("name, family, degree", [("tri", "N1curl", 1), ("tet10c", "RT", 1),
                                                   ("gen-tri6c", "Lagrange", 2), ("tet", "DG", 1)])
 def test_trace_object_attributes_and_defaults(name, family, degree):
@@ -84,7 +84,7 @@ def test_trace_object_attributes_and_defaults(name, family, degree):
     facets = shuffled(ent.interior_facets, seed=1)
     tr = trace(V, facets)
     assert isinstance(tr, api("TraceEvaluator")) and isinstance(tr, nn.Module)
-    assert type(tr).forward is nn.Module.forward, "3.4: a TraceEvaluator defines no forward"
+    assert type(tr).forward is nn.Module.forward, "a TraceEvaluator defines no forward"
     order = R.default_order(D, degree, facet=True)
     assert tr.quadrature_order == order == max(2, 2 * degree)
     F, Q = len(facets), len(R.facet_rule(D, order)[0])
@@ -200,7 +200,7 @@ def test_orientation_is_the_sign_of_normal_dot_canonical_normal(name):
     tr = trace(V, facets)
     ref = R.trace_geometry(mesh, facets, 2)
     o = tr.orientation
-    assert o.dtype == R.points_buffer(tr, mesh).dtype, "3.4: the orientation is in the points dtype"
+    assert o.dtype == R.points_buffer(tr, mesh).dtype, "the orientation is in the points dtype"
     s = torch.sign((tr.normal.detach().cpu() * ref["N"]).sum(-1))
     assert bool((s == s[:, :1]).all()), "sign(tr.normal . N_c) varies along a facet"
     close(o, s[:, 0], what="orientation = sign(tr.normal . N_c)")
@@ -942,13 +942,13 @@ def smooth_vector_field(D):
 
 def trace_flux(tr, g):
     """tr.orientation * sum_q (g(tr.x) . tr.normal) FxW: the flux through every facet of the trace
-    in its canonical orientation (9b)."""
+    in its canonical orientation."""
     return tr.orientation * ((at(g, tr.x) * tr.normal).sum(-1) * tr.FxW).sum(-1)
 
 
 def trace_circulation(tr, g):
     """2-D: tr.orientation * sum_q (g(tr.x) . t) FxW with t = tr.normal rotated by +90 degrees
-    (N_c = (t_y, -t_x)): the circulation along every edge in its canonical direction (9b)."""
+    (N_c = (t_y, -t_x)): the circulation along every edge in its canonical direction."""
     n = tr.normal
     t = torch.stack([-n[..., 1], n[..., 0]], -1)
     return tr.orientation * ((at(g, tr.x) * t).sum(-1) * tr.FxW).sum(-1)

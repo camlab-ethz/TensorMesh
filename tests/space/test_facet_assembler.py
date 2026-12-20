@@ -538,7 +538,7 @@ def test_field_data_derivatives_on_facets(name, wfam, deg):
 # data channels
 # ======================================================================================
 def all_channels(self, u, v, gradu, rho, gradrho, Z, g, s, w, gradw, x, n):
-    # complex data against real bases: contractions written elementwise (2.2; `@` does not promote)
+    # complex data against real bases: contractions written elementwise (`@` does not promote)
     return (rho * u * v + (gradrho * gradu).sum() * v + Z * u * v + g * u * v + s * x[0] * u * v + w * u * v
             + (gradw * gradu).sum() * v + (n * gradu).sum() * v)
 

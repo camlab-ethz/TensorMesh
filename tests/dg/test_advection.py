@@ -190,8 +190,8 @@ def _translation_error(D, k, p, T):
     return float(G.own_error(mesh, p, V.cell_dofs, U, lambda x: exact(x, T)[..., None], rule)[0])
 
 
-#: (D, p, levels k, T, rate interval): the asymptotic order p + 1 with margins; the levels are where the
-#: verifier's mock showed the asymptotic range (measured rates 0.96, 1.98, 3.04, 3.95 and 1.81 in 3-D)
+#: (D, p, levels k, T, rate interval): the asymptotic order p + 1 with margins; the levels are where
+#: an independent implementation showed the asymptotic range (measured rates 0.96, 1.98, 3.04, 3.95 and 1.81 in 3-D)
 TRANSLATION = [(2, 0, (16, 32), 0.15, (0.75, 1.3)), (2, 1, (8, 16), 0.15, (1.7, 2.5)),
                (2, 2, (8, 16), 0.15, (2.6, 3.6)), (2, 3, (4, 8), 0.15, (3.4, 4.8)), (3, 1, (4, 8), 0.1, (1.5, 2.5))]
 

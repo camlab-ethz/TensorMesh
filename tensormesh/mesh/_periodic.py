@@ -484,7 +484,7 @@ def lattice_slots(cell, order: int) -> torch.Tensor:
     vertex ``a`` is local vertex ``loc[a]``) it is a set of reference nodes
     of the cell of order ``m``, matched exactly in integer coordinates.
     Tetrahedra of order 5 and above raise :class:`NotImplementedError` (their
-    reference nodes are not available, 8.7).
+    reference nodes are not available).
     """
     if cell is Tetrahedron and order > MAX_TETRAHEDRON_ORDER:
         raise NotImplementedError(f"make_periodic: tetrahedra of order {order} have no reference nodes "

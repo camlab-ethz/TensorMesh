@@ -747,8 +747,8 @@ class MeshEntities(nn.Module):
         keep = [[r for r in range(nv) if r != k] for k in range(nv)]
         order, starts, counts, inverse = _group(_facet_keys(local_sorted, rank, keep, n_vertex))
         n_facet = starts.shape[0]
-        if n_facet > 0 and int(counts.max()) > 2:                                   # P3
-            if raw is None:                                                         # the message of dev
+        if n_facet > 0 and int(counts.max()) > 2:                       # a facet in more than two cells
+            if raw is None:                                             # no identification: the plain-mesh message
                 raise ValueError(
                     f"{int((counts > 2).sum())} facets are shared by more than two cells; "
                     f"MeshEntities needs a conforming mesh in which every facet has one or two cells"
@@ -762,7 +762,7 @@ class MeshEntities(nn.Module):
                 f"quotient must have one or two cells"
             )
         if raw is not None:
-            _check_distinct_cells(local_sorted, vertices)                           # P3b
+            _check_distinct_cells(local_sorted, vertices)               # no two cells on the same classes
         cell_facets = inverse.reshape(n_cell, nv)
         interior = counts == 2
         # occurrence e * nv + m is local facet m of cell e; the stable sort puts the

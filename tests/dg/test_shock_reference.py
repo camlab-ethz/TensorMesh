@@ -1,4 +1,4 @@
-"""Self-tests of the verifier's references for the shock capturing of tensormesh.dg.
+"""Self-tests of the independent references for the shock capturing of tensormesh.dg.
 
 They do not use the feature (``ArtificialViscosity``), so they run before it exists: my orthonormal basis, the
 modal energies and their invariance, the ramp, the sweep, the dense artificial residual (symmetric, negative

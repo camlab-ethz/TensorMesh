@@ -21,9 +21,12 @@ Contents
 * Classes: union-find, the identification from grid indices, the representative map (smallest id).
 * ``Quotient``: every array of the quotient's entities by brute force over the cells, with representatives, plus
   ``periodic_facets`` and the raw corners of each side of each facet in the canonical frame.
-* ``check_flags``: C0, P1, P2, P3, P3b, T4a, T4b evaluated one by one, by brute force (not with the
-  tensor algorithms of the library), to verify each construction trips exactly the intended
-  check.
+* ``check_flags``: the validity checks of an identification evaluated one by one, by brute force (not with the
+  tensor algorithms of the library), to verify each construction trips exactly the intended check. Its keys:
+  ``C0``, a class holds corner points only or none; ``P1``, no cell has two corners in one class; ``P2``, the
+  neighbours of a point lie in distinct classes; ``P3``, a facet has at most two cells; ``P3b``, no two cells
+  have the same corner classes; ``T4a`` and ``T4b``, the corners and the edges of a class are connected through
+  glued facets.
 * The matcher of ``make_periodic`` by brute force (quadratic, exact float64 predicate) and the expected
   outcome of ``make_periodic`` (pairs, or which error), G1 (slot positions at the order-m lattice, the
   midrange shift, the outward normals) and G2 (the two-sided rule and, for comparison, a one-sided
@@ -425,7 +428,7 @@ class Quotient:
         corners = [tuple(int(v) for v in c[:nv]) for c in np.asarray(corners).tolist()]
         rep = [int(v) for v in rep]
         rc = [tuple(rep[v] for v in c) for c in corners]
-        assert all(len(set(c)) == nv for c in rc), "a cell has two corners in one class (P1)"
+        assert all(len(set(c)) == nv for c in rc), "a cell has two corners in one class"
         self.D, self.corners, self.rep, self.rc = D, corners, rep, rc
         PERM, EMB = perms(D), embeds(D)
         ledges, lfaces = local_edges(D), local_faces(D)
@@ -482,7 +485,7 @@ class Quotient:
                 out.append(row)
             self.facet_raw.append(raws)
             self.facet_loc.append(locs)
-        assert max(self.facet_count, default=0) <= 2, "a facet with more than two cells (P3)"
+        assert max(self.facet_count, default=0) <= 2, "a facet with more than two cells"
         interior = [f for f in range(len(facets)) if fc[f][1] != -1]
         boundary = [f for f in range(len(facets)) if fc[f][1] == -1]
         periodic = [f for f in interior if self.facet_raw[f][0] != self.facet_raw[f][1]]
@@ -686,7 +689,10 @@ def slot_table(D, m):
 
 
 def g1_reference(points, cells, D, order, Q, tol):
-    """For every periodic facet of Q: (position ok, normal ok, d_f), by the rules of 7.4."""
+    """For every periodic facet of Q: (position ok, normal ok, d_f). Position ok: the node slots of its two copies
+    at the order-m lattice differ by one translation d_f (the midrange of their differences) to within 2 tol, and
+    d_f is not zero; normal ok: the outward normals of the two sides at the facet centroid point in opposite
+    directions."""
     X = np.asarray(points, dtype=np.float64)
     cells = np.asarray(cells)
     table = slot_table(D, order)
@@ -843,7 +849,8 @@ def cube_box(n, centre_split=None, lengths=None):
 
 
 def c0_case(D):
-    """C0 fails first: an order-1 box with one unused point identified with a corner."""
+    """C0 fails first (a class holds corner points only or none): an order-1 box with one unused point
+    identified with a corner."""
     b = box(D, (3,) * D, seed=11, unused=1)
     unused = sorted(set(range(b.n_points)) - set(int(v) for v in b.cells.reshape(-1)))[0]
     image = np.arange(b.n_points)
@@ -852,7 +859,8 @@ def c0_case(D):
 
 
 def c0_case_high_order(D):
-    """C0 fails first: an order-2 box with a mid-edge node identified with a corner."""
+    """C0 fails first (a class holds corner points only or none): an order-2 box with a mid-edge node
+    identified with a corner."""
     b = box(D, (3,) * D, order=2, seed=12)
     mid = int(b.cells[0, D + 1])
     image = np.arange(b.n_points)
@@ -870,28 +878,32 @@ def _side_image(b, n, pairs_of):
 
 
 def p1_case(D):
-    """P1 fails first: a box one cell wide in x with x = 0 identified with x = 1."""
+    """P1 fails first (no cell has two corners in one class): a box one cell wide in x with x = 0 identified
+    with x = 1."""
     n = (1,) + (3,) * (D - 1)
     b = box(D, n, seed=21)
     return b, _side_image(b, n, lambda idx: (0,) + idx[1:] if idx[0] == 1 else None)
 
 
 def p2_case(D):
-    """P2 fails first: a box two cells wide in x, periodic in x (a periodic direction two cells across)."""
+    """P2 fails first (the neighbours of a point lie in distinct classes): a box two cells wide in x, periodic
+    in x (a periodic direction two cells across)."""
     n = (2,) + (3,) * (D - 1)
     b = box(D, n, seed=22)
     return b, _side_image(b, n, lambda idx: (0,) + idx[1:] if idx[0] == 2 else None)
 
 
 def p3_case(D):
-    """P3 fails first: a box six cells long, the side x = 0 identified with the interior plane x = 3."""
+    """P3 fails first (a facet has at most two cells): a box six cells long, the side x = 0 identified with the
+    interior plane x = 3."""
     n = (6,) + (3,) * (D - 1)
     b = box(D, n, seed=23)
     return b, _side_image(b, n, lambda idx: (3,) + idx[1:] if idx[0] == 0 else None)
 
 
 def p3b_case(D):
-    """P3b fails first: two disjoint cells whose corners are identified pairwise."""
+    """P3b fails first (no two cells have the same corner classes): two disjoint cells whose corners are
+    identified pairwise."""
     nv = D + 1
     pts = np.concatenate([ref_vertices(D).numpy(), ref_vertices(D).numpy() + 5.0])
     b = mesh_from(D, pts, [list(range(nv)), list(range(nv, 2 * nv))])
@@ -901,8 +913,8 @@ def p3b_case(D):
 
 
 def t4a_case(D):
-    """T4a fails first: a box three cells wide in x where only the corners of the box are matched in x
-    (the intermediate nodes of the sides are not)."""
+    """T4a fails first (the corners of a class are connected through glued facets): a box three cells wide in x
+    where only the corners of the box are matched in x (the intermediate nodes of the sides are not)."""
     n = (3,) * D
     b = box(D, n, seed=24)
 
@@ -914,7 +926,8 @@ def t4a_case(D):
 
 
 def t4b_case():
-    """T4b fails first: two slabs [0, 1] x [0, 3]^2 and [1, 2] x [0, 3]^2, each one cell wide and Kuhn-split,
+    """T4b fails first (the edges of a class are connected through glued facets): two slabs [0, 1] x [0, 3]^2
+    and [1, 2] x [0, 3]^2, each one cell wide and Kuhn-split,
     built as separate pieces; the slab faces x = 1 are identified with each other and the face x = 0 of the
     first with the face x = 2 of the second (a ring two cells around). Every raw star is injective (P2
     passes), every class is connected by glued facets (T4a passes), but the edge (0,0,0)-(1,0,0) of the
@@ -1100,7 +1113,7 @@ def multilobe_channel():
     """The multi-lobe channel: the cross-section extruded over z in {0, 1, 2, 3}, flat walls at
     y = 0, 4 and z = 0, 3, periodic in x with period 4. Valid; the two-sided rule flags the wall triangle F
     (on both walls z = 0 and z = 3). Not periodic in y: the vertex q2 = (3.5, 2) is a neighbour of both
-    q0 and q4 through the lobe chords, which P2 forbids for a period of 4 in y."""
+    q0 and q4 through the lobe chords, which the neighbour check (P2) forbids for a period of 4 in y."""
     pts2, tris = multilobe_cross_section()
     pts, cells = extrude(pts2, tris, [0.0, 1.0, 2.0, 3.0])
     return mesh_from(3, pts, cells), ([4.0, 0.0, 0.0],)

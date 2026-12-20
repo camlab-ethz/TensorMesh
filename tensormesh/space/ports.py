@@ -1164,7 +1164,7 @@ class WavePort(_PortBase):
         self._norm: Optional[torch.Tensor] = None
         self._profile_norm: Optional[torch.Tensor] = None
         self._readout: Optional[torch.Tensor] = None
-        # 7.2.4: the profile, then the dirichlet argument, then the rim, then the face solve
+        # in this order: the profile, then the dirichlet argument, then the rim, then the face solve
         stage = self._profile_stage()
         given = self._dirichlet_argument(dirichlet)
         rim = self._infer_dirichlet(stage) if given is None else given

@@ -1,11 +1,11 @@
 """Self-tests of my references for the viscous terms (``_viscous_reference.py``); they do not need the feature.
 
 What is checked here is the reference itself, by identities that do not reuse its own construction: the liftings of
-continuous data vanish, the dense BR2 residual of continuous P1 data equals the jump formula of 3.3.1 written without
-liftings, the residual of a global polynomial is the L2 projection of div G, the BR2 operator of G = nu grad u is
-symmetric and negative definite with Dirichlet data, conserves (the sum over the DOFs is the boundary integral), is
-compact; the Navier-Stokes flux from primitive variables matches closed forms (shear, heat conduction) and the wall
-states their definitions; the exact solutions solve their equations.
+continuous data vanish, the dense BR2 residual of continuous P1 data equals the jump formula written without
+liftings (``consistency_rhs``), the residual of a global polynomial is the L2 projection of div G, the BR2 operator
+of G = nu grad u is symmetric and negative definite with Dirichlet data, conserves (the sum over the DOFs is the
+boundary integral), is compact; the Navier-Stokes flux from primitive variables matches closed forms (shear, heat
+conduction) and the wall states their definitions; the exact solutions solve their equations.
 """
 import math
 

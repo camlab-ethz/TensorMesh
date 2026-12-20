@@ -14,9 +14,9 @@ Expected values from my own references (``_port_modes_reference.py``, ``_loaded_
   families);
 * the power identity: 1 - sum |S_qp|^2 = sum_q Im(gamma_r,q) ||E_q - X_q t_q||_T^2 / (Im N_p |a_p|^2).
 
-Tolerances: identities to round-off, stated with each check; discretisation errors measured with my mock at these
-sizes (``[measure]`` lines). Skipped with "feature not implemented yet: ..." while ``port_modes`` / ``PortModes`` are
-missing.
+Tolerances: identities to round-off, stated with each check; discretisation errors measured with an independent
+implementation at these sizes (``[measure]`` lines). Skipped with "feature not implemented yet: ..." while
+``port_modes`` / ``PortModes`` are missing.
 """
 import math
 
@@ -268,7 +268,7 @@ def test_apply_source_amplitudes_and_the_remainder(remainder):
     lhs = (E[0].to(C128) * port.apply(F, k0)).sum()
     rhs = (F.to(C128) * port.apply(E[0], k0)).sum()
     assert abs(complex(lhs - rhs)) <= 1e-11 * abs(complex(lhs))
-    # passive on fields vanishing on the port's Dirichlet DOFs (lossless real modes, Im gamma_r >= 0: 16.4)
+    # passive on fields vanishing on the port's Dirichlet DOFs (lossless real modes, Im gamma_r >= 0)
     for s in range(5):
         Es = C.random_complex(10 + s, lp.V.n_dofs) * free
         q = complex((Es.conj() * port.apply(Es, k0)).sum())

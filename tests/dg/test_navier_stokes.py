@@ -30,16 +30,16 @@ def NS():
     return V.dg("CompressibleNavierStokes")
 
 
-#: Rates are asserted in [measured - RATE_BELOW, measured + RATE_ABOVE] around the rate measured on the verifier's mock
-#: for the same meshes, data and final time (the scheme is fully specified; the time step constant c_v is the
-#: implementer's, and the time error is far below the spatial one)
+#: Rates are asserted in [measured - RATE_BELOW, measured + RATE_ABOVE] around the rate measured on an independent
+#: implementation for the same meshes, data and final time (the scheme is fully specified; the library chooses the time
+#: step constant c_v, and the time error is far below the spatial one)
 RATE_BELOW, RATE_ABOVE = 0.25, 0.35
 
 
 def check_rate(r, measured, what):
-    print("%s: rate %.3f (measured on the mock: %.3f)" % (what, r, measured))
+    print("%s: rate %.3f (measured on an independent implementation: %.3f)" % (what, r, measured))
     assert measured - RATE_BELOW <= r <= measured + RATE_ABOVE, \
-        "%s: rate %.3f, outside [%.2f, %.2f] around the rate %.3f measured on the verifier's mock" \
+        "%s: rate %.3f, outside [%.2f, %.2f] around the rate %.3f measured on an independent implementation" \
         % (what, r, measured - RATE_BELOW, measured + RATE_ABOVE, measured)
 
 
@@ -316,7 +316,7 @@ def test_closed_box_conserves_mass_and_energy(name, riemann):
 
 # catches: the viscous work on a moving adiabatic wall dropped or with the wrong sign, the heat flux kept:
 # on a box whose horizontal walls move tangentially (HLLC passes no mass and no energy through a mirror-state wall
-# whose velocity is tangential, 6.6), the energy integral of rhs is the boundary integral of (tau(u_b, q) n) . v_w from
+# whose velocity is tangential), the energy integral of rhs is the boundary integral of (tau(u_b, q) n) . v_w from
 # my reference, and the mass integral is zero
 @pytest.mark.parametrize("p", [1, 2])
 def test_moving_adiabatic_wall_energy(p):
@@ -579,7 +579,8 @@ def test_ns_float32_and_state_dict():
     law32 = copy.deepcopy(law).float()
     got = law32.rhs(U.float(), 0.1)
     assert got.dtype == torch.float32
-    close(got.double(), ref, rtol=1e-4, atol=1e-4, what="float32 (measured 3.9e-7 relative on the mock)")
+    close(got.double(), ref, rtol=1e-4, atol=1e-4,
+          what="float32 (measured 3.9e-7 relative on an independent implementation)")
 
 
 @needs_cuda
@@ -647,16 +648,16 @@ def mms_error(W, U, t, order):
     return float(torch.sqrt(((uh - ex) ** 2).sum(-1).mul(T["JxW"]).sum()))
 
 
-#: (D, p, meshes, measured rate): measured on the verifier's mock (mu = 0.02, t = 0.05; t = 0.2 gave 1.83 / 2.61 / 1.81
-#: at four times the cost, the wavenumbers doubled 1.58 / 2.42 / 1.10: the coarse meshes are pre-asymptotic, the rate
-#: approaches p + 1 as the fields are resolved)
+#: (D, p, meshes, measured rate): measured on an independent implementation (mu = 0.02, t = 0.05; t = 0.2 gave 1.83 /
+#: 2.61 / 1.81 at four times the cost, the wavenumbers doubled 1.58 / 2.42 / 1.10: the coarse meshes are pre-asymptotic,
+#: the rate approaches p + 1 as the fields are resolved)
 MMS_CASES = [(2, 1, (4, 8), 1.778), (2, 2, (4, 8), 2.617), (3, 1, (2, 4), 1.677)]
 MMS_T_END = 0.05
 
 
 # catches: a Navier-Stokes discretization that is not consistent (any term of the viscous flux, the liftings
-# or the exterior states), at the rate measured on the mock (p + 1 asymptotically), with a source computed by automatic
-# differentiation of the exact fields and the exact solution as exterior state
+# or the exterior states), at the rate measured on an independent implementation (p + 1 asymptotically), with a source
+# computed by automatic differentiation of the exact fields and the exact solution as exterior state
 @pytest.mark.parametrize("D, p, ns_, measured", MMS_CASES)
 def test_manufactured_solution_rates(D, p, ns_, measured):
     mu = 0.02
@@ -722,9 +723,9 @@ def test_couette_example_schema():
     assert isinstance(short["steps"], int) and short["steps"] > 0
 
 
-#: measured on the verifier's mock (p = 1, n = 2): the L2 error of the projected exact solution 2.05e-3, of the start
-#: perturbed by 0.1 U_w sin(pi y / H) 4.22e-2, after 0.5 tau_d 3.25e-3 (perturbed) -- the scheme's own steady-state
-#: error at n = 2 is about 3e-3, so the difference from the *exact* solution cannot fall by a factor 50
+#: measured on an independent implementation (p = 1, n = 2): the L2 error of the projected exact solution 2.05e-3, of
+#: the start perturbed by 0.1 U_w sin(pi y / H) 4.22e-2, after 0.5 tau_d 3.25e-3 (perturbed) -- the scheme's own
+#: steady-state error at n = 2 is about 3e-3, so the difference from the *exact* solution cannot fall by a factor 50
 #: (13 measured); what falls by more than 50 is the perturbation: the perturbed and the unperturbed runs agree
 #: at 0.5 tau_d to within 1/50 of the initial perturbation (5 e-foldings of the slowest mode pi^2 t / tau_d)
 
@@ -790,7 +791,7 @@ def taylor_green_mesh(n):
     return m
 
 
-#: measured on the verifier's mock (n = 4, p = 2, Re = 20, 4 mu t = 0.2, 330 steps): the relative deviation of
+#: measured on an independent implementation (n = 4, p = 2, Re = 20, 4 mu t = 0.2, 330 steps): the relative deviation of
 #: E_k(t) / E_k(0) from exp(-4 mu t) is -4.5e-3; asserted below TG_TOLERANCE (margin 3.3; of the order M_0^2 = 1e-2)
 TG_TOLERANCE = 0.015
 
@@ -839,11 +840,11 @@ def test_taylor_green_example_run():
     assert float(k[-1]) < float(k[0]), "the kinetic energy must decay"
     assert bool((out["dissipation"] > 0).all())
     # the exact initial kinetic energy of the vortex is 1/8 up to O(M_0^2) (rho = p / T_0); on the tiny mesh the
-    # projection loses some of it: measured 0.1141 on the mock
+    # projection loses some of it: measured 0.1141 on an independent implementation
     assert 0.10 < float(k[0]) < 0.126
     # the exact initial dissipation (1/|Omega|) int tau : grad v = 2 mu <S : S> = 3 mu / 4 (div v = 0); from the lifted
-    # gradient of the projected state on the tiny mesh: measured 0.00852 = 1.135 * 3 mu / 4 on the mock, from the broken
-    # gradient alone (without the lifting) 0.00540 = 0.72 * 3 mu / 4
+    # gradient of the projected state on the tiny mesh: measured 0.00852 = 1.135 * 3 mu / 4 on an independent
+    # implementation, from the broken gradient alone (without the lifting) 0.00540 = 0.72 * 3 mu / 4
     eps0 = 0.75 / 100.0
     ratio = float(out["dissipation"][0]) / eps0
     assert 0.9 < ratio < 1.4, "the initial dissipation is %.3f times 3 mu / 4: not (1/|Omega|) int tau : grad v from " \

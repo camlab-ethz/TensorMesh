@@ -486,7 +486,7 @@ class PortTrace:
 # my dense port eigenproblem (degrees 1 and 2)
 # ======================================================================================
 class DenseModes:
-    """My dense reference of the mode problem of 3 / 15 / 16.1 on the 3-D numbering of V (degree <= 2).
+    """My dense reference of the port mode eigenproblem on the 3-D numbering of V (degree <= 2).
 
     Port DOFs from the closure of the facets; PEC edges: the rim edges (edges shared with boundary facets outside
     the port) minus ``natural_edges``, plus ``pec_edges`` (3-D edge ids); the Lagrange DOFs on those edges (vertices
@@ -598,7 +598,10 @@ class DenseModes:
 
     def mode(self, i):
         """dict(x, y, beta, r, N, X3, R3, xTx, gamma) of the sorted mode i (a simple mode): x normalised by its
-        largest entry; beta on the branch Im beta <= 0, sign flipped for a real beta^2 > 0 when Im N < 0."""
+        largest entry; beta on the branch Im beta <= 0. Only with real material tensors (neither eps_cell nor
+        mu_cell of a complex dtype): a beta^2 whose imaginary part is at most 1e-10 max(|beta^2|, k0^2) is made
+        real (and x with it), and for such a beta^2 > 0 with Im N < 0 the signs of beta, r and N are flipped. With
+        complex material tensors neither happens, even when beta^2 is real."""
         b2 = complex(self.beta2[i])
         x = self.vecs[:, i].astype(complex)
         x = x / x[np.argmax(np.abs(x))]

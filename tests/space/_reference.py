@@ -1,7 +1,13 @@
 """Reference machinery of the ``tensormesh.space`` tests, written from the mathematics only.
 
-Nothing in this module calls ``tensormesh.space``; the import guard below only records whether the module
-exists, so that the self-tests in ``test_reference.py`` run before the feature does.
+The bases, quadrature rules, DOF functionals and integrals of this module are written without
+``tensormesh.space``. The module uses it only where a test needs the library's own objects: ``api``, ``feature``
+and ``facet_feature`` return its exports, ``space`` builds the cached ``FunctionSpace`` under test,
+``register_custom`` registers the test family, ``form_class`` and ``facet_form_class`` subclass ``SpaceAssembler``
+and ``SpaceFacetAssembler`` with integrands of my own, ``two_port_hand_made`` (the discrete waveguide reference)
+assembles with them on a ``FunctionSpace``, and ``ho_available`` asks whether high orders are supported. The
+import guards below record whether the module and its parts exist, so that the self-tests in
+``test_reference.py`` run before the feature does.
 
 Contents
 --------
@@ -59,10 +65,10 @@ Contents
   meshes, Newton inversion of a curved cell; meshes with randomly permuted global vertex ids on which every
   relative position of a shared facet occurs; a single curved cell.
 
-Only mesh infrastructure of TensorMesh is used: ``Mesh``, ``mesh.entities`` (with
-its own tests in tests/mesh/test_entities.py), and the ``Element`` tables (``edge``, ``face``,
-``classify_nodes``, ``get_basis``, ``get_quadrature``); the discrete waveguide reference uses
-SpaceAssembler and SpaceFacetAssembler through their public interface, with integrands of my own.
+Apart from those uses of ``tensormesh.space`` and the ``Condenser`` of the waveguide reference, only mesh
+infrastructure of TensorMesh is used: ``Mesh``, ``mesh.entities`` (with its own tests in
+tests/mesh/test_entities.py), and the ``Element`` tables (``edge``, ``face``, ``classify_nodes``, ``get_basis``,
+``get_quadrature``).
 """
 import itertools
 import math
@@ -2759,9 +2765,9 @@ def ho_local_counts(D):
 # the scalar test bases
 # --------------------------------------------------------------------------------------
 def moment_exponents(d, m):
-    """The exponents (alpha_1, ..., alpha_d) of the monomials r^alpha of P_m on the unit d-simplex in the order of
-    2.3: ascending total degree, within a degree descending lexicographic order of the tuple (2-D: 1; r1, r2;
-    r1^2, r1 r2, r2^2; ...). Empty for m < 0."""
+    """The exponents (alpha_1, ..., alpha_d) of the monomials r^alpha of P_m on the unit d-simplex in ascending
+    total degree, within a degree in descending lexicographic order of the tuple (2-D: 1; r1, r2; r1^2, r1 r2,
+    r2^2; ...). Empty for m < 0."""
     out = []
     for t in range(m + 1):
         out += sorted((a for a in itertools.product(range(t + 1), repeat=d) if sum(a) == t), reverse=True)
@@ -2969,7 +2975,7 @@ def bary_powers(eta, betas):
 
 
 def span_bary(family, D, k, eta):
-    """My spanning set of 5: mu^beta (|beta| = k - 1) times the Whitney 1-forms mu_a grad mu_b - mu_b grad
+    """My spanning set: mu^beta (|beta| = k - 1) times the Whitney 1-forms mu_a grad mu_b - mu_b grad
     mu_a of the reference edges (N1curl) or times the lowest-order RT functions eta - v_m (RT). Returns the values
     [P, M, D] and the derivative: curl(f w) = grad f x w + f 2 grad mu_a x grad mu_b ([P, M, 3]; the scalar 2-D
     curl [P, M]), div(f (eta - v_m)) = grad f . (eta - v_m) + D f ([P, M])."""

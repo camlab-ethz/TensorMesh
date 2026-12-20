@@ -357,7 +357,7 @@ def test_sensor_argument_rule():
 
 
 class _ModuleSensor(nn.Module):
-    """A learnable indicator u_0 + a u_0^2 (an nn.Module sensor, 8.5)."""
+    """A learnable indicator u_0 + a u_0^2 (an nn.Module sensor)."""
 
     def __init__(self):
         super().__init__()
@@ -1515,7 +1515,7 @@ def test_empty_mesh(D):
 
 # pins: CUDA equals the CPU (sensor, viscosity, rhs, time_step and a gradient); with deterministic
 # algorithms requested, viscosity and its backward use no operation without a deterministic implementation
-# (scatter_reduce(amax) is not flagged on CUDA by torch 2.12, so the planted scatter_reduce sweep stays unseen)
+# (torch 2.12 does not flag scatter_reduce(amax) on CUDA, so a viscosity sweep written with it would pass unseen)
 @pytest.mark.skipif(not CUDA, reason="needs CUDA")
 @pytest.mark.parametrize("kind", ["euler", "advection"])
 def test_cuda_matches_cpu(kind):

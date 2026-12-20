@@ -17,8 +17,8 @@ t = a / 8 (0.125 a), the ports at d = a / 8 (close: the evanescent TE30 decays b
 trip) or a / 2 from the iris faces, 10 GHz. The listed modes are the odd TE_m0 (a symmetric obstacle driven by TE10
 excites no even mode), resolved by the meshes (at least two cells per half wavelength across a).
 
-What the measurement with my mock showed and the tests rely on: at degree 1 the discretization error
-of the iris (its corners: O(h^4/3)) is 5.5e-2 at 16 cells across a, larger than the port truncation error, so the
+What the measurement with an independent implementation showed and the tests rely on: at degree 1 the discretization
+error of the iris (its corners: O(h^4/3)) is 5.5e-2 at 16 cells across a, larger than the port truncation error, so the
 gain of the multi-mode port is checked at degree 2: on 8 cells the single-mode port at d = a / 8 is off the mode
 matching by 5.5e-2 while two or three odd modes reach the error of ports far away (2.7e-2, d = a / 2); on 16 cells
 the single-mode port stays at 6.2e-2 while two modes fall to 1.05e-2. The
@@ -29,9 +29,9 @@ The step: a1 = 0.625 a2 (narrow, port 1) to a2 = a (wide, port 2), height b / 2 
 S-parameters do not depend on b), the ports a2 / 2 from the junction, 15 GHz (TE10 and TE20 propagate in the wide
 guide, TE10 only in the narrow one); degree 1 on 8 and 16 cells across a2.
 
-Tolerances: identities to round-off; distances to the mode matching are the values measured with my mock (fixed by
-the discrete problem, which any correct implementation reproduces to round-off: my mock equals my own dense
-reference to 1e-13) times 1.3.
+Tolerances: identities to round-off; distances to the mode matching are the values measured with an independent
+implementation (fixed by the discrete problem, which any correct implementation reproduces to round-off: that
+implementation equals my own dense reference to 1e-13) times 1.3.
 """
 import functools
 
@@ -116,7 +116,7 @@ def test_iris_dissipation_of_the_single_mode_port():
 # ======================================================================================
 # S11 and S21 converge to my mode matching as K and 1 / h grow
 # ======================================================================================
-#: |S - S_mm| (max over S11, S21 of TE10, 10 GHz), measured with my mock: (k, nx, d, K) -> value
+#: |S - S_mm| (max over S11, S21 of TE10, 10 GHz), measured with an independent implementation: (k, nx, d, K) -> value
 IRIS_MEASURED = {(2, 8, "a/8", 1): 5.54e-2, (2, 8, "a/8", 2): 2.66e-2, (2, 8, "a/8", 3): 2.70e-2,
                  (2, 8, "a/2", 2): 2.76e-2, (1, 8, "a/8", 2): 1.23e-1, (1, 16, "a/8", 2): 5.26e-2,
                  (2, 16, "a/8", 1): 6.20e-2, (2, 16, "a/8", 2): 1.05e-2}
@@ -148,8 +148,8 @@ def test_iris_against_mode_matching():
 # the asymmetric H-plane step
 # ======================================================================================
 STEP_A2, STEP_A1, STEP_B, STEP_F = A, 0.625 * A, B / 2, 15e9
-#: |S - S_mm| over the propagating block (narrow TE10, wide TE10 and TE20), measured with my mock at 15 GHz (job
-#: 4094241)
+#: |S - S_mm| over the propagating block (narrow TE10, wide TE10 and TE20), measured with an independent implementation
+#: at 15 GHz
 STEP_MEASURED = {8: 3.17e-2, 16: 8.33e-3}
 _STEP = {}
 

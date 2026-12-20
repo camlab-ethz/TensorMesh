@@ -5,7 +5,7 @@ My references: the grid written out by hand (every interval between consecutive 
 included, divided into max(1, round(length / h_axis)) cells, h_axis = (upper - lower) / cells when cells is given),
 the Kuhn split checked through its defining property (every simplex holds the diagonal of its grid cell from the
 lowest to the highest corner), boundary facets and side sets checked by coordinates, cutouts by cell centres, and a
-copy of the example's box_mesh algorithm as of dev 6a95e7b (the "unchanged" reference). Meshes are compared as sets
+copy of the example's box_mesh algorithm as of commit 6a95e7b (the "unchanged" reference). Meshes are compared as sets
 of coordinates (point and cell numbering is free).
 
 API point left open: ``planes`` is read as one sequence of extra coordinates per axis, and the
@@ -143,8 +143,8 @@ def expected_axes(lower, upper, kw):
     return [my_axis(lower[d], upper[d], extra[d], hs[d]) for d in range(D)]
 
 
-# catches: a grid other than 9.1.6's (cells per axis, a cell size h per axis, extra planes with
-# max(1, round(l / h_axis)) cells per interval), a split that is not the conforming Kuhn split, a measure other
+# catches: a grid other than the expected one of expected_axes (cells per axis, a cell size h per axis, extra planes
+# with max(1, round(l / h_axis)) cells per interval), a split that is not the conforming Kuhn split, a measure other
 # than the box's, points not float64 on the CPU, side sets xmin ... zmax that overlap, miss a boundary facet, hold a
 # facet off their face or an interior facet
 @needs_structured
@@ -161,7 +161,7 @@ def test_structured_box_3d(case):
     assert mesh.cells["tetra"].shape[0] == 6 * n[0] * n[1] * n[2], (mesh.cells["tetra"].shape, n)
     grid = np.stack(np.meshgrid(*axes, indexing="ij"), -1).reshape(-1, 3)
     assert point_set(mesh.points.detach().cpu().to(DT), scale) == point_set(torch.tensor(grid), scale), \
-        "the points are not the grid of 9.1.6"
+        "the points are not the expected per-axis grid"
     X, vol = check_kuhn(mesh, axes, tol)
     np.testing.assert_allclose(float(vol.sum()), float(np.prod(np.subtract(upper, lower))), rtol=1e-12)
     ids, F = boundary_by_coordinates(mesh)
@@ -355,7 +355,7 @@ def test_plane_facets():
 # the example's box_mesh: unchanged
 # ======================================================================================
 def _dev_box_mesh(a, b, L, n, planes=()):
-    """The example's box_mesh algorithm as of dev 6a95e7b: points [P, 3], tetrahedra [E, 4] (point ids), side sets
+    """The example's box_mesh algorithm as of commit 6a95e7b: points [P, 3], tetrahedra [E, 4] (point ids), side sets
     as (cell, local facet) pairs."""
     cuts = sorted(float(z) for z in planes)
     stops = [0.0] + cuts + [L]

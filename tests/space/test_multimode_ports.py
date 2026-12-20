@@ -18,11 +18,11 @@ Meshes: the short guide (a = 2 cm, b = 1 cm, h = a / n; degree 1 at n = 4, 8 and
 half guide with a magnetic wall, boxes one and two cells wide, a square guide, a graded and a warped guide; all from
 connectivity.
 
-Tolerances: identities to round-off (stated with each check); measured quantities were measured with my mock of the
-feature at exactly these sizes (on the CPU; the ``[measure]`` lines print them). They are fixed by
-the discrete problem, which any correct implementation reproduces to round-off (my mock equals my independent dense
-reference to 1e-13), so the stated margins (1.3 to 3) cover platform round-off only; each bound also sits well
-inside the gap to the defect it targets (stated with each check).
+Tolerances: identities to round-off (stated with each check); measured quantities were measured with an independent
+implementation of the feature at exactly these sizes (on the CPU; the ``[measure]`` lines print them). They are fixed by
+the discrete problem, which any correct implementation reproduces to round-off (that implementation equals my
+independent dense reference to 1e-13), so the stated margins (1.3 to 3) cover platform round-off only; each bound also
+sits well inside the gap to the defect it targets (stated with each check).
 
 Skipped with "feature not implemented yet: ..." while ``tensormesh.space.ports`` lacks ``MultiModeWavePort``,
 ``PortSystem`` or ``rectangular_modes``; once they exist every failure fails. The self-tests of my references run
@@ -225,7 +225,7 @@ _SETUPS = {}
 def guide(n, k, length=PR.L, kind="empty"):
     """The short guide a = 2 cm, b = 1 cm (h = a / n): "empty", "half" (x in [0, a/2], magnetic wall at
     a/2), "block" (an asymmetric dielectric block eps 2.5 in x < a/2, y < b/2, L/3 < z < 2L/3), "graded" (the x
-    grid graded, x = a (s + 0.35 sin(pi s) / pi), the same at every z) or "warped" (8.0's graded warp: port2
+    grid graded, x = a (s + 0.35 sin(pi s) / pi), the same at every z) or "warped" (the graded warp: port2
     graded, port1 not, so the two port meshes are not congruent; shuffled numbering)."""
     key = (n, k, length, kind)
     if key not in _SETUPS:
@@ -300,8 +300,8 @@ def _frame_ab(frame):
 
 
 # catches: TE profiles that are not those of rectangular_te, TM profiles of another scale or sign (the
-# exact formula of 9.1.2), a wrong kc, a norm_hint that is not the integral of |e|^2 (my composite Gauss rule on the
-# rectangle) or not the closed form of 9.1.2, profiles that are not orthogonal (TE11 against TM11 included) or not
+# exact formula), a wrong kc, a norm_hint that is not the integral of |e|^2 (my composite Gauss rule on the
+# rectangle) or not its closed form, profiles that are not orthogonal (TE11 against TM11 included) or not
 # tangential to the rectangle, profiles that do not pickle, a PortMode that is not immutable
 @needs_8a
 @pytest.mark.parametrize("frame", FRAMES, ids=["xy", "tilted", "yz"])
@@ -512,8 +512,8 @@ def test_columns_are_the_orthonormal_discrete_modes(k, n):
 # ======================================================================================
 # K = 1 with remainder="first" equals WavePort
 # ======================================================================================
-# catches: K = 1, remainder="first" not equal to 8.0's WavePort -- the matrix (A_vol + gamma T on S's
-# index tensors, no border unknown), the S-parameters (8.0's general formula, also between non-congruent ports of the
+# catches: K = 1, remainder="first" not equal to WavePort -- the matrix (A_vol + gamma T on S's
+# index tensors, no border unknown), the S-parameters (the general formula, also between non-congruent ports of the
 # graded guide), the source (WavePort.source(gamma, a / sqrt(m_P)) on F, zero on the port's Dirichlet DOFs) and the
 # amplitudes (sqrt(m_P) WavePort.amplitude(E), for any complex E, batched)
 @needs_8a
@@ -571,7 +571,7 @@ def _remainder_cases(k0):
 
 # catches: S-parameters of the bordered system that differ from my own solve (the
 # remainder applied with the wrong sign or not at all, a wrong border column or corner, a source or read-out of the
-# wrong scale, the wrong normalisation sqrt(gamma_q) / sqrt(gamma_p) or its branch (11.8: sqrt(gamma + 0j), +i
+# wrong scale, the wrong normalisation sqrt(gamma_q) / sqrt(gamma_p) or its branch (sqrt(gamma + 0j), +i
 # sqrt|gamma| for the lossless evanescent TM11, gamma < 0), "first" without its border exemption): an asymmetric
 # dielectric block between the ports, four modes, every remainder form, TE01 / TE20 evanescent at 12 GHz and
 # propagating at 16 GHz, TM11 evanescent at both; the full S symmetric to round-off (evanescent entries included)
@@ -1113,7 +1113,7 @@ def empty_case(k, n, names=FIVE):
                                                               (refs[1].c[:, i], refs[1].dg[i])], [gam[i], gam[i]])
         r11.append(complex(lam[0]) - 1)
     saved = [ref.W for ref in refs]
-    for ref in refs:                                    # the control: 9.1's port, W = C_F / sqrt(m)
+    for ref in refs:                                    # the control: the analytic-norm port, W = C_F / sqrt(m)
         W = np.zeros_like(ref.W)
         W[ref.free.numpy()] = ref.C_F.numpy() / np.sqrt(ref.m)
         ref.W = W
@@ -1234,8 +1234,8 @@ def test_empty_guide_power_and_reciprocity_to_round_off(k, n):
 # non-zero off-diagonal G -- conversion at rate 2k, invariance to scaling and order
 # ======================================================================================
 #: the conversions vanish at rate 2k; on these meshes (pre-asymptotic for the higher modes) the rate between n and 2n
-#: must be at least 0.8 * 2k (measured with my mock: TE11 -> TM11 1.89 at degree 1, 5.1 at degree 2;
-#: TE10 -> TE30 on the graded guide 5.1 and 6.3)
+#: must be at least 0.8 * 2k (measured with an independent implementation: TE11 -> TM11 1.89 at degree 1, 5.1 at degree
+#: 2; TE10 -> TE30 on the graded guide 5.1 and 6.3)
 CONVERSION_RATE_MIN = {1: 1.6, 2: 3.2}
 
 

@@ -17,9 +17,9 @@ Every expected value comes from
 * the problems: exact solutions e^{-i beta L} and the two-port pipeline written with hand-made
   integrands on the real assemblers (``_reference.two_port_hand_made``) on the very same mesh.
 
-The tolerances of the two solved problems were measured with my mock of the feature at the mesh sizes used here
-(stated next to each check, with a margin of at least 3). Skipped while ``from tensormesh.space import WavePort``
-raises ImportError and neither tensormesh/space/ports.py nor forms.py exists (feature not implemented yet).
+The tolerances of the two solved problems were measured with an independent implementation of the feature at the mesh
+sizes used here (stated next to each check, with a margin of at least 3). Skipped while ``from tensormesh.space import
+WavePort`` raises ImportError and neither tensormesh/space/ports.py nor forms.py exists (feature not implemented yet).
 """
 import math
 
@@ -371,7 +371,7 @@ def box_guide(m, lengths, seed):
 # catches: a read-out that does not measure the modal amplitude -- the amplitude of V.interpolate(TE10)
 # must tend to 1, and the TE10 amplitude of an interpolated TE20 or TE01 profile to 0 (the modes are orthogonal on
 # the cross-section), on a rotated box whose port is not aligned with the axes; each error at m = 4 cubes per
-# direction is at most half the one at m = 2 (rate >= 1) and below 0.12 (measured with my mock:
+# direction is at most half the one at m = 2 (rate >= 1) and below 0.12 (measured with an independent implementation:
 # |1 - a(TE10)| 1.28e-1 -> 3.4e-2, |a(TE01)| 1.23e-1 -> 2.9e-2, rates 1.9 and 2.1; |a(TE20)| 4e-16 and 5e-17: zero
 # by the symmetry of these grids, so only the round-off bound applies to it)
 def test_amplitude_of_interpolated_modes():
@@ -796,8 +796,8 @@ def port_solve(vol, S, M, ports, walls, k0, gamma):
 # or with the wrong sign, a read-out that is not the modal amplitude (2-D: the scalar tangential trace): the 2-D
 # parallel-plate guide [0, 1] x [0, 0.5] (rotated, shuffled), PEC plates, the constant TEM profile normal to the
 # plates, gamma = i k with k = 3; |S11| and |S21 - e^{-ikL}| decrease by at least a factor 2 from 8 x 4 to 16 x 8
-# squares (measured with my mock: |S11| 1.34e-3 -> 3.4e-4, |S21 - e^{-ikL}| 5.9e-3 -> 1.47e-3, rates
-# 1.97 and 2.01) and are below 2e-2 on the finer mesh (margin 13); |S11|^2 + |S21|^2 <= 1 + 1e-10; the WavePort
+# squares (measured with an independent implementation: |S11| 1.34e-3 -> 3.4e-4, |S21 - e^{-ikL}| 5.9e-3 -> 1.47e-3,
+# rates 1.97 and 2.01) and are below 2e-2 on the finer mesh (margin 13); |S11|^2 + |S21|^2 <= 1 + 1e-10; the WavePort
 # pipeline equals my hand-made pipeline on the same mesh (the two assemble the same system along other paths)
 def test_parallel_plate_guide_2d():
     k, L, a = 3.0, 1.0, 0.5
@@ -829,7 +829,7 @@ def test_parallel_plate_guide_2d():
 
 # catches (the port object alone): TE10 on a rotated box [0, 1] x [0, 1] x [0, 0.5] (k = 4.5,
 # gamma = i beta) with the ready-made forms and two ports carrying my TE10 profile: |S11| and |S21 - e^{-i beta L}|
-# decrease by at least a factor 2 from m = 4 to m = 8 cubes per direction (measured with my mock:
+# decrease by at least a factor 2 from m = 4 to m = 8 cubes per direction (measured with an independent implementation:
 # |S11| 3.2e-2 -> 8.0e-3, |S21 - e^{-i beta L}| 7.6e-2 -> 2.0e-2, rates 2.0 and 1.9), |S11|^2 + |S21|^2 <= 1 +
 # 1e-10, and the WavePort pipeline equals my hand-made pipeline on the same mesh
 def test_rectangular_guide_te10_on_a_rotated_box():
@@ -914,8 +914,8 @@ def test_rectangular_te_properties(m, n):
 # device, [N, 3] and [F, Q, 3] inputs mishandled: values against my evaluation of the formula (TE10 is
 # -(1/a) sin(pi s/a) v^), explicit values at points, float32 input gives float32; corner, u, v given as lists,
 # tuples and NumPy arrays give the float64 profile to round-off (a sequence converted through torch's default
-# float32 moves a = |u| by about 1e-8: my mock had that bug, and solve_sweep then differed from my pipeline by
-# 2e-8), float32 tensors the profile of their own values
+# float32 moves a = |u| by about 1e-8: with that bug, solve_sweep differed from my pipeline by 2e-8), float32 tensors
+# the profile of their own values
 @pytest.mark.parametrize("m, n", [(1, 0), (1, 1)])
 def test_rectangular_te_values(m, n):
     rectangular_te = R.em("rectangular_te")

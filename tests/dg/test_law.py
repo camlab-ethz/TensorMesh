@@ -426,7 +426,7 @@ def test_integral_and_error(name, p):
 # hooks, user functions, t
 # ======================================================================================
 # catches: residual computed without calling volume_residual / facet_residual (so that a
-# subclass of a later unit could not replace one of them)
+# subclass could not replace one of them)
 def test_overriding_the_two_parts_changes_the_residual():
     Scalar = L.law_class("Scalar")
 

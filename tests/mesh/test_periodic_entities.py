@@ -1,7 +1,7 @@
 """Tests of the point identification and of the quotient entities of periodic meshes.
 
 ``identify_points``, the storage of the map, ``MeshEntities`` of the quotient with its validity checks
-(C0 to T4b of ``_periodic_reference.check_flags``) and the counts. Every expected
+(those ``_periodic_reference.check_flags`` evaluates one by one) and the counts. Every expected
 array comes from the brute force of ``_periodic_reference.py`` over the cells of the raw connectivity with
 a representative map the test derives itself (grid indices or the given image); nothing expected comes
 from the feature. Meshes are built from connectivity (no gmsh), cells shuffled, local vertex orders
@@ -306,9 +306,9 @@ def test_identify_points_after_entities_raises_runtime_error():
 @needs_periodic
 @pytest.mark.parametrize("key", INVALID_KEYS, ids=key_id)
 def test_validity_checks_raise(key):
-    """C0, P1, P2, P3, P3b, T4a, T4b: each raised (ValueError) by a construction that passes the checks
-    before it (test_reference_invalid_constructions_fail_the_intended_check); nothing is stored and the
-    entities are not built, so a valid identification still goes through afterwards."""
+    """Every validity check of an identification (the keys C0 to T4b of ``check_flags``) raised (ValueError) by a
+    construction that passes the checks before it (test_reference_invalid_constructions_fail_the_intended_check);
+    nothing is stored and the entities are not built, so a valid identification still goes through afterwards."""
     check = key[0].split("-")[0]
     b, image = P.INVALID_BUILDERS[key]()
     with pytest.raises(ValueError) as info:
@@ -316,7 +316,7 @@ def test_validity_checks_raise(key):
     if check == "P2":
         msg = str(info.value)
         assert "three" in msg or " 3 " in msg or "3 cells" in msg, \
-            "the P2 message must say that a periodic direction needs at least three cells: %r" % msg
+            "the message of the neighbour check must say that a periodic direction needs at least three cells: %r" % msg
     assert b.mesh.periodic_image is None, "a failed call must not change the mesh"
     b.mesh.identify_points(torch.arange(b.n_points))
     assert b.mesh.periodic_image is None
@@ -325,8 +325,8 @@ def test_validity_checks_raise(key):
 
 
 def _first_valid_part(key, b):
-    """A valid first identification of the mesh of an invalid construction (periodic in y, or the seam of
-    the two slabs of T4b)."""
+    """A valid first identification of the mesh of an invalid construction (periodic in y; for the key T4b, the
+    seam of the two slabs of ``t4b_case``)."""
     if key[0] == "T4b":
         image = np.arange(b.n_points)
         X = b.points

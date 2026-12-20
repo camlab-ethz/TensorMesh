@@ -502,7 +502,8 @@ def test_no_check_without_identification(monkeypatch):
 
 @pytest.mark.skipif(not CUDA, reason="needs CUDA")
 def test_gluing_errors_on_cuda():
-    # the error paths of T4a and T4b take the min and max of int64 labels with scatter_reduce_ on the device
+    # the error paths of the connectivity checks of corner and edge classes take the min and max of int64 labels
+    # with scatter_reduce_ on the device
     n = (3, 3)
     mesh, keys = grid_mesh(n, seed=7)
     image = torch.arange(mesh.n_points)

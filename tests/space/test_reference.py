@@ -1910,7 +1910,7 @@ def test_reference_ho_span_and_traces(family, D, k):
 
 
 # catches: mapped bases, numbering or entity integrals of mine that disagree with each other: at k = 1 my own DOFs
-# (own_dofs) are the circulations / fluxes of the earlier units (straight and curved); on straight fixtures my own DOFs
+# (own_dofs) are the lowest-order circulations / fluxes (straight and curved); on straight fixtures my own DOFs
 # of a field of P_{k-1}^D, contracted with my mapped tables through my cell_dofs, give back the field; on one curved
 # cell my own DOFs of my mapped basis functions (located by Newton) are the unit vectors (Piola invariance of my
 # functionals on curved entities, both orientations of the sorted frame)

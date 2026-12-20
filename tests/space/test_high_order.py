@@ -37,7 +37,8 @@ def der_shape(family, D):
 
 
 def named_rule(d, k):
-    """(w [Q], r [Q, d]) of the library rule 2.3 names for the entities of dimension d at degree k."""
+    """(w [Q], r [Q, d]) of the quadrature rule of the library's moments on the entities of dimension d at degree
+    k."""
     if d == 1:
         w, r = Line.get_quadrature(max(9, 2 * k), DT, CPU)
     elif d == 2:
@@ -80,8 +81,8 @@ def test_supports_and_attributes(family):
 
 
 # catches: tabulate or dual of a degree that supports() rejects returning the degree-1 tables (the
-# behaviour before this unit) or anything else instead of raising NotImplementedError: 0, -1, 5, 6, True, False, 1.0,
-# 2.0, 2.5 on triangles and tetrahedra
+# behaviour before higher degrees were supported) or anything else instead of raising NotImplementedError: 0, -1, 5, 6,
+# True, False, 1.0, 2.0, 2.5 on triangles and tetrahedra
 @pytest.mark.parametrize("family", R.HO_FAMILIES)
 @pytest.mark.parametrize("D", [2, 3])
 def test_unsupported_degrees_raise(family, D):
@@ -96,7 +97,7 @@ def test_unsupported_degrees_raise(family, D):
             f.dual(cell, k)
 
 
-# catches: wrong DOF counts per entity (table 2.2), a basis of the wrong size or shape (value
+# catches: wrong DOF counts per entity, a basis of the wrong size or shape (value
 # [P, nb, D], curl [P, nb] in 2-D and [P, nb, 3] in 3-D, div [P, nb]), not float64 on the CPU, a missing key
 @pytest.mark.parametrize("family, D, k", CASES)
 def test_counts_and_shapes(family, D, k):
@@ -119,8 +120,8 @@ def test_counts_and_shapes(family, D, k):
 # parametrisation that does not follow the reference entity tables, the two parameters of a face swapped, N_c with
 # the opposite sign or normalised, a basis built for other test functions than dual() reports: the weights of dual()
 # applied on every entity of the sorted reference cell (protocol order, canonical parameters, the pull-backs
-# with J~ = I) to tabulate() give the identity (measured with my mock, which uses the monomial construction: at most
-# 2.4e-12, for N1curl at k = 4 in 3-D; tolerance 1e-10)
+# with J~ = I) to tabulate() give the identity (measured with an independent implementation that uses the monomial
+# construction: at most 2.4e-12, for N1curl at k = 4 in 3-D; tolerance 1e-10)
 @pytest.mark.parametrize("family, D, k", CASES)
 def test_duality_through_dual(family, D, k):
     f = fam(family)
@@ -131,13 +132,13 @@ def test_duality_through_dual(family, D, k):
     close(L, eye, rtol=1e-10, atol=1e-10, what="dual() applied to tabulate()")
 
 
-# catches: a basis other than the one of 2.3 / 2.4 -- any wrong test function (order, raw
-# monomials, the inner product without d!, a sign, component-major vector tests), a wrong pull-back or N_c on the
-# reference entities, a wrong order of the entities or of the functions within one, a missing part of the space, an
-# inaccurate solve, a derivative that is not the basis's: tabulate equals my own dual basis to 1e-10 in values and
-# derivative, at interior points and at points with zero coordinates (vertices, edge points, face centroids); k = 1 is
-# compared with the closed forms (measured against my mock, an independent monomial construction: at most 1.2e-12
-# relative to the largest value, for the curl of N1curl at k = 4 in 3-D)
+# catches: a basis other than the dual basis of the moments against the orthonormal test bases -- any wrong test
+# function (order, raw monomials, the inner product without d!, a sign, component-major vector tests), a wrong pull-back
+# or N_c on the reference entities, a wrong order of the entities or of the functions within one, a missing part of the
+# space, an inaccurate solve, a derivative that is not the basis's: tabulate equals my own dual basis to 1e-10 in values
+# and derivative, at interior points and at points with zero coordinates (vertices, edge points, face centroids); k = 1
+# is compared with the closed forms (measured against an independent monomial construction: at most 1.2e-12 relative to
+# the largest value, for the curl of N1curl at k = 4 in 3-D)
 @pytest.mark.parametrize("family, D, k", CASES)
 def test_tabulate_equals_my_basis(family, D, k):
     f = fam(family)
@@ -212,8 +213,8 @@ def test_zero_coordinates_and_an_empty_batch(family, D, k):
 # without d!, a negative sign, vector test functions ordered component-major (j = i n_s + s instead of s c + i) -- and
 # rules other than the named ones (Line.get_quadrature(max(9, 2k)), Triangle / Tetrahedron.get_quadrature(max(8,
 # 2k))): the points of dual() equal the named rule's exactly, the weights are w_q q_s(r_q) e_i with my test bases;
-# q_0 = 1, the edge q_1 = sqrt3 (2r - 1) and the triangle q_1 = sqrt2 (3 r1 - 1), q_2 = sqrt6 (r1 + 2 r2 - 1) (item
-# 9.1) read off the weights directly, and the tests are orthonormal under d! int p q by the rule itself
+# q_0 = 1, the edge q_1 = sqrt3 (2r - 1) and the triangle q_1 = sqrt2 (3 r1 - 1), q_2 = sqrt6 (r1 + 2 r2 - 1)
+# read off the weights directly, and the tests are orthonormal under d! int p q by the rule itself
 @pytest.mark.parametrize("family, D, k", CASES)
 def test_test_bases_and_rules_of_dual(family, D, k):
     dual = fam(family).dual(R.cell_class(D), k)
@@ -246,7 +247,7 @@ def test_test_bases_and_rules_of_dual(family, D, k):
         close(gram, torch.eye(q.shape[0], dtype=DT), rtol=1e-12, atol=1e-12, what="orthonormal tests (d = %d)" % d)
 
 
-# catches: dual() with entries of the wrong number, a rule where 2.2 has no DOF (vertices,
+# catches: dual() with entries of the wrong number, a rule on an entity without DOFs (vertices,
 # the edges of 3-D RT, the cell of 3-D N1curl at k = 2) or None where it has some, weights of the wrong shape ([k, Q,
 # 1] on edges of N1curl, [., Q, 2] on faces, [., Q, D] on cells, the scalar [., Q] on facets of RT), not float64 on the
 # CPU, or that are not copies: two calls share storage, or a caller who modifies the returned tensors in place changes
@@ -326,7 +327,7 @@ def closed_forms(family, D, eta):
 
 # catches: degree 1 changed -- the closed forms replaced by anything that differs
 # beyond round-off (another sign or scale, the factor 2 of 3-D RT, another edge order): tabulate(cell, 1) equals the
-# closed forms of 3.3 to 1e-14, at interior points, at points with zero coordinates and on an empty batch
+# closed forms to 1e-14, at interior points, at points with zero coordinates and on an empty batch
 @pytest.mark.parametrize("family", R.HO_FAMILIES)
 @pytest.mark.parametrize("D", [2, 3])
 def test_degree_one_tabulate_is_the_closed_forms(family, D):

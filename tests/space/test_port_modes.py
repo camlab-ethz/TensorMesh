@@ -15,10 +15,10 @@ Every expected value comes from my own references, never from the feature (``_po
 Meshes: Kuhn tetrahedra of tensor grids, one layer thick (the modes need only the port), from connectivity.
 
 Tolerances: identities to round-off, stated with each check; measured quantities (rates, discretisation errors)
-were measured with my mock of the feature at exactly these sizes (on the CPU, stated with each check; the
-``[measure]`` lines print them). They are properties of the discrete problem, which any correct implementation
-reproduces to round-off (the mock equals my independent dense reference to 1e-11), so the margins cover platform
-round-off and each bound sits well inside the gap to the defect it targets.
+were measured with an independent implementation of the feature at exactly these sizes (on the CPU, stated with each
+check; the ``[measure]`` lines print them). They are properties of the discrete problem, which any correct
+implementation reproduces to round-off (that implementation equals my independent dense reference to 1e-11), so the
+margins cover platform round-off and each bound sits well inside the gap to the defect it targets.
 
 Skipped with "feature not implemented yet: ..." while ``tensormesh.space`` lacks ``port_modes`` or
 ``PortModes``; once they exist every failure fails. The self-tests of my references run always.
@@ -100,11 +100,11 @@ def test_reference_dense_modes_of_a_rectangle():
 # ======================================================================================
 # homogeneous rectangles
 # ======================================================================================
-#: degree, two meshes (2n x n cells): rates measured with the mock: degree 1 (4, 8): 2.00 2.00 2.04 and
-#: TE11 / TM11 1.83 / 2.05; degree 2 (2, 4): 4.11 3.72 4.60; degree 3 (2, 3): 5.76 5.83 5.60 (n = 1 is pre-asymptotic
-#: at degree 3). TM11 is compared at degree 1 only: at degrees 2 and 3 it is within 3e-3 and 4e-5 of TE11 (relative
-#: beta^2), close enough that their eigenvectors are biorthogonal to 4e-11 and 4e-9 only, near or beyond the 1e-10
-#: biorthogonality check
+#: degree, two meshes (2n x n cells): rates measured with an independent implementation: degree 1 (4, 8): 2.00 2.00 2.04
+#: and TE11 / TM11 1.83 / 2.05; degree 2 (2, 4): 4.11 3.72 4.60; degree 3 (2, 3): 5.76 5.83 5.60 (n = 1 is
+#: pre-asymptotic at degree 3). TM11 is compared at degree 1 only: at degrees 2 and 3 it is within 3e-3 and 4e-5 of TE11
+#: (relative beta^2), close enough that their eigenvectors are biorthogonal to 4e-11 and 4e-9 only, near or beyond the
+#: 1e-10 biorthogonality check
 RECT_CASES = [(1, (4, 8)), (2, (2, 4)), (3, (2, 3))]
 RECT_MODES = {1: 5, 2: 3, 3: 3}
 
@@ -158,7 +158,7 @@ def _gamma_te_tm(beta, k0, eps, mu):
 @needs_8b
 @pytest.mark.parametrize("k", [1, 2])
 def test_homogeneous_modes_reduce_to_8a(k):
-    # catches: e_z without its scaling (9.2's extra 1/lambda), r_k without its e_z part, g_k replaced by
+    # catches: e_z without its scaling (its extra 1/lambda), r_k without its e_z part, g_k replaced by
     # e_k, a wrong admittance or kind; gram not diagonal; the material scaling: in a homogeneous medium the discrete
     # problem at (eps, mu, k0) is that of vacuum at k0 sqrt(eps mu), so beta^2 agrees to round-off
     eps, mu = 2.25, 1.5
@@ -287,8 +287,8 @@ def test_a_lossy_degenerate_cluster():
 # ======================================================================================
 # the bottom-half-loaded guide: hybrid modes
 # ======================================================================================
-#: degree, meshes, compared modes: rates measured with the mock: degree 1 (8, 16): 1.96 1.93 3.98 (the
-#: complex pair of the coarse meshes, modes 3 and 4, is left out); degree 2 (4, 8): 3.95 4.16 3.91 3.92 3.97
+#: degree, meshes, compared modes: rates measured with an independent implementation: degree 1 (8, 16): 1.96 1.93 3.98
+#: (the complex pair of the coarse meshes, modes 3 and 4, is left out); degree 2 (4, 8): 3.95 4.16 3.91 3.92 3.97
 LOADED_CASES = [(1, (8, 16), 3), (2, (4, 8), 5)]
 
 
@@ -315,7 +315,7 @@ def test_loaded_guide_matches_the_dispersion_relations_at_rate_2k(k, ns, K):
 @pytest.mark.parametrize("k, n", [(1, 2), (2, 2)])
 def test_loaded_modes_are_biorthogonal_and_genuinely_not_orthogonal(k, n):
     # catches: g_k -> gamma_k e_k (the Rayleigh admittance: X^T R = G Gamma, not diagonal),
-    # r_k without its e_z part, 9.2's extra 1/lambda, Loewdin applied to the modes; the modes of one parity are
+    # r_k without its e_z part, the extra 1/lambda of e_z, Loewdin applied to the modes; the modes of one parity are
     # genuinely not orthogonal in L2 (relative off-diagonals of X^T T X above 0.05), so none of these is invisible
     mesh, eps = C.loaded_layer(n)
     lp = C.LayerPort(mesh, "port1", C.LK0, k=k, eps=eps, n_modes=5)

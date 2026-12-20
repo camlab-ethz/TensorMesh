@@ -67,8 +67,7 @@ def test_gradients_of_lagrange_functions_are_reproduced(name, k):
     close(curl, torch.zeros_like(curl), rtol=0, atol=1e-9 * float(grad.abs().max()), what="curl N1curl(grad u_h) = 0")
 
 
-# catches: the same for exact polynomials of P_k (3-D at k = 3, where Lagrange of degree 3 does not
-# exist on tetrahedra, and every other case)
+# catches: the same for exact polynomials of P_k
 @pytest.mark.parametrize("name, k", [("ho-tri", 2), ("ho-tri", 3), ("ho-tet", 2), ("ho-tet", 3)])
 def test_gradients_of_polynomials_are_reproduced(name, k):
     mesh = R.fixture(name)
@@ -116,7 +115,7 @@ def test_rot_of_polynomials_and_lagrange_functions_in_rt(k):
 # parametrised or oriented differently (the curl of an N1curl face function must be the RT face function of the same
 # face), cell functionals with the wrong pull-back, a 3-D RT normal N_c normalised: Pi_RT(curl u) = curl(Pi_N1 u) at my
 # quadrature points on straight and curved meshes, for a polynomial u whose integrands the named rules integrate
-# exactly (degree k + 2 on straight cells, 2 on curved ones: round-off, measured with my mock 2e-13, tolerance 1e-10)
+# exactly (degree k + 2 on straight cells, 2 on curved ones: round-off, measured 2e-13, tolerance 1e-10)
 # and for a smooth u (up to the quadrature of the functionals: measured 4e-8 to 2.5e-6 relative, tolerance 5e-5)
 @pytest.mark.parametrize("name, k", [("ho-tet", 2), ("ho-tet", 3), ("ho-tet10c", 2), ("ho-tet10c", 3)])
 def test_commuting_curl(name, k):
@@ -159,7 +158,7 @@ def cell_moments(mesh, family, k, V, uh, exact_der, n=None):
 # catches: RT facet or cell functionals of the wrong degree or orientation (the divergence of the
 # interpolant is then not the L2 projection of div u onto P_{k-1}), and for 2-D N1curl the edge / cell functionals
 # (curl Pi u not the projection of curl u): int_K (D Pi u - D u) q = 0 on every straight cell for every q of P_{k-1},
-# relative to int_K |D u| |q|: exact for a polynomial u of degree k + 1 (measured with my mock 8e-13, tolerance
+# relative to int_K |D u| |q|: exact for a polynomial u of degree k + 1 (measured 8e-13, tolerance
 # 1e-10), up to the quadrature of the functionals for a smooth u (measured 3e-8 to 4.5e-5, tolerance 5e-4)
 @pytest.mark.parametrize("name, family, k", [("ho-tri", "RT", 2), ("ho-tri", "RT", 3), ("ho-tet", "RT", 2),
                                              ("ho-tet", "RT", 3), ("ho-tri", "N1curl", 2), ("ho-tri", "N1curl", 3)])
@@ -200,7 +199,7 @@ def gradient_space_dimension(mesh, k):
 # grad P_k), tangential boundary DOFs of the closure missed: the number of zero eigenvalues of K x = lambda M x on the
 # free DOFs equals the dimension of the gradient space, on 2^3 cubes in 3-D and a 4 x 3 grid in 2-D,
 # straight and curved (simply connected, connected boundary); a clear gap separates the zero from the positive
-# eigenvalues (measured with my mock, see the [measure] line)
+# eigenvalues (see the [measure] line)
 @pytest.mark.parametrize("name, k", [("tri", 2), ("tri", 3), ("tri6c", 2), ("tri6c", 3), ("tet", 2), ("tet", 3),
                                      ("tet10c", 2), ("tet10c", 3)])
 def test_curl_curl_kernel_is_the_gradients(name, k):

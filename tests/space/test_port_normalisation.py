@@ -17,8 +17,8 @@ degree 2 at n = 2, 4 cells along a), side sets port1, port2, pec (and pec_x / pe
 with pec and a natural wall "magnetic"), 2-D parallel plates; frequencies 9, 10 and 11 GHz.
 
 Tolerances: identities to round-off (stated with each check); the measured quantities (rates, the distance to the
-rank-one reference, the plug's error) were measured with my mock of the feature at exactly these sizes (on the
-CPU; the ``[measure]`` lines print them) and carry a margin of at least 3 unless stated otherwise.
+rank-one reference, the plug's error) were measured with an independent implementation of the feature at exactly these
+sizes (on the CPU; the ``[measure]`` lines print them) and carry a margin of at least 3 unless stated otherwise.
 Every measured quantity is fixed by the discrete system and m_P (the volume matrices, the port operator and source
 are today's), so any correct implementation reproduces it to round-off. The suite runs in about 20 s on one CPU.
 
@@ -75,7 +75,7 @@ CASES = [(1, 4), (1, 8), (2, 2), (2, 4)]
 IDS = ["k1-n4", "k1-n8", "k2-n2", "k2-n4"]
 C128 = torch.complex128
 TIGHT = dict(rtol=1e-11, atol=1e-13)
-#: the energy identity of 7.1.2 holds to round-off (measured 3.7e-14 over 27 solves, em-port-power-loss-measurement)
+#: the energy identity holds to round-off (measured 3.7e-14 over 27 solves)
 IDENTITY_ATOL = 1e-11
 
 
@@ -300,8 +300,8 @@ def test_s11_against_the_rank_one_reference(k, n):
         assert R.rate(coarse, fine) >= 3.0, "degree 2: |S11 - S11_rank-one| rate %.2f" % R.rate(coarse, fine)
 
 
-#: |S11 - S11_rank-one|, maximum over 9, 10, 11 GHz: tolerance, 3 times the value measured with my mock
-#: (1.52e-3, 1.39e-4 at degree 1, n = 4, 8; 2.26e-3, 1.04e-4 at degree 2, n = 2, 4)
+#: |S11 - S11_rank-one|, maximum over 9, 10, 11 GHz: tolerance, 3 times the value measured with an independent
+#: implementation (1.52e-3, 1.39e-4 at degree 1, n = 4, 8; 2.26e-3, 1.04e-4 at degree 2, n = 2, 4)
 TOL_RANK_ONE = {(1, 4): 5e-3, (1, 8): 4.5e-4, (2, 2): 7e-3, (2, 4): 3.5e-4}
 _RANK_ONE = {}
 
@@ -362,9 +362,9 @@ def test_one_minus_s21_is_order_h4_at_degree_1():
 # ======================================================================================
 # catches: S-parameters of the plug (eps_r = 1.5 in 5 mm < z < 15 mm) off the analytic values by more
 # than the volume error and a fraction of delta -- the complex error of the read-out with m_P must be at most 5 times
-# the empty guide's phase error |S21 - e^{-i beta L}| on the same mesh plus delta / 4 (measured with my mock:
-# error / phase error 1.88, 1.58 at degree 1, n = 4, 8; 0.85, 1.34 at degree 2, n = 2, 4); at degree 1 also
-# ||S21| - |S21_analytic|| <= delta / 2 (measured 0.36 delta at n = 4 and 8; the analytic m gives 0.81 and 0.79
+# the empty guide's phase error |S21 - e^{-i beta L}| on the same mesh plus delta / 4 (measured with an independent
+# implementation: error / phase error 1.88, 1.58 at degree 1, n = 4, 8; 0.85, 1.34 at degree 2, n = 2, 4); at degree 1
+# also ||S21| - |S21_analytic|| <= delta / 2 (measured 0.36 delta at n = 4 and 8; the analytic m gives 0.81 and 0.79
 # delta: the control. The margins are 1.4 and 1.6 only, but the quantity is fixed by the discrete system, see the
 # module docstring); the example's solve_sweep on the same mesh equals the port pipeline (it reads with port.norm,
 # now m_P)
@@ -416,8 +416,8 @@ def test_plug_against_the_analytic_values(k):
 # ======================================================================================
 # the forms of dirichlet, the inference, the errors
 # ======================================================================================
-# catches: a form of dirichlet not honoured -- the Condenser's mask, a side-set name (planted
-# error 3 when combined with the partial selection below), a list and a tuple of names, a partial selection (the
+# catches: a form of dirichlet not honoured -- the Condenser's mask, a side-set name (also
+# in combination with the partial selection below), a list and a tuple of names, a partial selection (the
 # walls x = const only: exact on those rim DOFs), False (no Dirichlet DOFs: m_full), None and the default (the
 # inferred PEC rim); dirichlet that is not D & P (the given mask), not a copy;
 # degrees 1 and 2

@@ -401,9 +401,10 @@ def nonlinear_vflux(u, q, x, t, cells):
 
 
 def consistency_rhs(V, A, U, orders, points=None):
-    """3.3.1 without liftings, for a continuous u_h in the space (nodal interpolant on straight cells) and a G = A grad
-    u with constant A [C, D, C, D]: R_v[i] = sum_K int_K (div G) phi_i + sum_f int_f (G+ - G-) . n {phi_i}, the cell
-    divergence of G being zero for p = 1 (piecewise linear u_h). Valid for p = 1 only."""
+    """The jump formula of the viscous residual without liftings (the liftings of continuous data vanish), for a
+    continuous u_h in the space (nodal interpolant on straight cells) and a G = A grad u with constant A [C, D, C, D]:
+    R_v[i] = sum_K int_K (div G) phi_i + sum_f int_f (G+ - G-) . n {phi_i}, the cell divergence of G being zero for
+    p = 1 (piecewise linear u_h). Valid for p = 1 only."""
     assert V.degree == 1
     mesh = V.mesh
     ent = mesh.entities

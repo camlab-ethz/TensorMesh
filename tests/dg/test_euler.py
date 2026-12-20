@@ -356,7 +356,8 @@ def _euler_error(mesh, p, exact, T, riemann, speed, cfl=0.25):
 
 
 #: (D, p, levels, interval): the wave vector is not aligned with the grid (with k = (1, 1) on the axis-aligned
-#: unit square the mock showed a pre-asymptotic projection error, rate 1.5 between 4 and 8 squares at p = 2)
+#: unit square an independent implementation showed a pre-asymptotic projection error, rate 1.5 between 4 and 8 squares
+#: at p = 2)
 DENSITY_WAVE = [(2, 1, (8, 16), (1.6, 2.5)), (2, 2, (8, 16), (2.5, 3.6)), (3, 1, (3, 6), (1.4, 2.6)),
                 (3, 2, (3, 6), (2.2, 3.6))]
 WAVE_K, WAVE_V = [1.0, 0.37, 0.55], [0.5, 0.3, -0.2]
@@ -517,7 +518,7 @@ def test_isentropic_vortex_example(monkeypatch, capsys):
                                            cell_speed=lambda w, x, r: G.euler_cell_speed(w),
                                            groups=[(groups["boundary"], lambda w, n, x, r: G.vortex(x, r))]))
     first_dt = my_time_step(U0, 0.0)
-    per_step, fixed = True, True              # 2.5 allows both readings: dt from the current state, or once
+    per_step, fixed = True, True              # either reading holds: dt from the current state, or once
     for t0, u_in, dt, u_out in rec["step"]:
         assert abs(t0 - t) < 1e-12
         close(u_in, u, rtol=1e-9, atol=1e-9, what="the state entering step at t = %g" % t)

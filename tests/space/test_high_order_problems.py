@@ -11,9 +11,10 @@
   --degree on the command line; invalid degrees.
 
 Errors and eigenvalues are measured with my own tables (``_reference.py``); the S-parameters against my own closed form
-and my hand-made pipeline. Rates and tolerances were measured with my mock of the feature at exactly these sizes (the
-[measure] lines print them) and carry a margin. Skipped with "feature not implemented yet" while
-``get_family("N1curl").supports(Triangle, 2)`` is false; the example tests also while solve_sweep has no ``degree``.
+and my hand-made pipeline. Rates and tolerances were measured with an independent implementation of the feature at
+exactly these sizes (the [measure] lines print them) and carry a margin. Skipped with "feature not implemented yet"
+while ``get_family("N1curl").supports(Triangle, 2)`` is false; the example tests also while solve_sweep has no
+``degree``.
 """
 import inspect
 import math
@@ -88,9 +89,9 @@ MAXWELL = {(2, 2, False): (4, 8), (2, 3, False): (3, 6), (3, 2, False): (2, 4), 
 # solution (face or cell DOFs misplaced or misoriented, a wrong basis, tangential data imposed on the wrong DOFs of the
 # closure): the error of the solution does not decrease at the rate k in L2 and in the curl
 # (first kind: no extra order in L2) between two sheared unit grids, straight (k = 2, 3) and smoothly warped P2 (k = 2,
-# the default rule of the assembler). Measured with my mock, L2 / curl rates: 2-D k = 2 1.97 / 1.99,
-# k = 3 3.10 / 3.02; 3-D k = 2 1.93 / 1.95, k = 3 (2^3 -> 3^3) 2.97 / 2.93; warped k = 2: 2-D 2.02 / 1.99, 3-D 1.91 /
-# 1.94. The discrete solution does not depend on the basis of the space, so a correct implementation gives these
+# the default rule of the assembler). Measured with an independent implementation, L2 / curl rates: 2-D k = 2 1.97 /
+# 1.99, k = 3 3.10 / 3.02; 3-D k = 2 1.93 / 1.95, k = 3 (2^3 -> 3^3) 2.97 / 2.93; warped k = 2: 2-D 2.02 / 1.99, 3-D
+# 1.91 / 1.94. The discrete solution does not depend on the basis of the space, so a correct implementation gives these
 # numbers to round-off; interval (k - 0.4, k + 0.8)
 @pytest.mark.parametrize("D, k, curved", list(MAXWELL))
 def test_curl_curl_mass_converges_at_order_k(D, k, curved):
@@ -133,10 +134,10 @@ RATE_MODES = {2: 5, 3: 3}
 # catches: curl-curl or mass blocks of degree k >= 2 with spurious modes or a wrong scale (an orientation
 # error of face DOFs, a wrong Piola map, a mass matrix of another basis): the first eigenvalues of the rotated unit
 # square (1, 1, 2, 4, 4, 5, 5, 8) pi^2 / cube (2, 2, 2, 3, 3) pi^2 are found after exactly as many zero eigenvalues as
-# the gradient space has, and the lowest ones (1, 1, 2, 4, 4 / 2, 2, 2) converge at the rate 2k. Measured with my mock:
-# 2-D k = 2 (6 -> 12) 3.96, k = 3 (4 -> 8) 5.90; 3-D k = 2 (2^3 -> 4^3) 3.78, k = 3 (2^3 -> 3^3) 5.85
-# (over all eight / five eigenvalues the higher modes are not yet asymptotic: 2.94 and 3.37 at k = 2 on the first
-# grids tried); interval (2k - 0.7, 2k + 1.5); the largest dense eigenproblem has 2457 free DOFs
+# the gradient space has, and the lowest ones (1, 1, 2, 4, 4 / 2, 2, 2) converge at the rate 2k. Measured with an
+# independent implementation: 2-D k = 2 (6 -> 12) 3.96, k = 3 (4 -> 8) 5.90; 3-D k = 2 (2^3 -> 4^3) 3.78, k = 3 (2^3 ->
+# 3^3) 5.85 (over all eight / five eigenvalues the higher modes are not yet asymptotic: 2.94 and 3.37 at k = 2 on the
+# first grids tried); interval (2k - 0.7, 2k + 1.5); the largest dense eigenproblem has 2457 free DOFs
 @pytest.mark.parametrize("D, k", list(CAVITY))
 def test_cavity_eigenvalues_converge_at_order_2k(D, k):
     levels = CAVITY[D, k]
@@ -213,9 +214,9 @@ MIXED = {(2, 2): (4, 8), (2, 3): (4, 8), (3, 2): (2, 4), (3, 3): (2, 3)}
 # catches: RT_k x DG_{k-1} blocks of degree k >= 2 with a wrong sign, orientation or scale (face
 # DOFs, cell DOFs, the divergence), wrong offsets: no convergence at the rate k of u and p (L2)
 # between two sheared unit grids, and the discrete divergence not conservative: int_K (div u_h - f) q = 0 for every DG
-# basis function q of every cell under the assembler's rule. Measured with my mock, u / p rates: 2-D
-# k = 2 1.99 / 1.98, k = 3 3.00 / 2.98; 3-D k = 2 1.92 / 1.87, k = 3 (2^3 -> 3^3) 2.90 / 2.82 (basis-independent, see
-# the curl-curl test); interval (k - 0.4, k + 0.8)
+# basis function q of every cell under the assembler's rule. Measured with an independent implementation, u / p rates:
+# 2-D k = 2 1.99 / 1.98, k = 3 3.00 / 2.98; 3-D k = 2 1.92 / 1.87, k = 3 (2^3 -> 3^3) 2.90 / 2.82 (basis-independent,
+# see the curl-curl test); interval (k - 0.4, k + 0.8)
 @pytest.mark.parametrize("D, k", list(MIXED))
 def test_mixed_poisson_converges_and_conserves(D, k):
     sol = R.MixedPoissonSolution(D, kind="sheared")
@@ -289,9 +290,9 @@ def empty_errors(n, degree):
 # catches: an example that ignores degree, or whose degree-2 solution is not more accurate (the
 # mode or the quadrature orders changed with the degree): on the empty 3 cm guide (planes=(): n = 2 and 4 is an exact
 # uniform refinement, 2 x 1 x 3 -> 4 x 2 x 6 grid cells), at every frequency, degree 2 has a smaller error than degree 1
-# on the same mesh and a higher observed order. Measured with my mock: largest error degree 1 0.345 ->
-# 0.064 (order 2.42), degree 2 0.046 -> 0.0039 (order 3.58), per quantity and frequency degree 2 is 7.5 to 206 times
-# smaller; required: degree 2 smaller everywhere and an order higher by more than 0.5
+# on the same mesh and a higher observed order. Measured with an independent implementation: largest error degree 1
+# 0.345 -> 0.064 (order 2.42), degree 2 0.046 -> 0.0039 (order 3.58), per quantity and frequency degree 2 is 7.5 to 206
+# times smaller; required: degree 2 smaller everywhere and an order higher by more than 0.5
 @needs_degree
 def test_degree_two_beats_degree_one_on_the_empty_guide():
     errs = {(n, d): empty_errors(n, d) for n in (2, 4) for d in (1, 2)}
@@ -363,7 +364,8 @@ def mentions_degree(text, degree):
 
 
 def wr90_dofs(n, degree):
-    """N1curl DOFs of the two WR-90 meshes of main (empty, plug) counted from mesh.entities and table 2.2."""
+    """N1curl DOFs of the two WR-90 meshes that the example's main solves (empty, plug), counted from
+    mesh.entities and the DOFs per entity (R.ho_layout)."""
     a, b, L_ = WR90
     out = []
     for planes in ((), MAIN_PLUG):

@@ -314,9 +314,9 @@ def _measured_limit(law, stepper, u0, M):
 # the (p + 1)(p + D) scaling stays within a factor 6 for p = 0 to 3 instead of drifting by the ratio of two
 # scalings), a step that is not stable at a cfl below the measured limit: advection in a closed flow with SSPRK3
 # and law.time_step over 60 steps from random data keeps its energy at half the measured limit and blows up at
-# ten times it; the measured limits are printed (see the report), lie in (0.1, 10) and above the default 0.5
-# (measured with the verifier's mock: 2.6, 3.6, 4.2, 4.5 for p = 0 to 3 on triangles, 3.1, 5.2 for p = 0, 1 on
-# tetrahedra)
+# ten times it; the measured limits are printed, lie in (0.1, 10) and above the default 0.5
+# (measured with an independent implementation: 2.6, 3.6, 4.2, 4.5 for p = 0 to 3 on triangles, 3.1, 5.2 for p = 0, 1
+# on tetrahedra)
 @G.needs_ssprk3
 @pytest.mark.parametrize("D, k, degrees", [(2, 4, [0, 1, 2, 3]), (3, 2, [0, 1])])
 def test_ssprk3_stability_at_the_measured_cfl(D, k, degrees):

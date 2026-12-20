@@ -649,9 +649,9 @@ def conv_form_q(self, gradu, v, u, wq):
     return (wq @ gradu) * v + 0.3 * u * v
 
 
-# catches: field_data on another space (N1curl, RT, vector DG through components is test
-# 19) that is not the same form written with quadrature_data from ev.value: the wrong evaluator
-# (another quadrature order, the declared field's basis), values not sliced per cell, a transposed
+# catches: field_data on another space (N1curl, RT; vector DG through components is covered by
+# test_field_data_with_components) that is not the same form written with quadrature_data from ev.value: the wrong
+# evaluator (another quadrature order, the declared field's basis), values not sliced per cell, a transposed
 # matrix (convection is non-symmetric); and my own reference of the field
 @pytest.mark.parametrize("name, wfam", [("tri", "N1curl"), ("tri6c", "RT"), ("tet", "RT"), ("tet10c", "N1curl")])
 def test_field_data_on_another_space_equals_quadrature_data(name, wfam):
@@ -1138,7 +1138,7 @@ def test_form_errors():
 # complex data in every channel; a complex constant inside forward
 # ======================================================================================
 def all_channels(self, u, v, gradu, gradv, rho, gradrho, eps, J, s, w, gradw):
-    # complex data against real bases: contractions written elementwise (2.2; `@` does not promote)
+    # complex data against real bases: contractions written elementwise (`@` does not promote)
     return (rho * u * v + (gradrho * gradu).sum() * v + eps * (gradu @ gradv) + J * u * v + s * u * gradv[0]
             + w * u * v + (gradw * gradu).sum() * v)
 

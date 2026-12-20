@@ -6,8 +6,8 @@ p = 0 and the validation of diffusion.
 
 References: my dense inviscid residual (``_reference_dg.py``), my dense BR2 terms and exact solutions
 (``_viscous_reference.py``), errors with my own tables; time stepping with my own SSPRK3 (Shu-Osher form) and the
-law's time_step. Rates are asserted in intervals around the values measured on the verifier's mock (stated at each
-test). Periodic versions skip while tensormesh.Mesh has no make_periodic.
+law's time_step. Rates are asserted in intervals around the values measured on an independent implementation (stated at
+each test). Periodic versions skip while tensormesh.Mesh has no make_periodic.
 """
 import math
 
@@ -254,17 +254,17 @@ def error_order(W):
     return G.positive_order(G.cell_element(W.dim), 2 * W.degree + 4)
 
 
-#: Rates are asserted in [measured - RATE_BELOW, measured + RATE_ABOVE] around the rate measured on the verifier's mock
-#: for the same meshes, data and final time (the scheme is fully specified, so a correct implementation reproduces the
-#: errors up to the time step, whose constant c_v is the implementer's; the time error is far below the spatial one).
-#: The meshes are coarse (seconds per test), so some measured rates sit a little below p + 1.
+#: Rates are asserted in [measured - RATE_BELOW, measured + RATE_ABOVE] around the rate measured on an independent
+#: implementation for the same meshes, data and final time (the scheme is fully specified, so a correct implementation
+#: reproduces the errors up to the time step, whose constant c_v the library chooses; the time error is far below the
+#: spatial one). The meshes are coarse (seconds per test), so some measured rates sit a little below p + 1.
 RATE_BELOW, RATE_ABOVE = 0.25, 0.35
 
 
 def check_rate(r, measured, what):
-    print("%s: rate %.3f (measured on the mock: %.3f)" % (what, r, measured))
+    print("%s: rate %.3f (measured on an independent implementation: %.3f)" % (what, r, measured))
     assert measured - RATE_BELOW <= r <= measured + RATE_ABOVE, \
-        "%s: rate %.3f, outside [%.2f, %.2f] around the rate %.3f measured on the verifier's mock" \
+        "%s: rate %.3f, outside [%.2f, %.2f] around the rate %.3f measured on an independent implementation" \
         % (what, r, measured - RATE_BELOW, measured + RATE_ABOVE, measured)
 
 

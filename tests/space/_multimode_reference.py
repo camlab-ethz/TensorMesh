@@ -94,8 +94,8 @@ def rectangle_rule(corner, u, v, n=24, cells=8):
 
 
 def my_modes(a, b, n_modes, kinds=("TE", "TM")):
-    """My enumeration of 2.1 / 9.1.2: [(kind, m, n, kc)] sorted by kc, ties within relative 1e-12 broken by TE
-    before TM, then (m, n)."""
+    """My enumeration of the TE_mn and TM_mn modes of the rectangle: [(kind, m, n, kc)] sorted by kc, ties within
+    relative 1e-12 broken by TE before TM, then (m, n)."""
     cand = []
     for m in range(n_modes + 1):
         for n in range(n_modes + 1):

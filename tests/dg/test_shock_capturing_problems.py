@@ -4,8 +4,8 @@
   the density wave of the Euler rate tests (k = 16 in 2-D, k = 6 in 3-D) with the default shock capturing: eps = 0
   exactly at every step, the states equal those without shock capturing to round-off; the rate p + 1 on a resolved
   pair.
-* A square wave advected by ``LinearAdvection``: mass conserved, overshoot below a bound measured on the
-  verifier's mock and below the control without shock capturing.
+* A square wave advected by ``LinearAdvection``: mass conserved, overshoot below a bound measured on
+  an independent implementation and below the control without shock capturing.
 * A Burgers law of my own: a ramp that steepens into a shock; after the shock forms, the shock position
   within O(h) of the exact one and the ``L1`` error decreasing at a rate near 1, two resolutions.
 * Sod: a strip of triangles, aligned and rotated, ``p = 1, 2``, HLLC, exterior states equal
@@ -16,7 +16,7 @@
   first.
 
 The strips of one test are disjoint parts of one mesh, so that one run (the time step of the finest) serves every
-resolution and orientation. Bounds are measured on the verifier's mock (the discrete operator is fixed
+resolution and orientation. Bounds are measured on an independent implementation (the discrete operator is fixed
 when the parameters are given explicitly; Sod uses the defaults and asserts only what holds for any admissible
 default threshold). Every test skips while the feature does not exist.
 """
@@ -220,7 +220,8 @@ def test_smooth_rate_with_shock_capturing(p, interval):
 # ======================================================================================
 # a square wave
 # ======================================================================================
-#: (p, bound of the overshoot and undershoot with shock capturing): 1.25 times the largest measured on the mock
+#: (p, bound of the overshoot and undershoot with shock capturing): 1.25 times the largest measured on
+#: an independent implementation
 #: (strip [0, 2]: p = 1 0.0762 / 0.0789, p = 2 0.0849 / 0.0445; the controls without: 0.0912 / 0.0954 and
 #: 0.1159 / 0.1167; mass change 1e-17)
 SQUARE = [(1, 0.10), (2, 0.108)]
@@ -305,7 +306,7 @@ def test_burgers_shock(p):
 # ======================================================================================
 # Sod
 # ======================================================================================
-#: (p, n coarse, largest fine / coarse L1 ratio of rho, u, p measured on the mock with a margin)
+#: (p, n coarse, largest fine / coarse L1 ratio of rho, u, p measured on an independent implementation, with a margin)
 SOD = [(1, 11, 0.85), (2, 11, 0.85)]
 
 

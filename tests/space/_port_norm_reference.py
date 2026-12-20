@@ -24,7 +24,7 @@ volume matrices. Everything about the port is mine:
 * A sparse bordered rank-one reference: the condensed system with the port terms gamma_p c_F c_F^T /
   m_P (the launched mode only) written as K E + sum_p gamma_p c_p lambda_p = 2 gamma_1 a_1 c_1,
   c_p^T E - m_P,p lambda_p = 0, solved by SciPy's sparse LU; lambda_p is the modal amplitude.
-* The energy identity of 7.1.2: for lossless ports, E_D = 0 and incident amplitude a_1 at port 1,
+* The energy identity: for lossless ports, E_D = 0 and incident amplitude a_1 at port 1,
   1 - |S11|^2 - sum_{q != 1} |S_q1|^2 = sum_p Im(gamma_p) ||E_t - t_p P_h e_p||^2_{T_p} / (Im(gamma_1) m_P,1 |a_1|^2)
   with t_p = (E_F . c_F) / m_P (no conjugation), ||E_t - t P_h e||^2_T = E_F^H T_FF E_F - |t|^2 m_P, and
   S_q1 = sqrt(Im(gamma_q) m_P,q / (Im(gamma_1) m_P,1)) t_q / a_1.
@@ -393,7 +393,7 @@ def edge_ends(mesh, edges, points=None):
 
 
 def classify_rim(mesh, facets, mode, degree, order, eps, points=None, chord=False):
-    """My rim classification of 7.3.2.
+    """My rim classification.
 
     For every rim edge: ratio = ||e . t||_L2(edge) / (max |n x e| sqrt(|edge|)), with a Gauss rule of 2 k + 2 points
     on the edge's own curve (``_reference.edge_curve``: P1 or P2 from its nodes; ``chord=True``: the straight chord
@@ -647,8 +647,9 @@ def bordered_rank_one(S, M, k0, pec_mask, ports, gammas, drive=0, amplitude=1.0)
 
 
 def energy_identity(E, refs, masks, gammas, drive=0, amplitude=1.0):
-    """7.1.2 with my quantities: returns (lost, rhs, S) for the field E [N]: S[q] = S_q,drive by the general
-    formula (S[drive] = t_drive / a - 1), lost = 1 - sum |S|^2, rhs = sum_p Im(g_p) rho_p / (Im(g_d) m_P,d |a|^2)."""
+    """The energy identity with my quantities: returns (lost, rhs, S) for the field E [N]: S[q] = S_q,drive by the
+    general formula (S[drive] = t_drive / a - 1), lost = 1 - sum |S|^2, rhs = sum_p Im(g_p) rho_p / (Im(g_d) m_P,d
+    |a|^2)."""
     ts, rhos, mps = [], [], []
     for ref, mask in zip(refs, masks):
         t, rho, m_P = readout(ref, mask, E)

@@ -310,7 +310,8 @@ RATE_LEVELS = {2: (4, 8), 3: (2, 4)}
 
 # catches: an interpolation of the wrong order (functionals that only reproduce lower degrees, a wrong
 # derivative): the L2 error and the curl / div error of the interpolant of a smooth field (SmoothField, non-zero curl
-# and div) decrease at the rate k between two sheared unit grids (measured with my mock: see the [measure] lines)
+# and div) decrease at the rate k between two sheared unit grids (measured with an independent implementation: see the
+# [measure] lines)
 @pytest.mark.parametrize("family", FAMS)
 @pytest.mark.parametrize("D", [2, 3])
 @pytest.mark.parametrize("k", [2, 3])

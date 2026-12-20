@@ -422,7 +422,7 @@ def test_jumps_vanish_on_periodic_facets(name, family, k):
 def test_interpolation_dofs_against_my_functionals(name, family, k):
     """V.interpolate of a linear field that is not periodic equals my functionals evaluated in the first
     cell of every entity along its canonical frame (representatives ascending): this pins the orientation
-    of every edge and face touching a glued side (2.3; the representative comparison of
+    of every edge and face touching a glued side (the representative comparison of
     _embedding_groups for the edges of tetrahedra)."""
     b, rep, T = periodic_mesh(name)
     Q = quotient(b, rep)
