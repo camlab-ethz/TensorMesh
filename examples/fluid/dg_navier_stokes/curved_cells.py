@@ -183,7 +183,14 @@ def main(families=("A", "B", "bulge", "shear", "random"), degrees=(1, 2, 3, 4)) 
             for config in ("cell", "patch"):
                 cases.append((family, value, config, lambda f=family, v=value, c=config: mapped(f, v, c)))
     for (family, value, config, build), degree in itertools.product(cases, degrees):
-        mesh = build()
+        try:
+            mesh = build()
+        except ValueError:
+            # Mesh's node-ordering check: on a single cell whose edge nodes lie nearer to other edges'
+            # chords than to their own (shear d >= 2) it cannot tell distortion from a mis-ordered mesh
+            print(f"| {family} | {value:g} | {config} | {degree} | rejected by the node-ordering check "
+                  "| | | | | | | |", flush=True)
+            continue
         a = measure(mesh, degree)
         b = measure(mesh, degree, penalty_factor=2.0)
         c = measure(mesh, degree, extra_order=6)
