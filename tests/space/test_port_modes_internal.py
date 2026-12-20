@@ -705,15 +705,22 @@ def test_gradient_points_in_plane_and_normal_shift():
         mesh.points = p0
 
 
-def test_gradient_backward_is_single():
+def test_gradient_backward_is_differentiable():
+    # the backward of the eigenpairs is itself differentiable: d2 beta / d k0^2 by a double backward equals central
+    # finite differences of the gradient (it raised "differentiable once" before)
     mesh = guide(0.02, 0.01, 0.004, (4, 2, 1))
-    k0 = torch.tensor(K0, dtype=torch.float64, requires_grad=True)
-    beta = port_modes(mesh, "zmin", k0, n_modes=1).beta[0].real
-    (g,) = torch.autograd.grad(beta, k0, create_graph=False)
-    assert math.isfinite(float(g))
-    beta = port_modes(mesh, "zmin", k0, n_modes=1).beta[0].real
-    with pytest.raises(RuntimeError, match="differentiable once"):
-        torch.autograd.grad(beta, k0, create_graph=True)
+
+    def gradient(value, create_graph):
+        k0 = torch.tensor(value, dtype=torch.float64, requires_grad=True)
+        beta = port_modes(mesh, "zmin", k0, n_modes=1).beta[0].real
+        (g,) = torch.autograd.grad(beta, k0, create_graph=create_graph)
+        return k0, g
+    k0, g = gradient(K0, True)
+    (second,) = torch.autograd.grad(g, k0)
+    h = 1e-5 * K0
+    fd = (float(gradient(K0 + h, False)[1]) - float(gradient(K0 - h, False)[1])) / (2 * h)
+    assert math.isfinite(float(second)) and float(second) < 0          # beta = sqrt(k0^2 - kc^2): concave in k0
+    assert float(second) == pytest.approx(fd, rel=1e-6)
 
 
 # ---------------------------------------------------------------------------------------------
