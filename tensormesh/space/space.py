@@ -414,7 +414,7 @@ class FunctionSpace:
             code = _orientation_codes(rank[:, loc])                       # [E, n_local]
             slots = layout.entity_slots[d - 1][_arange(loc.shape[0])[None, :], code]       # [E, n_local, k_d]
             values = offsets[d] + ids[..., None] * k[d] + _arange(k[d])
-            cell_dofs.scatter_(1, slots.reshape(n_cell, -1), values.reshape(n_cell, -1))
+            cell_dofs.scatter_(1, slots.flatten(1), values.flatten(1))        # flatten: n_cell may be 0
         if k[dim]:
             cell_dofs[:, layout.cell_slots] = offsets[dim] + _arange(n_cell)[:, None] * k[dim] + _arange(k[dim])
         return cell_dofs, offsets[-1] + k[dim] * n_cell
@@ -462,9 +462,10 @@ class FunctionSpace:
         return self._offsets[dim] + _arange(self._n_entity[dim])[:, None] * k + _arange(k)[None, :]
 
     def _lagrange_entity_dofs(self, d: int) -> torch.Tensor:
-        ent = self.mesh.entities
+        ent, k = self.mesh.entities, self.dofs_per_entity[d]
+        if not k:                       # no DOF on the entities: no connectivity to gather
+            return torch.zeros(self._n_entity[d], 0, dtype=torch.long)
         if self._lagrange_kind != "nodes":
-            k = self.dofs_per_entity[d]
             return self._offsets[d] + _arange(self._n_entity[d])[:, None] * k + _arange(k)[None, :]
         # mesh nodes: read the nodes of an edge or face in one incident cell, in its canonical frame
         if d == 0:
@@ -519,15 +520,15 @@ class FunctionSpace:
         facets = self._select_facets(selector, ent)
         mask = torch.zeros(self.n_dofs, dtype=torch.bool)
 
-        def mark(d, ids):
-            rows = self.entity_dofs(d)
-            if rows.shape[1] and ids.numel():
-                mask[rows[ids].reshape(-1)] = True
+        def mark(d, ids):                   # ids: a callable, not called when entity d holds no DOF
+            if not self.dofs_per_entity[d] or not facets.numel():
+                return
+            mask[self.entity_dofs(d)[ids()].reshape(-1)] = True
 
-        mark(self.dim - 1, facets)
+        mark(self.dim - 1, lambda: facets)
         if self.dim == 3:
-            mark(1, ent.face_edges.detach().cpu()[facets].reshape(-1))
-        mark(0, ent.vertex_g2l.detach().cpu()[ent.facets.detach().cpu()[facets].reshape(-1)])
+            mark(1, lambda: ent.face_edges.detach().cpu()[facets].reshape(-1))
+        mark(0, lambda: ent.vertex_g2l.detach().cpu()[ent.facets.detach().cpu()[facets].reshape(-1)])
         return mask
 
     @staticmethod
