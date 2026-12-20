@@ -32,6 +32,9 @@ from .law import _is_functorch, _neighbour_max
 
 __all__ = ["PositivityLimiter"]
 
+#: ``κ = _ROUNDOFF · nb``: the factor of the unit round-off in the floors (an evaluation sums ``nb`` terms)
+_ROUNDOFF = 16
+
 
 def _lobatto_size(degree: int) -> int:
     """``N``: the fewest Gauss–Lobatto points (at least two) with ``2N − 3 >= degree`` ([ZXS12], Section 3)."""
@@ -115,12 +118,25 @@ class PositivityLimiter:
         \hat q = (\hat\rho, m, E),
 
     with ``θ_1 = min(1, (ρ̄ − ε_ρ) / (ρ̄ − min_S ρ))`` and ``θ_2 = min_S t_x``,
-    where ``t_x = 1`` if ``p(q̂(x)) ≥ ε_p`` and otherwise the root in
-    ``(0, 1)`` of ``p((1 − t) w̄ + t q̂(x)) = ε_p`` (a quadratic equation;
+    where ``t_x = 1`` if ``p(q̂(x)) ≥ ε_p(x)`` and otherwise the root in
+    ``(0, 1)`` of ``p((1 − t) w̄ + t q̂(x)) = ε_p(x)`` (a quadratic equation;
     ``p`` is concave along the segment), the minima over a set ``S_K`` of
-    points of the cell. Afterwards the density is at least ``ε_ρ = ε ρ̄`` and
-    the pressure at least ``ε_p = ε p(w̄)`` at every point of ``S_K``. A cell
-    already admissible at ``S_K`` is returned bitwise unchanged.
+    points of the cell. Afterwards the density is at least ``ε_ρ`` and the
+    pressure at least ``ε_p(x)`` at every point of ``S_K``. A cell already
+    admissible at ``S_K`` is returned bitwise unchanged.
+
+    The floors are relative, ``ε_ρ = ε ρ̄`` and ``ε_p = ε p(w̄)``, raised
+    above the round-off of the values they guard:
+    ``ε_ρ = min(max(ε ρ̄, κ u max_S |ρ|), ρ̄ / 2)`` and
+    ``ε_p(x) = min(max(ε p(w̄), κ u (γ − 1) S_x / ρ̂(x)), p(w̄) / 2)``, with
+    ``u`` the unit round-off of the precision, ``κ = 16 nb`` (``nb`` the
+    basis functions of a cell) and ``S_x`` the size of the terms of
+    ``ρ E − |m|² / 2`` between ``w̄`` and ``q̂(x)``. At a point whose density
+    is far below the cell mean, the round-off of the pressure grows like
+    ``1 / ρ̂(x)``: in a cell of the low-density vortex (mean density 3.2e-3,
+    a point at 4.4e-5) the floor ``ε p(w̄) = 3.7e-17`` alone left the
+    limited pressure at −1.1e-17 there, as computed. The halves of the mean
+    keep the floors reachable: ``θ = 0`` gives the mean.
 
     ``S_K`` holds every point at which the residual evaluates the state of
     the cell (its quadrature points and the facet quadrature points of its
@@ -197,10 +213,9 @@ class PositivityLimiter:
     epsilon : float, optional
         The relative floor ``ε`` (keyword-only): the limited density is at
         least ``ε ρ̄`` and the limited pressure at least ``ε p(w̄)`` at
-        ``S_K``. Default ``max(1e-13, 64 eps)`` of the state's precision:
-        ``1e-13`` in float64 (the value of [ZXS12]), about ``8e-6`` in
-        float32. It must exceed the round-off of the pressure,
-        ``(γ − 1)(E − |m|² / (2ρ))``, which grows with the Mach number.
+        ``S_K``, or more where the round-off requires it (see above).
+        Default ``max(1e-13, 64 eps)`` of the state's precision: ``1e-13``
+        in float64 (the value of [ZXS12]), about ``8e-6`` in float32.
     check : bool, optional
         Keyword-only: also run :class:`~tensormesh.dg.AdmissibilityCheck` on
         every limited state (every point the residual evaluates, the exterior
@@ -405,18 +420,19 @@ class PositivityLimiter:
         if not bool(ok.all()):                                                        # the one synchronisation
             raise InadmissibleStateError(self._report(mean, rho_bar, p_bar, tables, t, stage))
         eps = self.epsilon if self.epsilon is not None else max(1e-13, 64 * torch.finfo(u.dtype).eps)
+        unit = _ROUNDOFF * nb * torch.finfo(u.dtype).eps                              # κ u of the class notes
         values = torch.einsum("pb,...ebc->...epc", tables["value"], c)                # [*batch, E, P, C]
-        # θ_1: the density at least ε ρ̄ at every point
+        # θ_1: the density at least ε_ρ at every point
         rho = values[..., 0]
-        floor = eps * rho_bar
+        floor = torch.minimum(torch.maximum(eps * rho_bar, unit * rho.abs().amax(-1)), 0.5 * rho_bar)
         low = rho.amin(-1)
         density = low < floor
         theta1 = torch.where(density, (rho_bar - floor) / torch.where(density, rho_bar - low, 1), 1)
         rho_hat = theta1[..., None] * (rho - rho_bar[..., None]) + rho_bar[..., None]
         q_hat = torch.cat([rho_hat[..., None], values[..., 1:]], -1)                  # [*batch, E, P, C]
-        # θ_2: the root of p((1 − t) w̄ + t q̂) = ε p(w̄) where p(q̂) < ε p(w̄)
+        # θ_2: the root of p((1 − t) w̄ + t q̂) = ε_p(x) where p(q̂) < ε_p(x)
         _, _, p_hat = CompressibleEuler.primitive(q_hat, gamma)
-        floor = (eps * p_bar)[..., None]
+        floor = self._pressure_floor(mean, rho_bar, p_bar, q_hat, eps, unit, gamma)  # [*batch, E, P]
         pressure = p_hat < floor                                                      # [*batch, E, P]
         theta2 = self._pressure_root(mean, rho_bar, p_bar, q_hat, floor, gamma, pressure).amin(-1)
         limited = density | (theta2 < 1)                                              # [*batch, E]
@@ -429,6 +445,26 @@ class PositivityLimiter:
             else self._limited + count
         self.calls += 1
         return out.reshape(u.shape)
+
+    @staticmethod
+    def _pressure_floor(mean, rho_bar, p_bar, q_hat, eps, unit, gamma) -> torch.Tensor:
+        r"""``ε_p(x) = min(max(ε p̄, κ u (γ − 1) S_x / ρ̂_x), p̄ / 2)`` at every point, ``[*batch, E, P]``.
+
+        ``S_x = max(ρ̄, ρ̂_x) max(|Ē|, |Ê_x|) + max(|m̄|², |m̂_x|²) / 2``
+        bounds the terms of ``ρ E − |m|² / 2`` along the segment from ``w̄``
+        to ``q̂(x)``; their round-off, divided by the density at the point,
+        is the round-off of the pressure there (of the root ``t_x`` and of
+        evaluating the limited polynomials), so the floor stays above it.
+        """
+        m_bar = (mean[..., 1:-1] * mean[..., 1:-1]).sum(-1)[..., None]
+        m_hat = (q_hat[..., 1:-1] * q_hat[..., 1:-1]).sum(-1)
+        rho_x = q_hat[..., 0]
+        scale = (torch.maximum(rho_bar[..., None], rho_x) * torch.maximum(mean[..., -1].abs()[..., None],
+                                                                          q_hat[..., -1].abs())
+                 + 0.5 * torch.maximum(m_bar, m_hat))
+        roundoff = unit * (gamma - 1) * scale / torch.where(rho_x > 0, rho_x, 1)
+        floor = torch.maximum((eps * p_bar)[..., None], roundoff)
+        return torch.minimum(floor, (0.5 * p_bar)[..., None])
 
     @staticmethod
     def _pressure_root(mean, rho_bar, p_bar, q_hat, floor, gamma, mask) -> torch.Tensor:
