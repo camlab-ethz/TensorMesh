@@ -36,6 +36,10 @@ __all__ = ["ElementFamily", "register_family", "get_family",
 
 _SIMPLICES = (Triangle, Tetrahedron)
 
+#: the highest degree of ``"DG"`` on tetrahedra: its DOFs are the reference nodes of
+#: ``Tetrahedron.get_basis``, which exist for degrees 1 to 4
+MAX_DG_TETRAHEDRON_DEGREE = 4
+
 #: exactness degree of the Gauss rules of the edge and face moments of the
 #: lowest-order N1curl and RT families. The functionals are exact integrals;
 #: the rule only matters for fields outside the space and on curved cells,
@@ -236,11 +240,14 @@ class LagrangeFamily(ElementFamily):
 class DGFamily(ElementFamily):
     r"""Discontinuous nodal elements, the full ``P_k`` per cell (``"DG"``, experimental).
 
-    Degree ``k >= 0``. The basis is the nodal Lagrange basis on the
-    reference nodes of ``cell.get_basis(k)`` and the functionals are point
-    evaluations at those nodes; for ``k = 0`` the basis is the constant 1
-    and the functional the value at the reference barycentre. All DOFs
-    belong to the cell (mesh frame).
+    Degree ``k >= 0`` on triangles, ``0 <= k <= 4`` on tetrahedra. The basis
+    is the nodal Lagrange basis on the reference nodes of
+    ``cell.get_basis(k)`` and the functionals are point evaluations at those
+    nodes; for ``k = 0`` the basis is the constant 1 and the functional the
+    value at the reference barycentre. All DOFs belong to the cell (mesh
+    frame). ``Tetrahedron.get_basis`` has reference nodes up to degree 4
+    only, so :meth:`supports` is ``False`` above (``FunctionSpace`` raises
+    ``NotImplementedError``).
     """
 
     name = "DG"
@@ -250,7 +257,7 @@ class DGFamily(ElementFamily):
     derivative = "grad"
 
     def supports(self, cell, degree: int) -> bool:
-        return cell in _SIMPLICES and degree >= 0
+        return cell in _SIMPLICES and degree >= 0 and (cell.dim == 2 or degree <= MAX_DG_TETRAHEDRON_DEGREE)
 
     @staticmethod
     def _nb(cell, degree: int) -> int:

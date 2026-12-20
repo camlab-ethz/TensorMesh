@@ -6,9 +6,9 @@
   uses the names the port would pick first).
 * The integrands: keyword-only signatures named after the port's field, the
   private test name and ``n``; every port shares one code object per
-  integrand, so the probe's verdict, cached per code object, kind of form,
-  precision and ``complex_basis`` in each port's own assembler, holds for
-  all of them; a change of precision probes again.
+  integrand, and the probe's verdict is cached in each port's own assembler
+  per code object with the names its closure captures, kind of form,
+  precision and ``complex_basis``; a change of precision probes again.
 * ``update_points`` keeps the previous points, vector and norms when the new
   profile fails its checks.
 * With points that require grad (nothing geometric is cached), the profile
@@ -130,20 +130,24 @@ def test_integrand_signatures_and_probe_verdicts(setup):
         assert list(operator) == [trial, test, "n"]
         assert all(p.kind is inspect.Parameter.KEYWORD_ONLY for p in operator.values())
         assert list(inspect.signature(port._vector_form).parameters) == [test, "n", port._profile]
-    # one code object per integrand for every port; the verdicts are kept per port
+    # one code object per integrand for every port, the names captured by its closure; the verdicts are
+    # kept per port, under the code object and those names
     assert p1._operator_form.__code__ is p2._operator_form.__code__
     assert p1._operator_form is not p2._operator_form
     code = p1._operator_form.__code__
     p1.operator()
-    assert (code, False, DT, False) in p1._asm._probed
-    assert (p1._vector_form.__code__, True, DT, False) in p1._asm._probed
-    assert all(key[0] is not code for key in p2._asm._probed)          # p2 has not assembled its operator yet
+    key = p1._asm._probe_key(p1._operator_form, False)
+    assert key[0][0] is code and set(key[0][1]) == {"E", type(p1._asm).fields[0].test}
+    assert key == ((code, key[0][1], None), False, DT, False) and key in p1._asm._probed
+    assert p1._asm._probe_key(p1._vector_form, True) in p1._asm._probed
+    assert all(key[0][0] is not code for key in p2._asm._probed)       # p2 has not assembled its operator yet
     p2.operator()
-    assert (code, False, DT, False) in p2._asm._probed
+    assert p2._asm._probe_key(p2._operator_form, False) in p2._asm._probed
+    assert p2._asm._probe_key(p2._operator_form, False) != key         # other names: E / e
     # another precision: probed again under its own key
     p1.update_points(mesh.points.float())
     p1.operator()
-    assert (code, False, torch.float32, False) in p1._asm._probed
+    assert ((code, key[0][1], None), False, torch.float32, False) in p1._asm._probed
     p1.update_points(mesh.points)
 
 
@@ -256,6 +260,41 @@ def test_port_does_not_follow_its_assembler(setup):
     with pytest.raises(ValueError, match="no facets"):
         WavePort(TimeHarmonicMaxwell.from_spaces({"E": V}), [], mode)
     assert ports_module.ORTHOGONALITY_RTOL == 1e-6
+
+
+def test_in_place_change_of_the_points_needs_update_points():
+    # catches: vector, norm and profile_norm (and source, amplitude) kept their values after an in-place change of the
+    # points the port aliases (mesh.points), while port.x and the operator followed it: norm stayed 2.1777e-1 for
+    # 2.3881e-1 on a WR-90 guide scaled by 1.1. They raise until update_points() recomputes them; a change that leaves
+    # the port's facets where they were (a node of the volume behind them) is accepted
+    mesh = _guide(2)
+    mode, _ = rectangular_te(1, 0, (0, 0, 0), (A, 0, 0), (0, B, 0))
+
+    def build():
+        return WavePort(TimeHarmonicMaxwell.from_spaces({"E": FunctionSpace(mesh, "N1curl", 1)}), "port1", mode,
+                        dirichlet="pec")
+
+    port = build()
+    assert port._asm._evaluators[0].points is mesh.points
+    norm = port.norm.clone()
+    behind = int(torch.nonzero((mesh.points[:, 2] == L) & (mesh.points[:, 0] == A / 2))[0])   # a vertex at z = L
+    with torch.no_grad():
+        mesh.points[behind, 0] += 0.1 * A
+    assert torch.equal(port.norm, norm)
+    _close(build().norm, norm, 1e-13)                                   # the port's facets did not move
+    with torch.no_grad():
+        mesh.points.mul_(1.1)
+    E = torch.zeros(port.n_dofs, dtype=DT)
+    for read in (lambda: port.vector, lambda: port.norm, lambda: port.profile_norm, lambda: port.source(1j),
+                 lambda: port.amplitude(E)):
+        with pytest.raises(ValueError, match="changed in place.*update_points"):
+            read()
+    port.update_points()
+    fresh = build()
+    assert abs(float(fresh.norm) - float(norm)) > 1e-2 * float(norm)
+    _close(port.norm, fresh.norm, 1e-13)
+    _close(port.vector, fresh.vector, 1e-13)
+    _close(port.profile_norm, fresh.profile_norm, 1e-13)
 
 
 def test_edge_vectors_reach_float64_unrounded():

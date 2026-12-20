@@ -45,6 +45,7 @@ import meshio
 import numpy as np
 import scipy.linalg
 import torch
+import torch.autograd.forward_ad as fwAD
 
 from ..element import element_type2element, element_type2order
 from ..mesh import Mesh
@@ -111,6 +112,22 @@ def _check_mesh(mesh) -> None:
     if element_type2order[element_type] != 1:
         raise NotImplementedError(f"port_modes supports straight tetrahedra only ('tetra'), got '{element_type}': "
                                   f"the cross-section of a curved port would need curved triangles")
+
+
+def _check_reverse_mode(mesh, k0, eps, mu) -> None:
+    """``NotImplementedError`` for forward-mode automatic differentiation: a tangent on ``k0``, the materials or the
+    points (a dual tensor of :mod:`torch.autograd.forward_ad`, or a primal of :func:`torch.func.jvp`)."""
+    named = (("k0", k0), ("eps", eps), ("mu", mu), ("mesh.points", mesh.points))
+    dual = [name for name, value in named
+            if isinstance(value, torch.Tensor) and fwAD.unpack_dual(value).tangent is not None]
+    if dual:
+        names = dual[0] if len(dual) == 1 else ", ".join(dual[:-1]) + " and " + dual[-1]
+        verb = "carries" if len(dual) == 1 else "carry"
+        raise NotImplementedError(f"port_modes does not support forward-mode automatic differentiation "
+                                  f"(torch.autograd.forward_ad, torch.func.jvp), but {names} {verb} a tangent: the "
+                                  f"eigenproblem is solved in NumPy and its eigenpairs have a reverse-mode backward "
+                                  f"only, so the tangents of the modes would be lost; differentiate in reverse mode "
+                                  f"(backward, torch.autograd.grad)")
 
 
 def _check_int(value, name: str, low: int, high: Optional[int] = None) -> int:
@@ -233,18 +250,14 @@ class _Section:
             raise ValueError(f"the port's facets are not coplanar: a vertex lies {distance:.3e} from their mean plane, "
                              f"more than {COPLANAR_RTOL} times the extent {extent:.3e} of the port")
         self.planarity = distance / extent if extent > 0 else 0.0                # the relative planarity defect
-        z = -n_out                                                                  # inward
-        axis = int(torch.argmin(z.abs()))
-        u = torch.zeros(3, dtype=torch.float64)
-        u[axis] = 1.0
-        u = u - (u @ z) * z
-        u = u / torch.linalg.vector_norm(u)
-        v = torch.linalg.cross(z, u)
-        self.origin, self.axes, self.normal = origin, torch.stack([u, v], 1), z    # axes [3, 2]
+        # the frame, by frame_of with the orientation of every facet and the axis of û fixed here
+        tri2 = np.searchsorted(verts, tri3)                                         # [F, 3] in verts
+        self.tri2, self.flip = torch.from_numpy(tri2), inward > 0
+        self.axis = int(torch.argmin(n_out.abs()))
+        self.origin, self.axes, self.normal = self.frame_of(X)                     # axes [3, 2]
         self.extent = extent
         # the 2-D mesh: vertices in ascending 3-D order, triangles in the order of the facets (ascending ids)
-        tri2 = np.searchsorted(verts, tri3)
-        p2 = ((X - origin) @ self.axes).numpy()
+        p2 = ((X - self.origin) @ self.axes).numpy()
         with torch.inference_mode(False):
             self.mesh2d = Mesh(meshio.Mesh(points=p2, cells=[("triangle", tri2.astype(np.int64))]))
             self.space_t = FunctionSpace(self.mesh2d, "N1curl", degree)
@@ -253,6 +266,28 @@ class _Section:
         self.degree, self.quadrature_order = degree, quadrature_order
         self._dof_map(mesh)
         self._essential(mesh, pec, natural)
+
+    def frame_of(self, X: torch.Tensor) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+        """``(origin [3], axes [3, 2], normal [3])`` of the port's vertices ``X [n_v, 3]`` (float64, CPU).
+
+        ``origin`` is the mean of the vertices and ``normal`` the inward normal (minus the normalised sum of the
+        outward facet normals); ``axes = [û, v̂]``, ``û`` the coordinate axis :attr:`axis` projected onto the plane
+        and ``v̂ = normal × û``. The facet orientations (:attr:`flip`) and the axis are fixed at construction, so the
+        frame is a smooth function of ``X``: ``port_modes`` computes it from the live points, so that the gradients
+        of ``profile`` and ``admittance_profile`` see a rotation of the port plane. The operations are those of the
+        construction, so the frame of the same points is the stored one to the bit.
+        """
+        corners = X[self.tri2]                                                      # [F, 3, 3]
+        cross = torch.linalg.cross(corners[:, 1] - corners[:, 0], corners[:, 2] - corners[:, 0])
+        cross = torch.where(self.flip[:, None], -cross, cross)                    # outward
+        total = cross.sum(0)
+        z = -(total / torch.linalg.vector_norm(total))                             # inward
+        u = torch.zeros(3, dtype=X.dtype)
+        u[self.axis] = 1.0
+        u = u - (u @ z) * z
+        u = u / torch.linalg.vector_norm(u)
+        v = torch.linalg.cross(z, u)
+        return X.mean(0), torch.stack([u, v], 1), z
 
     def _dof_map(self, mesh) -> None:
         """``map3``: the 3-D N1curl DOF of every 2-D N1curl DOF; checked to be a bijection onto the port's closure."""
@@ -846,7 +881,11 @@ class PortModes:
     r"""Numerical modes of a port's cross-section, from :func:`port_modes` (experimental).
 
     A read-only record of the ``K`` listed modes at one free-space
-    wavenumber ``k0``, built by :func:`port_modes` only. Every mode ``k`` is a
+    wavenumber ``k0`` and at the points of the mesh when :func:`port_modes`
+    ran, built by :func:`port_modes` only: it keeps a copy of the coordinates
+    of the port's vertices, and a
+    :class:`~tensormesh.space.MultiModeWavePort` refuses the modes at other
+    points, also after an in-place change of ``mesh.points``. Every mode ``k`` is a
     discrete field of the port's own trace space: its transverse electric
     field ``e_t,k`` is the trace of a DOF vector ``x_k`` of the 3-D
     ``"N1curl"`` field on the port's free DOFs (those on the closure of its
@@ -929,8 +968,9 @@ class PortModes:
         ``[K, space_t.n_dofs]`` and ``[K, space_z.n_dofs]`` complex: the DOF
         vectors of ``e_t,k`` and ``e_z,k`` on the 2-D spaces (CPU).
     frame : tuple of torch.Tensor
-        ``(origin [3], axes [3, 2], normal [3])`` float64 CPU: ``p_2d = (x −
-        origin) @ axes``, ``normal = û × v̂`` the inward normal of the port.
+        ``(origin [3], axes [3, 2], normal [3])`` float64 CPU, detached:
+        ``p_2d = (x − origin) @ axes``, ``normal = û × v̂`` the inward normal
+        of the port.
     dtype, device
         The real dtype and the device of the mesh's points, on which the
         tensors live (complex counterpart for complex quantities).
@@ -941,13 +981,21 @@ class PortModes:
     ``1`` (real for a real ``β²`` of real materials, given in a real dtype);
     it is not continuous over a frequency sweep. The index of that DOF is
     chosen without gradient, so the scale-dependent outputs (``vectors``,
-    ``functionals``, ``norms``, the 2-D fields) are not continuous where two
-    DOFs tie for the largest modulus, as on symmetric meshes; ``β``, the
-    S-parameters and other invariants are. Inside a degenerate cluster the
-    modes are one biorthogonal basis of its span, which is arbitrary (it may
-    differ between platforms): the port term depends on the span only, and
-    per-mode S-parameters inside a cluster depend on the basis, so that only
-    invariants of the cluster (its block of ``|S|²`` sums, say) compare.
+    ``functionals``, ``norms``, the 2-D fields, the profiles) are not
+    continuous where two DOFs tie for the largest modulus, as on symmetric
+    meshes: there mode ``k`` changes by a factor ``c_k`` of modulus 1 (``−1``
+    for a real mode). An S-parameter follows the normalisation of both of
+    its modes: from mode ``k`` of one port to mode ``l`` of the same or
+    another port it changes by ``c_k / c_l``, so that a transmission
+    coefficient or the coupling of two modes can jump (change sign, for real
+    modes) where the index of one of its modes changes. Continuous are
+    ``β``, ``γ``, the port term, every ``|S|`` (the powers) and the
+    reflection of a mode into itself (``k = l`` at one port). Inside a
+    degenerate cluster the modes are one biorthogonal basis of its span,
+    which is arbitrary (it may differ between platforms): the port term
+    depends on the span only, and per-mode S-parameters inside a cluster
+    depend on the basis, so that only invariants of the cluster (its block
+    of ``|S|²`` sums, say) compare.
     """
 
     def __init__(self, **state):
@@ -974,7 +1022,8 @@ class PortModes:
 
     @property
     def frame(self) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-        """``(origin [3], axes [3, 2], normal [3])``, float64 on the CPU (copies)."""
+        """``(origin [3], axes [3, 2], normal [3])``, float64 on the CPU (detached copies; the profiles and their
+        gradients use the frame computed from the live points, see :func:`port_modes`)."""
         s = self._section
         return s.origin.clone(), s.axes.clone(), s.normal.clone()
 
@@ -1059,7 +1108,7 @@ class PortModes:
         return ev_t, ev_z
 
     def _out(self, values: torch.Tensor, real: bool) -> torch.Tensor:
-        mapped = values @ self._section.axes.T.to(values.dtype)
+        mapped = values @ _usable(self._axes).T.to(values.dtype)                  # the live axes: see port_modes
         if real:
             return mapped.real.to(device=self._device, dtype=self._dtype)
         return mapped.to(device=self._device, dtype=_complex_of(self._dtype))
@@ -1231,7 +1280,10 @@ def port_modes(mesh, facets, k0, *, eps=None, mu=None, pec=None, natural=None, n
         For an unknown side set.
     NotImplementedError
         For curved tetrahedra (``"tetra10"``), ports with identified
-        (periodic) vertices, more than ``max_dense`` free transverse unknowns.
+        (periodic) vertices, more than ``max_dense`` free transverse unknowns,
+        and forward-mode automatic differentiation: ``k0``, ``eps``, ``mu``
+        or ``mesh.points`` with a tangent (a dual tensor of
+        :mod:`torch.autograd.forward_ad`, or under :func:`torch.func.jvp`).
     RuntimeError
         If the 2-D DOFs are not the port's trace DOFs (an internal check).
 
@@ -1280,19 +1332,31 @@ def port_modes(mesh, facets, k0, *, eps=None, mu=None, pec=None, natural=None, n
     the mesh points when every listed mode is simple: a custom backward on
     the listed eigenpairs (a bordered adjoint solve per mode) that never
     divides by a difference of eigenvalues, so degenerate *unlisted* modes
-    do not matter. For the points, replace ``mesh.points`` by a tensor that
-    requires grad; they act through the 2-D points ``(x − origin) @ axes``
-    with the frame detached, exact for deformations that keep the port
-    planar. A listed degenerate cluster raises :class:`ValueError` when
-    gradients are requested (compute such modes under ``torch.no_grad()``).
-    At a lossless point given in a complex dtype (``εr = 4 + 0j``) the
-    derivative with respect to ``Im εr`` is one-sided, from the passive side
-    (``Im εr < 0``): on the active side the decay branch takes the other root
-    of a forward mode. The scale-dependent outputs (``vectors``, ``norms``)
-    follow the index of the largest transverse DOF, chosen without gradient:
-    where two DOFs tie for it (symmetric meshes) they are not continuous,
-    while ``β``, S-parameters and other invariants are. The backward cannot
-    be differentiated again.
+    do not matter. That backward is reverse mode only: forward-mode
+    automatic differentiation (:mod:`torch.autograd.forward_ad`,
+    :func:`torch.func.jvp`) raises :class:`NotImplementedError`. For the
+    points, replace ``mesh.points`` by a tensor that requires grad; they act
+    through the 2-D points ``(x − origin) @ axes`` and, in
+    :meth:`PortModes.profile` and :meth:`PortModes.admittance_profile`,
+    through the ``axes`` that map the 2-D fields to 3-D, with the frame
+    computed from the live points (:attr:`PortModes.frame` is a detached
+    copy).
+    The gradients are exact for deformations that keep the port planar,
+    rotations and tilts of the port plane included; a deformation that bends
+    the port is seen through its projection onto the mean plane. A listed
+    degenerate cluster raises :class:`ValueError` when gradients are
+    requested (compute such modes under ``torch.no_grad()``). At a lossless
+    point given in a complex dtype (``εr = 4 + 0j``) the derivative with
+    respect to ``Im εr`` is one-sided, from the passive side (``Im εr <
+    0``): on the active side the decay branch takes the other root of a
+    forward mode. The scale-dependent outputs (``vectors``, ``functionals``,
+    ``norms``, the profiles) follow the index of the largest transverse DOF,
+    chosen without gradient: where two DOFs tie for it (symmetric meshes) a
+    mode changes by a factor of modulus 1 (a sign for a real mode), and so
+    may the S-parameters between two different modes or ports, while ``β``,
+    ``γ``, every ``|S|`` and the reflection of a mode into itself stay
+    continuous (see :class:`PortModes`). The backward cannot be
+    differentiated again.
 
     *Sweeps.* :meth:`~tensormesh.space.MultiModeWavePort.set_modes` replaces
     the modes of a port for another ``k0`` with the same count; when a
@@ -1310,6 +1374,7 @@ def port_modes(mesh, facets, k0, *, eps=None, mu=None, pec=None, natural=None, n
         port = MultiModeWavePort(vol, "port1", modes)
     """
     _check_mesh(mesh)
+    _check_reverse_mode(mesh, k0, eps, mu)
     n_modes = _check_int(n_modes, "n_modes", 1)
     degree = _check_int(degree, "degree", 1, 4)
     max_dense = _check_int(max_dense, "max_dense", 1)
@@ -1335,10 +1400,12 @@ def port_modes(mesh, facets, k0, *, eps=None, mu=None, pec=None, natural=None, n
         raise ValueError(f"n_modes = {n_modes} exceeds the {section.free_t.size} free transverse unknowns")
     _trace_check(section, mesh)
 
-    # the live 2-D points and the materials of the cells behind the facets
+    # the live 2-D points, in the frame of the live points (differentiable in them), and the materials of the cells
+    # behind the facets
     points = mesh.points
     p3 = points[torch.from_numpy(section.verts).to(points.device)].to(device=_CPU, dtype=torch.float64)
-    p2 = (p3 - section.origin) @ section.axes
+    origin, axes, _ = section.frame_of(p3)
+    p2 = (p3 - origin) @ axes
     cells = torch.from_numpy(mesh.entities.facet_cells.detach().cpu().numpy()[ids, 0])
     eps2 = eps_t if eps_t.dim() == 0 else eps_t[cells]
     mu2 = mu_t if mu_t.dim() == 0 else mu_t[cells]
@@ -1491,15 +1558,20 @@ def port_modes(mesh, facets, k0, *, eps=None, mu=None, pec=None, natural=None, n
     ez2 = torch.zeros(K, section.space_z.n_dofs, dtype=cdtype).index_copy(1, free_z, Ez.T)
     kinds = _kinds(section, pencil, et2, ez2, beta, k_value, eps2, mu_inv2)
 
+    # a copy of the coordinates of the port's vertices, which the ports compare their own points with: the modes hold
+    # at these points, also after an in-place change of mesh.points (which `points` is)
+    with torch.inference_mode(False), torch.no_grad():
+        vertices = points[torch.from_numpy(section.verts).to(points.device)]
     device, dtype = mesh.points.device, mesh.points.dtype
     ctype = _complex_of(dtype)
     clusters = tuple(u for u in units if len(u) > 1)
     return PortModes(
         _k0=k_value, _k0_eps=k0_eps, _requested=n_modes, _degree=degree, _quadrature_order=quadrature_order,
-        _section=section, _mesh=mesh, _points=points, _p2=p2, _dtype=dtype, _device=device,
+        _section=section, _mesh=mesh, _points=points, _vertices=vertices, _p2=p2, _dtype=dtype, _device=device,
         _beta=beta.to(device=device, dtype=ctype), _beta2=beta, _gamma=gamma.to(device=device, dtype=ctype),
         _propagating=propagating.to(device), _kinds=kinds, _clusters=clusters,
         _N=N.to(device=device, dtype=ctype), _X=X.to(device=device, dtype=ctype), _R=R.to(device=device, dtype=ctype),
         _et=et2, _ez=ez2, _mu_inv2=mu_inv2, _eps2=eps2, _real=real & real_input, _b2_real=b2.detach().real,
         _biorthogonality=biorthogonality,
+        _axes=axes,
     )

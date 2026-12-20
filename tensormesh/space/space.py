@@ -110,8 +110,9 @@ class FunctionSpace:
     degree : int, optional
         As in Basix / DOLFINx: ``"N1curl"`` (Nédélec, first kind) and
         ``"RT"`` exist for degrees 1 to 4, degree 1 being the lowest order;
-        ``"DG"`` of degree ``k >= 0`` is the full ``P_k``; ``"Lagrange"`` has
-        degree >= 1 (at most 2 on tetrahedra). Default 1.
+        ``"DG"`` of degree ``k >= 0`` (at most 4 on tetrahedra) is the full
+        ``P_k``; ``"Lagrange"`` has degree >= 1 (at most 2 on tetrahedra).
+        Default 1.
 
     Attributes
     ----------
@@ -153,10 +154,10 @@ class FunctionSpace:
         malformed.
     NotImplementedError
         The family does not support the cell and degree (``"Lagrange"`` of
-        degree >= 3 on tetrahedra, ``"N1curl"`` / ``"RT"`` of degree 0 or
-        above 4, …), the mesh is not a single-type triangle or
-        tetrahedron mesh, or ``"Lagrange"`` on a mesh with a point
-        identification (checked before ``mesh.entities`` is built).
+        degree >= 3 and ``"DG"`` of degree >= 5 on tetrahedra, ``"N1curl"`` /
+        ``"RT"`` of degree 0 or above 4, …), the mesh is not a single-type
+        triangle or tetrahedron mesh, or ``"Lagrange"`` on a mesh with a
+        point identification (checked before ``mesh.entities`` is built).
 
     Notes
     -----

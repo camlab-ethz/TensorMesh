@@ -438,16 +438,26 @@ class Geometry(NamedTuple):
 
 
 def jacobian(coords: torch.Tensor, dN: torch.Tensor) -> torch.Tensor:
-    r"""``Jt[e, q, i, j] = Σ_b dN[.., q, i, b] coords[e, b, j]`` from node coordinates ``[E, n_geom, D]``.
+    r"""``Jt[e, q, i, j] = Σ_b dN[.., q, i, b] (coords[e, b, j] - coords[e, 0, j])`` from node coordinates ``[E, n_geom, D]``.
+
+    The shape gradients sum to zero over the nodes, so subtracting the first
+    node of each cell changes nothing in exact arithmetic, and the result is
+    :meth:`tensormesh.Element.eval_cell_jacobian` up to round-off. In floating
+    point it keeps the Jacobian of a mesh far from the origin accurate: the
+    contraction sees coordinates relative to the cell (differences of nearby
+    coordinates are exact), so its rounding errors scale with the size of
+    the cell rather than with its distance from the origin, which matters in
+    single precision. The physical points are formed from ``coords`` as
+    given, elsewhere.
 
     ``dN`` is either one table ``[Q, D, n_geom]`` shared by every row of
-    ``coords`` (the contraction of :meth:`tensormesh.Element.eval_cell_jacobian`,
-    so the two agree bit for bit), or one table per row, ``[E, Q, D, n_geom]``
-    (facet points that sit differently in each cell).
+    ``coords``, or one table per row, ``[E, Q, D, n_geom]`` (facet points that
+    sit differently in each cell).
     """
+    local = coords - coords[..., :1, :]
     if dN.dim() == 4:
-        return torch.einsum("ebj,eqib->eqij", coords, dN)
-    return torch.einsum("ebj,qib->eqij", coords, dN)
+        return torch.einsum("ebj,eqib->eqij", local, dN)
+    return torch.einsum("ebj,qib->eqij", local, dN)
 
 
 def geometry(Jt: torch.Tensor) -> Geometry:
