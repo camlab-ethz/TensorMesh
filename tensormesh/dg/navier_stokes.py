@@ -182,7 +182,7 @@ class CompressibleNavierStokes(CompressibleEuler):
     ``(q + λ) ρ (v − v_w) · v_w`` wherever ``v ≠ v_w`` (``q = v · n``, ``λ``
     the Rusanov speed; consistent, vanishing at convergence), hence the
     default ``"hllc"``. In a closed box of walls at rest that are adiabatic,
-    the integrals of mass and total energy of :meth:`rhs` vanish to
+    the integrals of mass and total energy of :meth:`~tensormesh.dg.ConservationLaw.rhs` vanish to
     round-off with either solver.
 
     The public :meth:`boundary_viscous_flux` of this class returns the flux
@@ -222,21 +222,21 @@ class CompressibleNavierStokes(CompressibleEuler):
     def wall(velocity=None, temperature=None):
         r"""A no-slip wall condition for ``conditions``: immutable, reusable for several groups and laws.
 
-        Parameters
-        ----------
-        velocity : array_like, torch.Tensor, nn.Parameter or callable, optional
-            The wall velocity ``v_w``: a constant ``[D]`` or ``(x, t) → [...,
-            D]``; ``None`` (default) for a wall at rest. It must be tangential
-            to the wall (not checked).
-        temperature : number, torch.Tensor, nn.Parameter or callable, optional
-            The wall temperature ``T_w`` of an isothermal wall: a positive
-            number, a tensor of shape ``()`` or ``[1]``, or ``(x, t) → [...]``
-            or ``[..., 1]``; ``None`` (default) for an adiabatic wall.
-
         Values follow the parameter rule when a law stores them (per group,
         as ``_wall_velocity_i`` and ``_wall_temperature_i``, ``i`` the
         position of the group; ``load_state_dict`` restores them by the name
         of the group).
+
+        Parameters
+        ----------
+        velocity : array_like, torch.Tensor, nn.Parameter or collections.abc.Callable, optional
+            The wall velocity ``v_w``: a constant ``[D]`` or ``(x, t) → [...,
+            D]``; ``None`` (default) for a wall at rest. It must be tangential
+            to the wall (not checked).
+        temperature : number, torch.Tensor, nn.Parameter or collections.abc.Callable, optional
+            The wall temperature ``T_w`` of an isothermal wall: a positive
+            number, a tensor of shape ``()`` or ``[1]``, or ``(x, t) → [...]``
+            or ``[..., 1]``; ``None`` (default) for an adiabatic wall.
 
         Raises
         ------

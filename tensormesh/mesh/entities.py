@@ -10,8 +10,7 @@ mesh whose points are identified (``Mesh.identify_points``,
 ``Mesh.make_periodic``) the entities are those of the quotient: every corner
 is replaced by the representative of its class before anything is numbered.
 
-The class is **experimental**: it is not part of the API reference yet, and
-its interface may still change.
+The class is **experimental**: its interface may still change.
 """
 import copy
 import itertools
@@ -441,8 +440,7 @@ class MeshEntities(nn.Module):
     ``mesh.entities`` and copy the index arrays you need into buffers of
     your own.
 
-    **Experimental:** this class is not part of the API reference yet and
-    its interface may still change.
+    **Experimental:** the interface of this class may still change.
 
     Parameters
     ----------

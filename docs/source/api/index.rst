@@ -67,6 +67,13 @@ Solvers & Integration
 
       Time integration and ODE solvers.
 
+   .. grid-item-card:: DG
+      :link: dg
+      :link-type: doc
+
+      Discontinuous Galerkin residuals of conservation laws: Euler,
+      Navier–Stokes, numerical fluxes, shock capturing (experimental).
+
    .. grid-item-card:: Functional
       :link: functional
       :link-type: doc
@@ -142,6 +149,7 @@ Visualization
    operator
    sparse
    ode
+   dg
    functional
    optimizer
    material
