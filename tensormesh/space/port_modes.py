@@ -1471,15 +1471,25 @@ def _kinds(section: _Section, k0: float, et2: torch.Tensor, ez2: torch.Tensor, b
 # the phase reference: the listed modes matched to the modes of a reference
 # ---------------------------------------------------------------------------
 def _check_reference(reference, section: _Section, degree: int) -> None:
-    """``reference`` is :class:`PortModes` of the same port: its facets, free DOFs and degree (private)."""
+    """``reference`` is :class:`PortModes` of the same port: the same facets with the same vertices and triangles, as
+    many DOFs on the mesh, the same free DOFs and degree, so that the DOFs of both correspond; the points may differ
+    (private)."""
     if not isinstance(reference, PortModes):
         raise TypeError(f"reference must be PortModes (from port_modes), got {type(reference).__name__}")
     theirs = reference._section
-    if reference.degree != degree or not np.array_equal(theirs.ids, section.ids) \
-            or not np.array_equal(theirs.free3, section.free3):
-        raise ValueError(f"the reference holds the modes of another port: {theirs.ids.size} facets, "
-                         f"{theirs.free3.size} free DOFs and degree {reference.degree}, against {section.ids.size}, "
-                         f"{section.free3.size} and {degree} here (the same facets, PEC DOFs and degree are needed)")
+    differ = [what for what, same in (
+        ("degree", reference.degree == degree),
+        ("facets", np.array_equal(theirs.ids, section.ids)),
+        ("vertices of the facets", np.array_equal(theirs.verts, section.verts)),
+        ("triangles", torch.equal(theirs.tri2, section.tri2)),
+        ("number of DOFs on the mesh", theirs.space_3d.n_dofs == section.space_3d.n_dofs),
+        ("free DOFs", np.array_equal(theirs.free3, section.free3))) if not same]
+    if differ:
+        raise ValueError(f"the reference holds the modes of another port: its {', '.join(differ)} differ from these "
+                         f"({theirs.ids.size} facets, {theirs.free3.size} free DOFs of {theirs.space_3d.n_dofs} and "
+                         f"degree {reference.degree}, against {section.ids.size}, {section.free3.size} of "
+                         f"{section.space_3d.n_dofs} and {degree} here); the same facets with the same vertices and "
+                         f"triangles, DOFs, PEC DOFs and degree are needed")
 
 
 def _span_affinity(Q: np.ndarray, TQ: np.ndarray, V: np.ndarray, TV: np.ndarray) -> float:

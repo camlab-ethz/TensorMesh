@@ -15,8 +15,10 @@
 * a degenerate cluster is matched as a subspace and stays unaligned; a mode without a counterpart warns; the checks
   of the reference.
 """
+import copy
 import itertools
 import math
+import types
 import warnings
 
 import numpy as np
@@ -253,6 +255,23 @@ def test_the_checks_of_the_reference():
     with pytest.raises(ValueError, match="lists 3 modes, these modes 4"):
         port_modes(GUIDE, "zmin", K0, eps=eps, n_modes=4, reference=zmin)
     assert isinstance(port_modes(GUIDE, "zmin", K0, eps=eps, n_modes=3, reference=zmin), PortModes)
+
+
+def test_the_reference_must_have_the_same_dofs():
+    # catches: a reference whose facets and free DOFs agree with these modes' while the vertices of its facets, their
+    # triangles or the number of DOFs on the mesh differ, whose vectors would be compared DOF by DOF with unrelated ones
+    eps = 1 + 0.3 * SLAB
+    reference = port_modes(GUIDE, "zmin", K0, eps=eps, n_modes=3)
+    section = reference._section
+    for name, value, what in (("verts", section.verts[::-1].copy(), "vertices of the facets"),
+                              ("tri2", section.tri2.flip(1), "triangles"),
+                              ("space_3d", types.SimpleNamespace(n_dofs=section.space_3d.n_dofs + 1),
+                               "number of DOFs on the mesh")):
+        other = copy.copy(reference)
+        other._section = copy.copy(section)
+        setattr(other._section, name, value)
+        with pytest.raises(ValueError, match=what):
+            port_modes(GUIDE, "zmin", K0, eps=eps, n_modes=3, reference=other)
 
 
 # --------------------------------------------------------------------------------------------------------------------
