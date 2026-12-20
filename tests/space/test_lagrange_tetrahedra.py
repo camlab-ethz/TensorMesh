@@ -122,19 +122,22 @@ def test_layout_slot_tables(D, degree):
 def test_reference_basis_is_unisolvent_and_reproduces_monomials(degree):
     fam = api("get_family")("Lagrange")
     nodes = Tetrahedron.get_basis(degree, DT)
-    tab = fam.tabulate(Tetrahedron, degree, nodes)
-    close(tab["value"], torch.eye(nodes.shape[0], dtype=DT), atol=1e-12, what="phi_i(node_j)")
     exps = R.exponents(3, degree)
     V, _ = R.monomials(nodes, exps)
     assert V.shape == (nodes.shape[0], nodes.shape[0])
     cond = float(torch.linalg.cond(V))
     print("[measure] Vandermonde condition number, degree %d: %.3e" % (degree, cond))
     assert cond < 1e4
+    # the nodal basis carries the round-off of the Vandermonde system: about eps * cond (2e-12 at degree 4 on
+    # Linux, the tolerance is 1e-14 * cond)
+    tol = 1e-14 * cond
+    tab = fam.tabulate(Tetrahedron, degree, nodes)
+    close(tab["value"], torch.eye(nodes.shape[0], dtype=DT), atol=tol, what="phi_i(node_j)")
     x = R.random_ref_points(3, 40, seed=301)
     tab = fam.tabulate(Tetrahedron, degree, x)
     mx, gx = R.monomials(x, exps)
-    close(tab["value"] @ V, mx, atol=1e-11, what="monomials from the nodal basis")
-    close(torch.einsum("pnd,nm->pmd", tab["grad"], V), gx, atol=1e-10, what="their gradients")
+    close(tab["value"] @ V, mx, atol=max(1e-11, tol), what="monomials from the nodal basis")
+    close(torch.einsum("pnd,nm->pmd", tab["grad"], V), gx, atol=max(1e-10, 10 * tol), what="their gradients")
 
 
 # catches: dual functionals of the family that do not sit at the nodes of their entity in its
