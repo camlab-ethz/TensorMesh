@@ -196,10 +196,10 @@ def _barycentric_gradients(cell) -> torch.Tensor:
     return torch.cat([-torch.ones(1, dim, dtype=FLOAT64), torch.eye(dim, dtype=FLOAT64)], dim=0)
 
 
-class LagrangeLayout(NamedTuple):
+class _LagrangeLayout(NamedTuple):
     r"""Where the nodes of the ``"Lagrange"`` basis of one degree sit on the reference cell.
 
-    Built by :func:`lagrange_layout` from the reference nodes of
+    Built by :func:`_lagrange_layout` from the reference nodes of
     ``cell.get_basis(degree)`` (the local slots of the basis), by their
     barycentric coordinates alone.
 
@@ -250,8 +250,8 @@ def _interior_lattice(sub_cell, degree: int) -> List[Tuple[int, ...]]:
 
 
 @lru_cache()
-def lagrange_layout(cell, degree: int) -> LagrangeLayout:
-    r"""The :class:`LagrangeLayout` of ``"Lagrange"`` of ``degree >= 1`` on ``cell``.
+def _lagrange_layout(cell, degree: int) -> _LagrangeLayout:
+    r"""The :class:`_LagrangeLayout` of ``"Lagrange"`` of ``degree >= 1`` on ``cell`` (internal).
 
     The canonical order of the DOFs in an entity (vertices in ascending
     global id) is: on an edge, DOF ``j`` at ``r = (j + 1) / degree`` from its
@@ -262,12 +262,22 @@ def lagrange_layout(cell, degree: int) -> LagrangeLayout:
     ``(1, 2, 1) / 4``, ``(1, 1, 2) / 4``); in a cell, the order of the
     reference nodes (cell DOFs are not shared).
 
+    The result is cached and shared: its tensors must not be modified. It
+    is built under ``torch.inference_mode(False)``, so that the cached
+    tensors are ordinary tensors also when the first use is under inference
+    mode.
+
     Raises
     ------
     ValueError
         If the reference nodes are not on the lattice of ``degree`` (they
         are for every degree ``cell.get_basis`` supports).
     """
+    with torch.inference_mode(False):
+        return _build_lagrange_layout(cell, degree)
+
+
+def _build_lagrange_layout(cell, degree: int) -> _LagrangeLayout:
     dim = cell.dim
     nodes = cell.get_basis(degree, FLOAT64)
     scaled = barycentric(nodes) * degree
@@ -283,7 +293,7 @@ def lagrange_layout(cell, degree: int) -> LagrangeLayout:
     vertex_slots = torch.tensor([slot[tuple(degree if b == a else 0 for b in range(dim + 1))]
                                  for a in range(dim + 1)], dtype=torch.long)
     sub_cells = (None, Line, Triangle)
-    canonical = [[(1,)]]
+    canonical = [[(degree,)]]
     entity_slots = []
     for d in range(1, dim):
         order = _interior_lattice(sub_cells[d], degree)
@@ -302,7 +312,7 @@ def lagrange_layout(cell, degree: int) -> LagrangeLayout:
     cell_slots = [i for i, s in enumerate(support) if len(s) == dim + 1]
     canonical.append([rows[i] for i in cell_slots])
     assert all(len(order) == counts[d] for d, order in enumerate(canonical)), "inconsistent Lagrange layout"
-    return LagrangeLayout(
+    return _LagrangeLayout(
         lattice=lattice, counts=counts, vertex_slots=vertex_slots, entity_slots=tuple(entity_slots),
         cell_slots=torch.tensor(cell_slots, dtype=torch.long),
         canonical=tuple(torch.tensor(order, dtype=torch.long).reshape(len(order), d + 1)
@@ -326,7 +336,7 @@ class LagrangeFamily(ElementFamily):
     face of a tetrahedron and per triangle, ``(k - 1)(k - 2)(k - 3) / 6``
     per tetrahedron, at the nodes of the uniform lattice of degree ``k``.
     The DOFs of an edge or face are ordered in its canonical frame (vertices
-    in ascending global id, see :func:`lagrange_layout`), so every cell
+    in ascending global id), so every cell
     around it sees them in the same order whatever its local vertex order:
     edge DOFs are reversed where a cell runs along the edge backwards and
     the three face DOFs at ``k = 4`` are permuted by the orientation of the
@@ -343,18 +353,31 @@ class LagrangeFamily(ElementFamily):
         return (cell in _SIMPLICES and degree >= 1
                 and (cell.dim == 2 or degree <= MAX_LAGRANGE_TETRAHEDRON_DEGREE))
 
+    def _check(self, cell, degree: int) -> None:
+        if not self.supports(cell, degree):
+            raise NotImplementedError(f"family 'Lagrange' does not support degree {degree} on "
+                                      f"{getattr(cell, '__name__', cell)} cells")
+
     def dofs_per_entity(self, cell, degree: int) -> tuple:
-        return lagrange_layout(cell, degree).counts
+        self._check(cell, degree)
+        return _lagrange_layout(cell, degree).counts
 
     def tabulate(self, cell, degree: int, points: torch.Tensor) -> dict:
+        self._check(cell, degree)
         return _nodal_tables(cell, degree, points)
 
     def dual(self, cell, degree: int) -> list:
         """The nodal functionals in the canonical frames of the entities, for reference.
 
         :class:`FunctionSpace` does not use them; it evaluates at the nodes.
+
+        Raises
+        ------
+        NotImplementedError
+            For a degree or cell the family does not support.
         """
-        layout = lagrange_layout(cell, degree)
+        self._check(cell, degree)
+        layout = _lagrange_layout(cell, degree)
         nodes = cell.get_basis(degree, FLOAT64)
         out: List[Optional[Tuple[torch.Tensor, torch.Tensor]]] = []
         for d, k_d in enumerate(layout.counts):

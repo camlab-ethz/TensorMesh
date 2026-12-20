@@ -16,7 +16,7 @@ import torch
 
 from ..element import element_type2element, element_type2order
 from .evaluate import SpaceEvaluator
-from .families import LagrangeFamily, get_family, lagrange_layout
+from .families import LagrangeFamily, _lagrange_layout, get_family
 from .tables import (CPU, DERIVATIVES, FLOAT64, FRAMES, MAPPINGS, adjugate, cell_tables, embed,
                      embeds, facet_tables, geometry, geometry_tables, jacobian, matvec, perms,
                      push_derivative, push_value, select_cells, to_float64)
@@ -53,6 +53,7 @@ def _check_degree(degree) -> int:
 
 
 @functools.lru_cache()
+@_normal_tensors
 def _perm_lookup(d: int) -> torch.Tensor:
     """Lookup table from the base-``(d + 1)`` code of a permutation of ``range(d + 1)`` to its index in ``perms(d)``."""
     table = torch.full(((d + 1) ** (d + 1),), -1, dtype=torch.long)
@@ -206,11 +207,14 @@ class FunctionSpace:
     the nodes of the degree-``k`` lattice as DOFs, which is the numbering of
     ``tensormesh.assemble.topology.lagrange_dofmap`` wherever that exists
     (triangles, and tetrahedra up to degree 2). The DOFs of an edge or face
-    are its lattice nodes in the canonical frame of the entity (see
-    ``tensormesh.space.families.lagrange_layout``), so a cell that runs along
-    an edge backwards sees its DOFs reversed, and the three DOFs of a face at
-    degree 4 permuted by the orientation of the face in the cell; the DOFs
-    of a cell follow the order of the reference nodes.
+    are its lattice nodes in the canonical frame of the entity (vertices in
+    ascending global id: on an edge from the lower to the higher vertex id;
+    on a face the order of the interior nodes of ``Triangle.get_basis(k)``
+    with the reference triangle's vertices placed at the face's, so that at
+    degree 4 DOF ``j`` is the node nearest the face's ``j``-th vertex), so a
+    cell that runs along an edge backwards sees its DOFs reversed, and the
+    three DOFs of a face at degree 4 permuted by the orientation of the face
+    in the cell; the DOFs of a cell follow the order of the reference nodes.
 
     *Dual functionals.* DOF ``i`` of an entity of dimension ``d >= 1`` with
     canonical parameters ``r`` (vertices in ascending global id) and
@@ -399,7 +403,7 @@ class FunctionSpace:
         orientation of the entity in the cell (the order of its vertex ids).
         """
         dim, k, n_cell = self.dim, self.dofs_per_entity, ent.n_cell
-        layout = lagrange_layout(self.cell, self.degree)
+        layout = _lagrange_layout(self.cell, self.degree)
         offsets = [0]
         for k_d, n_d in zip(k[:-1], self._n_entity[:-1]):
             offsets.append(offsets[-1] + k_d * n_d)
@@ -444,9 +448,9 @@ class FunctionSpace:
             Long ``[n_entity, k]`` on the CPU, one row per entity, one column
             per DOF on it, in the order of the family's dual functionals in
             the entity's canonical frame (edge DOFs of Lagrange spaces run
-            from the lower to the higher vertex id, face DOFs follow
-            ``tensormesh.space.families.lagrange_layout``). ``k = 0`` where
-            the family has no DOF.
+            from the lower to the higher vertex id, face DOFs follow the
+            canonical frame of the face, see the class notes). ``k = 0``
+            where the family has no DOF.
 
         Raises
         ------
@@ -470,7 +474,7 @@ class FunctionSpace:
         # mesh nodes: read the nodes of an edge or face in one incident cell, in its canonical frame
         if d == 0:
             return ent.vertices.detach().cpu().clone()[:, None]
-        layout = lagrange_layout(self.cell, self.degree)
+        layout = _lagrange_layout(self.cell, self.degree)
         elements = self.mesh.elements().detach().cpu().long()
         if d == self.dim:
             return elements[:, layout.cell_slots]
