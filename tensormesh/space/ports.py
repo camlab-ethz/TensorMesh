@@ -103,6 +103,7 @@ import torch
 
 from ..sparse import SparseMatrix
 from .assembler import SpaceAssembler, SpaceField, _complex_of, _python_number
+from .evaluate import _version_counter
 from .facet_assembler import SpaceFacetAssembler
 from .forms import tangential
 from .tables import embed, geometry_tables, jacobian
@@ -170,9 +171,10 @@ def _operator_integrand(trial: str, test: str) -> Callable:
     r"""``(n × E) · (n × F)`` with ``E`` and ``F`` named ``trial`` and ``test`` (dispatch by name).
 
     The integrand receives its arguments as keywords, named by its
-    ``__signature__``. Every integrand made here shares one code object,
-    which keys the verdict of the bilinearity probe; they differ only in the
-    names, so the verdict holds for all of them.
+    ``__signature__``. Every integrand made here shares one code object and
+    differs only in the names its closure captures; the verdict of the
+    bilinearity probe is kept per code object and captured values, and each
+    port builds its integrands once, so its assembler probes them once.
     """
     def integrand(**arguments):
         n = arguments["n"]
@@ -706,6 +708,63 @@ class _PortBase:
                 f"stretched facets (aspect ratios of about 1e5 and more)")
 
     # ------------------------------------------------------------------ #
+    # the points the port's quantities were computed at
+    # ------------------------------------------------------------------ #
+    def _facet_nodes(self) -> torch.Tensor:
+        """``[n]`` long, ascending: the mesh nodes of the port's facets (all their geometry nodes), on its device."""
+        nodes = getattr(self, "_nodes", None)
+        if nodes is None:
+            V = self._space
+            ent = V.mesh.entities
+            facets = self._asm.facets.detach().cpu()
+            cells = ent.facet_cells.detach().cpu()[facets, 0]
+            local = ent.facet_local.detach().cpu()[facets, 0]
+            table = torch.as_tensor(V.cell.get_facet(V.mesh_order), dtype=torch.long).cpu()   # [D + 1, nodes]
+            elements = V.mesh.elements().detach().cpu()
+            ids = torch.unique(torch.gather(elements[cells], 1, table[local]))
+            with torch.inference_mode(False):
+                nodes = self._nodes = ids.to(self.device)
+        return nodes
+
+    def _mark_points(self) -> None:
+        """Records the points the port's quantities were just computed at: version counter and node coordinates."""
+        points = self._asm._evaluators[0].points
+        with torch.inference_mode(False), torch.no_grad():
+            self._marked = (_version_counter(points), points[self._facet_nodes()])
+
+    def _stale(self) -> Tuple[str, str]:
+        """``(what, remedy)`` of the message of :meth:`_check_points`."""
+        return "its quantities", "call port.update_points() to recompute them at the current points"
+
+    def _check_points(self) -> None:
+        """``ValueError`` if the nodes of the port's facets moved since its quantities were computed.
+
+        The port computes its quantities (vector, norms, columns, Gram matrix) at construction and in
+        ``update_points`` (``set_modes`` on ``PortModes``) only. Its facet assembler aliases the points tensor it was
+        given (``mesh.points`` when the volume assembler did), whose in-place changes the facet geometry follows but
+        those quantities do not. A change of the tensor is seen through its version counter (the coordinates are
+        compared for inference tensors, which have none), as by the cached geometry of the evaluators, so a write
+        through ``.data`` is not seen; a change that leaves the nodes of the port's facets where they were, as a move
+        of nodes of the volume, is accepted.
+        """
+        marked = getattr(self, "_marked", None)
+        if marked is None:
+            return
+        points = self._asm._evaluators[0].points
+        version = _version_counter(points)
+        if version is not None and version == marked[0]:
+            return
+        with torch.inference_mode(False), torch.no_grad():
+            now = points[self._facet_nodes()]
+            if torch.equal(now, marked[1]):
+                self._marked = (version, marked[1])
+                return
+            shift = float((now - marked[1]).abs().max())
+        what, remedy = self._stale()
+        raise ValueError(f"the points of the port were changed in place after {what} were computed: a node of its "
+                         f"facets moved by {shift:.3e}; {remedy}")
+
+    # ------------------------------------------------------------------ #
     # state
     # ------------------------------------------------------------------ #
     @property
@@ -938,7 +997,10 @@ class WavePort(_PortBase):
         extremely stretched facets, to double precision) or the projection
         of the profile vanishes (``norm <= eps · profile_norm``);
         and as :meth:`SpaceFacetAssembler.from_assembler` (an interior facet,
-        an invalid ``quadrature_order``).
+        an invalid ``quadrature_order``). :attr:`vector`, :attr:`norm`,
+        :attr:`profile_norm`, :meth:`source` and :meth:`amplitude` raise it
+        after an in-place change of the port's points that moved a node of
+        its facets, until :meth:`update_points`.
     KeyError
         For an unknown ``field``, or an unknown side set (``facets`` or
         ``dirichlet``).
@@ -953,7 +1015,15 @@ class WavePort(_PortBase):
     ``gamma``, a test name ``n``). It takes the device, the precision and the
     current points of ``asm`` at construction and does not follow later
     casts, moves or :meth:`update_points` of ``asm``: build a new port, or
-    call :meth:`update_points`. The port itself is a plain object, not a
+    call :meth:`update_points`. Its points are the tensor ``asm`` holds
+    (``mesh.points`` when ``asm`` aliased it), and an in-place change of
+    that tensor reaches :attr:`x`, :attr:`normal`, :attr:`FxW` and
+    :meth:`operator` but not :attr:`vector`, :attr:`norm` and
+    :attr:`profile_norm`, which are computed at construction and by
+    :meth:`update_points` only: when the change moves a node of the port's
+    facets, they (and :meth:`source` and :meth:`amplitude`) raise
+    :class:`ValueError` until :meth:`update_points` recomputes them; a
+    change elsewhere (nodes of the volume) is accepted. The port itself is a plain object, not a
     :class:`torch.nn.Module`, and it cannot be pickled (its private
     assembler is an instance of a class made for the port, and its
     integrands are closures): rebuild it from its arguments instead. The
@@ -1205,6 +1275,10 @@ class WavePort(_PortBase):
                              f"one supported on Dirichlet DOFs only)")
         readout = vector.masked_fill(~self._free_mask, 0)
         self._vector, self._norm, self._profile_norm, self._readout = vector, norm, profile_norm, readout
+        self._mark_points()
+
+    def _stale(self) -> Tuple[str, str]:
+        return "its vector and norms", "call port.update_points() to recompute them at the current points"
 
     # ------------------------------------------------------------------ #
     # state
@@ -1212,6 +1286,7 @@ class WavePort(_PortBase):
     @property
     def vector(self) -> torch.Tensor:
         """``[N]``: ``c = ∮ (n × e) · (n × F)``, real, in the port's precision and on its device (the source)."""
+        self._check_points()
         return self._vector
 
     @property
@@ -1224,11 +1299,13 @@ class WavePort(_PortBase):
         :class:`~tensormesh.Condenser` with zero values; otherwise it differs
         by ``(E_D · c_D) / m_P``, since :attr:`vector` is not zero there.
         """
+        self._check_points()
         return self._norm
 
     @property
     def profile_norm(self) -> torch.Tensor:
         """0-d: ``m = ∮ |n × e|² > 0``, the norm of the profile itself (``>= norm``), real, in the port's precision."""
+        self._check_points()
         return self._profile_norm
 
     def update_points(self, points: Optional[torch.Tensor] = None) -> None:
@@ -1330,6 +1407,7 @@ class WavePort(_PortBase):
             For a tensor argument that is not 0-d.
         """
         (g, a), dtype = self._coefficients(("gamma", gamma), ("amplitude", amplitude))
+        self._check_points()
         return (2 * g * a) * self._vector.to(dtype)
 
     def amplitude(self, E: torch.Tensor) -> torch.Tensor:
@@ -1371,6 +1449,7 @@ class WavePort(_PortBase):
             raise TypeError(f"amplitude() takes a floating or complex tensor [..., N], got {got}")
         if E.dim() == 0 or E.shape[-1] != self.n_dofs:
             raise ValueError(f"amplitude() takes a tensor [..., N] = [..., {self.n_dofs}], got {list(E.shape)}")
+        self._check_points()
         c, m = self._readout, self._norm
         dtype = torch.promote_types(E.dtype, c.dtype)
         E = E.to(device=c.device, dtype=dtype)
@@ -1866,10 +1945,15 @@ class MultiModeWavePort(_PortBase):
         are zero or not 0-d (or given with ``PortModes``), a string
         ``remainder`` other than ``"first"``; with ``PortModes``, for a field
         that is not ``"N1curl"`` of the modes' degree, other facets, another
-        mesh topology or other points than the modes', another
+        mesh topology or other points than the modes' (also points that were
+        changed in place after :func:`~tensormesh.space.port_modes`), another
         ``quadrature_order`` or ``dirichlet``, and for ``"first"`` when the
         Rayleigh admittance of mode 0 is undefined or mode 0 belongs to a
-        degenerate cluster;
+        degenerate cluster; from :attr:`columns`, :attr:`gram`,
+        :attr:`profile_norms` and the methods that read them (with
+        ``PortModes``, every method that takes ``k0``) after an in-place change
+        of the port's points that moved a node of its facets, until
+        :meth:`update_points` (with ``PortModes``, :meth:`set_modes`);
         for a profile whose tangential part vanishes (named); for a mode whose
         projection onto the port's free traces vanishes, ``G_kk <= ε ·
         m_k`` or ``G_kk`` zero in the port's precision (named: a mode the port
@@ -1911,6 +1995,15 @@ class MultiModeWavePort(_PortBase):
     as in :class:`WavePort` against its own ``max|n × e_k|`` and its own
     machine epsilon: a mode of a PEC wall vanishes there, a mode at a
     symmetry or magnetic wall need not, and that edge stays free.
+
+    *In-place changes of the points.* As for :class:`WavePort`, the port's
+    points are the tensor ``asm`` holds (``mesh.points`` when ``asm``
+    aliased it), and :attr:`columns`, :attr:`gram` and :attr:`profile_norms`
+    are computed at construction and by :meth:`update_points` only (on
+    ``PortModes``, by :meth:`set_modes`): after an in-place change of that
+    tensor that moves a node of the port's facets they, the methods that
+    read them and :class:`PortSystem` raise :class:`ValueError` until then; a
+    change elsewhere is accepted.
 
     *Gradients.* :attr:`columns`, :attr:`gram` and :attr:`profile_norms` are
     computed at construction and by :meth:`update_points`, differentiable once
@@ -1963,7 +2056,13 @@ class MultiModeWavePort(_PortBase):
     active, so use the default remainder there. Every method that takes
     ``k0`` checks that it equals the modes' ``k0`` (relative tolerance
     ``max(1e-12, 10 ε)``, ``ε`` the larger machine epsilon of the two
-    values' precisions): numerical modes hold at one wavenumber.
+    values' precisions): numerical modes hold at one wavenumber. They also
+    hold at the points they were computed at, whose port vertices
+    ``PortModes`` keep a copy of: the port compares its own points with it
+    at construction and in :meth:`set_modes` (where the port moves to the
+    points of the new modes), and with its points when its quantities were
+    computed at every use, so modes computed before an in-place change of
+    ``mesh.points`` that moved the port are refused.
     :meth:`set_modes` replaces them for another ``k0`` (or for new mesh
     points) with the same facets, PEC DOFs and count, so that one
     :class:`PortSystem` and one ``Condenser`` serve a sweep;
@@ -2157,13 +2256,17 @@ class MultiModeWavePort(_PortBase):
             raise ValueError(f"the modes were computed on other facets than the port's ({modes._section.ids.size} "
                              f"facets of the modes, {facets.size} of the port, {common} in common)")
         if points:
-            held = self._asm._evaluators[0].points.detach()
-            given = _usable(modes._points).detach().to(device=held.device, dtype=held.dtype)
-            at = torch.from_numpy(modes._section.verts).to(held.device)
-            if not torch.equal(held[at], given[at]):
-                raise ValueError("the modes were computed at other points of the port than the port's own: build the "
-                                 "port and its modes on the same points (set_modes moves a port to its new modes' "
-                                 "points)")
+            held = self._asm._evaluators[0].points
+            with torch.inference_mode(False), torch.no_grad():
+                at = torch.from_numpy(modes._section.verts).to(held.device)
+                same = torch.equal(held[at], modes._vertices.to(device=held.device, dtype=held.dtype))
+            if not same:
+                shift = _modes_shift(modes)
+                why = (f"the points the modes were computed at were changed in place after port_modes (a vertex of "
+                       f"the port moved by {shift:.3e}): compute the modes again at the current points"
+                       if shift else "build the port and its modes on the same points (set_modes moves a port to its "
+                                     "new modes' points)")
+                raise ValueError(f"the modes were computed at other points of the port than the port's own: {why}")
 
     def _numerical_stage(self, modes) -> dict:
         """``X_F``, ``R_F``, ``H``, ``C_F = T_FF X_F``, ``G = X_Fᵀ T_FF X_F`` and ``x_kᴴ T x_k``, checked; nothing stored.
@@ -2211,6 +2314,7 @@ class MultiModeWavePort(_PortBase):
         self._gram, self._hermitian = stage["g"], stage["hermitian"]
         self._profile_norms = torch.diagonal(stage["g"])
         self._generation += 1
+        self._mark_points()
 
     def set_modes(self, modes) -> None:
         r"""Replace the modes of a port built on :class:`~tensormesh.space.PortModes`.
@@ -2240,7 +2344,10 @@ class MultiModeWavePort(_PortBase):
             boundary changes the count, since degenerate clusters and
             conjugate pairs are never cut: choose another ``n_modes`` for the
             sweep); for ``remainder="first"`` with an undefined Rayleigh
-            admittance of mode 0, or with mode 0 in a degenerate cluster.
+            admittance of mode 0, or with mode 0 in a degenerate cluster; for
+            modes whose points (``mesh.points`` of
+            :func:`~tensormesh.space.port_modes`) were changed in place since
+            they were computed, so that they no longer hold there.
         """
         if self._numerical is None:
             raise TypeError("set_modes replaces numerical modes (PortModes); this port was built on analytic modes "
@@ -2259,6 +2366,11 @@ class MultiModeWavePort(_PortBase):
                              f"the port {self.n_modes} (at k0 = {old.k0!r}): a crossing of modes at the truncation "
                              f"boundary changed the count (degenerate clusters and conjugate pairs are never cut), and "
                              f"the border of a PortSystem is fixed; compute the sweep with another n_modes")
+        shift = _modes_shift(modes)
+        if shift:
+            raise ValueError(f"the points the new modes were computed at were changed in place after port_modes (a "
+                             f"vertex of the port moved by {shift:.3e}), and set_modes would move the port to them: "
+                             f"compute the modes again at the current points")
         held = self._asm._evaluators[0].points
         source = _usable(modes._points)
         # a converted copy keeps the kind of its source (§14.2, as in update_points): made from ordinary points it is
@@ -2279,7 +2391,9 @@ class MultiModeWavePort(_PortBase):
         self._store_numerical(stage)
 
     def _check_modes_k0(self, k0) -> torch.Tensor:
-        """``k0`` checked and equal to the modes' ``k0`` (relative ``max(1e-12, 10 ε)``); as :meth:`_wavenumber`."""
+        """``k0`` checked and equal to the modes' ``k0`` (relative ``max(1e-12, 10 ε)``), the modes at the port's
+        points (:meth:`_check_points`); as :meth:`_wavenumber`."""
+        self._check_points()
         k = self._wavenumber(k0)
         if isinstance(k0, torch.Tensor):
             value, eps = float(k0.detach()), torch.finfo(k0.dtype).eps
@@ -2474,6 +2588,13 @@ class MultiModeWavePort(_PortBase):
         W = (C * scale[None, :]) @ _InverseSqrt.apply(G_hat)                         # [n_F, K] float64
         self._wf, self._gram, self._profile_norms = W.to(dtype), G.to(dtype), profile_norms
         self._generation += 1
+        self._mark_points()
+
+    def _stale(self) -> Tuple[str, str]:
+        if self._numerical is not None:
+            return ("its modes", "numerical modes hold at the points they were computed at: compute them at the "
+                                 "current points and call port.set_modes(port_modes(mesh, ...))")
+        return "its columns and Gram matrix", "call port.update_points() to recompute them at the current points"
 
     # ------------------------------------------------------------------ #
     # state
@@ -2490,6 +2611,7 @@ class MultiModeWavePort(_PortBase):
 
     def _free_columns(self) -> torch.Tensor:
         """``W_F`` (``R_F`` with ``PortModes``) ``[n_F, K]``; a copy outside inference mode when computed under it."""
+        self._check_points()
         return _usable(self._rf if self._numerical is not None else self._wf)
 
     @property
@@ -2499,6 +2621,7 @@ class MultiModeWavePort(_PortBase):
         With ``PortModes``: ``G = Xᵀ T X``, complex, unconjugated. Outside
         inference mode a copy when it was computed under it, like :attr:`columns`.
         """
+        self._check_points()
         return _usable(self._gram)
 
     @property
@@ -2508,6 +2631,7 @@ class MultiModeWavePort(_PortBase):
         With ``PortModes``: the diagonal of :attr:`gram`. Outside inference
         mode a copy when it was computed under it, like :attr:`columns`.
         """
+        self._check_points()
         return _usable(self._profile_norms)
 
     @property
@@ -2951,6 +3075,16 @@ class MultiModeWavePort(_PortBase):
 _INTEGER = (torch.int8, torch.int16, torch.int32, torch.int64, torch.uint8)
 
 
+def _modes_shift(modes) -> float:
+    """How far the port's vertices moved in the points of ``modes`` (``mesh.points``) since :func:`port_modes`: ``0.0``
+    when they are where the modes were computed (private)."""
+    points = modes._points
+    with torch.inference_mode(False), torch.no_grad():
+        now = points[torch.from_numpy(modes._section.verts).to(points.device)]
+        then = modes._vertices.to(device=now.device, dtype=now.dtype)
+        return 0.0 if torch.equal(now, then) else float((now - then).abs().max())
+
+
 def _usable(value: torch.Tensor) -> torch.Tensor:
     """``value``, or a copy of it outside inference mode when it was computed under it (private).
 
@@ -3066,7 +3200,9 @@ class PortSystem:
     not terminated, and the gradient with respect to that ``d_k`` is zero
     there (not ``NaN``); ``|d_k|`` below ``sqrt(tiny)`` counts as zero. The
     remainder operators ``T_p`` are assembled once per port and kept until the
-    port's next ``update_points``, except that nothing is kept from a call
+    port's next ``update_points`` (``set_modes``; after an in-place change of
+    the port's points that moved a node of its facets, :meth:`matrix` raises
+    :class:`ValueError` until then, as the port does), except that nothing is kept from a call
     under ``torch.inference_mode()``, and kept values without a graph
     (assembled under ``torch.no_grad()`` or while the points did not require
     grad) are assembled again for a call that tracks gradients while the
@@ -3250,6 +3386,7 @@ class PortSystem:
         port's points require grad (they would drop ``d(γ_r T_p) / d points``).
         """
         port = self._ports[p]
+        port._check_points()                         # not across an in-place change of the port's facets
         inference = torch.is_inference_mode_enabled()
         needs_graph = torch.is_grad_enabled() and not inference and bool(port._asm._evaluators[0].points.requires_grad)
         entry = self._operators.get(p)
