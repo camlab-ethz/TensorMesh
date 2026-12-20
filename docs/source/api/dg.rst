@@ -88,11 +88,10 @@ with any leading batch dimensions. :meth:`~ConservationLaw.rhs` is
 ``law.integral(law.rhs(u, t))`` is the rate of change of the totals: it
 vanishes on a periodic mesh and otherwise equals the net flux into the
 domain through the boundary plus the integral of the source. With
-boundaries, give the
-groups and their conditions at construction, for instance
-``Euler.from_space(V, boundary={"wall": "obstacle", "far": "outer"},
-conditions={"wall": "wall", "far": far_state})`` (see
-`Boundary conditions`_).
+boundaries, give the groups and their conditions at construction, for
+instance ``Euler.from_space(V, boundary={"wall": "obstacle", "far":
+"outer"}, conditions={"wall": "wall", "far": far_state})`` (see `Boundary
+conditions`_).
 
 
 Devices, checkpoints and gradients
