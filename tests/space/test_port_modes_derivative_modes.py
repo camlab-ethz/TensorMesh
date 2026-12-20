@@ -16,6 +16,7 @@ Finite differences: central, relative step 1e-5 (truncation ~1e-10, rounding ~1e
 relative to the largest entry. Forward and reverse mode solve transposed bordered systems: they agree to round-off.
 """
 import math
+import sys
 
 import pytest
 import torch
@@ -303,6 +304,84 @@ def test_second_derivatives_of_the_modes():
 # --------------------------------------------------------------------------------------------------------------------
 # what is refused
 # --------------------------------------------------------------------------------------------------------------------
+def test_the_count_of_forward_mode_transforms():
+    # catches: a PyTorch whose interpreter stack of torch.func no longer reads as the check of forward over forward
+    # expects (0 outside torch.func and under torch.autograd.forward_ad, 1 under jvp, jacfwd and hessian, 2 under jvp
+    # of jvp and jacfwd of jacfwd)
+    count = sys.modules["tensormesh.space.port_modes"]._forward_nesting
+    seen = []
+
+    def probe(x):
+        seen.append(count())
+        return x * x
+    one = torch.ones((), dtype=DT)
+    probe(one)
+    with fwAD.dual_level():
+        probe(fwAD.make_dual(one, one))
+    torch.func.grad(probe)(one)
+    torch.func.jvp(probe, (one,), (one,))
+    torch.func.jacfwd(probe)(one)
+    torch.func.hessian(probe)(one)
+    torch.func.jacrev(torch.func.jacfwd(probe))(one)
+    torch.func.jvp(lambda x: torch.func.jvp(probe, (x,), (one,))[1], (one,), (one,))
+    torch.func.jacfwd(torch.func.jacfwd(probe))(one)
+    assert seen == [0, 0, 0, 1, 1, 1, 1, 2, 2]
+
+
+def test_forward_over_forward_raises():
+    # catches: torch.func.jvp of jvp and jacfwd of jacfwd returning a wrong second derivative without notice (-0.8354
+    # instead of -0.3241 for d2 Re beta / d k0^2 below: PyTorch runs the forward-mode rule of an autograd function
+    # with forward-mode AD switched off, which drops the outer tangent inside the rule), while every composition with
+    # reverse mode agrees with the double backward (= finite differences of the gradient, -0.32408901912)
+    mesh = _guide((4, 2, 1))
+    one = torch.ones((), dtype=DT)
+    k0 = 2.5 * one
+
+    def f(k):
+        return port_modes(mesh, "zmin", k, n_modes=1).beta[0].real
+    func = torch.func
+    k = k0.clone().requires_grad_(True)
+    (g,) = torch.autograd.grad(f(k), k, create_graph=True)
+    (double,) = torch.autograd.grad(g, k)
+    with fwAD.dual_level():
+        kd = fwAD.make_dual(k0.clone().requires_grad_(True), one)
+        (gd,) = torch.autograd.grad(f(kd), kd, create_graph=True)
+        forward_over_backward = fwAD.unpack_dual(gd).tangent
+    supported = {"func.hessian": func.hessian(f)(k0), "jacfwd(jacrev)": func.jacfwd(func.jacrev(f))(k0),
+                 "jacrev(jacfwd)": func.jacrev(func.jacfwd(f))(k0), "jacrev(jacrev)": func.jacrev(func.jacrev(f))(k0),
+                 "jvp of grad": func.jvp(func.grad(f), (k0,), (one,))[1],
+                 "forward_ad over backward": forward_over_backward}
+    supported = {name: float(value.detach()) for name, value in supported.items()}
+    print("[measure] d2 Re beta / d k0^2: double backward %.12f; %s" % (float(double), ", ".join(
+        "%s %.12f" % item for item in supported.items())))
+    assert float(double) == pytest.approx(-0.324089019092, rel=1e-9)
+    for value in supported.values():
+        assert value == pytest.approx(float(double), rel=1e-12)
+    nested = [lambda: func.jacfwd(func.jacfwd(f))(k0),
+              lambda: func.jvp(lambda k: func.jvp(f, (k,), (one,))[1], (k0,), (one,))[1],
+              lambda: func.jacfwd(func.hessian(f))(k0),
+              # the direction of the inner jvp depends on the outer variable: d/da (f'(k0) a) = f'(k0)
+              lambda: func.jvp(lambda a: func.jvp(f, (k0,), (a,))[1], (one,), (one,))[1]]
+    for thunk in nested:
+        with pytest.raises(NotImplementedError, match="forward mode over forward mode"):
+            thunk()
+
+
+def test_forward_mode_is_refused_where_the_count_cannot_be_read(monkeypatch):
+    # catches: a PyTorch that no longer exposes the interpreter stack of torch.func, under which forward over forward
+    # would go unnoticed: every forward-mode derivative then raises, reverse mode is unaffected
+    monkeypatch.setattr(sys.modules["tensormesh.space.port_modes"], "_forward_nesting", lambda: None)
+    mesh = _guide((4, 2, 1))
+    one = torch.ones((), dtype=DT)
+    with fwAD.dual_level(), pytest.raises(NotImplementedError, match="does not expose"):
+        port_modes(mesh, "zmin", fwAD.make_dual(2.5 * one, one), n_modes=1)
+    with pytest.raises(NotImplementedError, match="does not expose"):
+        torch.func.jvp(lambda k: port_modes(mesh, "zmin", k, n_modes=1).beta, (2.5 * one,), (one,))
+    k = (2.5 * one).requires_grad_(True)
+    port_modes(mesh, "zmin", k, n_modes=1).beta[0].real.backward()
+    assert float(k.grad) == pytest.approx(1.27822703377, rel=1e-9)
+
+
 def test_vmap_raises():
     # catches: a vmap that fails deep inside (.item() or data-dependent control flow) or batches wrongly
     eps = torch.where(LOAD, 3.0, 1.0).to(DT)

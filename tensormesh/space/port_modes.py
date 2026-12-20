@@ -122,6 +122,28 @@ def _vmap_error() -> NotImplementedError:
                                "call port_modes once per batch element instead")
 
 
+def _forward_nesting() -> Optional[int]:
+    """How many forward-mode transforms of :mod:`torch.func` (``jvp``, ``jacfwd``) are active, counted on the
+    interpreter stack of :mod:`torch.func`; ``None`` where this PyTorch does not expose it (private)."""
+    try:
+        stack = torch._C._functorch.get_interpreter_stack()
+        jvp = torch._C._functorch.TransformType.Jvp
+        return sum(1 for level in stack or () if level.key() == jvp)
+    except Exception:                                  # an API that moved: unknown, which refuses forward mode
+        return None
+
+
+def _nested_forward_error(nesting: Optional[int]) -> NotImplementedError:
+    seen = (f"{nesting} forward-mode transforms of torch.func are active" if nesting is not None else
+            "this PyTorch does not expose how many forward-mode transforms of torch.func are active")
+    return NotImplementedError(
+        f"port_modes does not support forward mode over forward mode ({seen}): PyTorch runs the forward-mode rule of "
+        "an autograd function with forward-mode AD switched off, so torch.func.jvp of jvp, jacfwd of jacfwd or jacfwd "
+        "of hessian would miss the outer tangent inside the rule and return a wrong derivative. Combine forward mode "
+        "with reverse mode instead: torch.func.hessian (jacfwd of jacrev), jacrev of jacfwd, jacrev of jacrev, jvp "
+        "of grad, torch.autograd.forward_ad over backward, or backward / torch.autograd.grad with create_graph=True")
+
+
 def _differentiated(*values) -> bool:
     """Whether a derivative is asked of one of ``values``: a tensor that requires grad (reverse mode, also under
     :func:`torch.func.grad`) or carries a forward-mode tangent (:mod:`torch.autograd.forward_ad`,
@@ -1053,7 +1075,7 @@ class _ListedEigen(torch.autograd.Function):
     bordered solves that never divide by a difference of eigenvalues and never touch the unlisted spectrum (whose
     degeneracies do not matter), written in torch operations so that they are differentiable again. A listed
     cluster refuses derivatives (``job.derivative``) in the forward. :func:`torch.func.vmap` raises
-    :class:`NotImplementedError`.
+    :class:`NotImplementedError`, and so does forward mode over forward mode (:func:`_nested_forward_error`).
     """
 
     @staticmethod
@@ -1084,6 +1106,11 @@ class _ListedEigen(torch.autograd.Function):
         Xt, lam, vec = ctx.saved_tensors
         if dXt is None:
             return torch.zeros_like(lam), torch.zeros_like(vec)
+        # this rule runs with forward-mode AD switched off: under a second forward-mode transform its result would
+        # miss the outer tangents of Xt, lam, vec and dXt, so refuse rather than return a wrong derivative
+        nesting = _forward_nesting()
+        if nesting is None or nesting > 1:
+            raise _nested_forward_error(nesting)
         return _eigen_jvp(Xt, lam, vec, ctx.istar, dXt)
 
     @staticmethod
@@ -1506,8 +1533,9 @@ def port_modes(mesh, facets, k0, *, eps=None, mu=None, pec=None, natural=None, n
     NotImplementedError
         For curved tetrahedra (``"tetra10"``), ports with identified
         (periodic) vertices, more than ``max_dense`` free transverse unknowns,
-        and under :func:`torch.func.vmap` (``k0``, ``eps``, ``mu`` or
-        ``mesh.points`` batched).
+        under :func:`torch.func.vmap` (``k0``, ``eps``, ``mu`` or
+        ``mesh.points`` batched), and for forward mode over forward mode
+        (``jacfwd(jacfwd(f))``, ``jvp`` of ``jvp``; see *Derivatives*).
     RuntimeError
         If the 2-D DOFs are not the port's trace DOFs (an internal check).
 
@@ -1554,7 +1582,8 @@ def port_modes(mesh, facets, k0, *, eps=None, mu=None, pec=None, natural=None, n
 
     *Derivatives.* The modes are differentiable in ``k0``, the materials
     and the mesh points when every listed mode is simple, in reverse and in
-    forward mode, and again (second and higher derivatives). The listed
+    forward mode, and again (second and higher derivatives, in every
+    composition but forward over forward, see below). The listed
     eigenpairs ``(λ_k, x_k)`` of ``X_t``, scaled so that ``x_k[i*] = 1``
     (``u_kᵀ x_k = 1``, ``u_k = e_{i*}``), carry a bordered solve per mode:
     the tangent system ``[[X_t − λ_k I, −x_k], [u_kᵀ, 0]] [ẋ_k; λ̇_k] =
@@ -1593,6 +1622,8 @@ def port_modes(mesh, facets, k0, *, eps=None, mu=None, pec=None, natural=None, n
     forward mode: :mod:`torch.autograd.forward_ad`           yes
     :mod:`torch.func` (``grad``, ``jvp``, ``hessian``, ...)  yes, of the outputs of ``port_modes``
                                                              (see below)
+    forward over forward (``jacfwd(jacfwd)``, ``jvp(jvp)``)  :class:`NotImplementedError`
+                                                             (see below)
     :func:`torch.func.vmap`                                  :class:`NotImplementedError`
     a listed degenerate cluster                              :class:`ValueError`, in every mode
     =======================================================  ======================================
@@ -1607,6 +1638,23 @@ def port_modes(mesh, facets, k0, *, eps=None, mu=None, pec=None, natural=None, n
     :mod:`torch.autograd.forward_ad`. :func:`torch.func.vmap` would batch
     eigenproblems whose listed modes (their count, order and normalisation)
     are chosen from their values: call ``port_modes`` per batch element.
+
+    *Forward over forward.* A forward-mode transform over another
+    (``torch.func.jvp`` of ``jvp``, ``jacfwd(jacfwd(f))``,
+    ``jacfwd(hessian(f))``) raises :class:`NotImplementedError`: PyTorch
+    runs the forward-mode rule of an autograd function with forward-mode AD
+    switched off, so the outer transform would miss how the tangents of the
+    eigenpairs depend on it, and the derivative would be wrong without
+    notice. Every composition with reverse mode gives second and higher
+    derivatives: ``create_graph=True``, :func:`torch.func.hessian`
+    (``jacfwd`` over ``jacrev``), ``jacrev(jacfwd(f))``,
+    ``jacrev(jacrev(f))``, ``jvp`` of ``grad``, and
+    :mod:`torch.autograd.forward_ad` over ``backward``. The check counts the
+    forward-mode transforms of :mod:`torch.func` that are active when the
+    forward-mode rule runs, so it also refuses a nest whose outer transform
+    does not reach ``port_modes``; where a PyTorch version does not expose
+    that count, every forward-mode derivative through ``port_modes`` raises
+    rather than risk a wrong one.
 
     *Sweeps.* :meth:`~tensormesh.space.MultiModeWavePort.set_modes` replaces
     the modes of a port for another ``k0`` with the same count; when a
