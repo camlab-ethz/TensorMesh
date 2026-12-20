@@ -13,8 +13,9 @@ defined elsewhere (test families, for instance) make themselves known with
 
 Four families ship with the subpackage:
 
-* ``"Lagrange"`` (degree >= 1; >= 3 only on triangles), continuous nodal,
-  numbered on the mesh nodes like the existing assemblers;
+* ``"Lagrange"`` (degree >= 1; at most 4 on tetrahedra), continuous nodal,
+  numbered on the mesh nodes like the existing assemblers or on the
+  vertices, edges, faces and cells of the mesh;
 * ``"DG"`` (degree >= 0), discontinuous nodal, the full ``P_k`` per cell;
 * ``"N1curl"`` (degrees 1 to 4), Nédélec elements of the first kind,
   H(curl); degree 1 is the lowest order (Whitney 1-forms);
@@ -23,13 +24,15 @@ Four families ship with the subpackage:
 
 **Experimental:** the interface may still change.
 """
-from typing import Dict, List, Optional, Tuple
+import math
+from functools import lru_cache
+from typing import Dict, List, NamedTuple, Optional, Tuple
 
 import torch
 
 from ..element import Line, Tetrahedron, Triangle
 from . import _moments
-from .tables import CPU, FLOAT64, barycentric, reference_vertices
+from .tables import CPU, FLOAT64, barycentric, perms, reference_vertices
 
 __all__ = ["ElementFamily", "register_family", "get_family",
            "LagrangeFamily", "DGFamily", "N1curlFamily", "RTFamily"]
@@ -39,6 +42,9 @@ _SIMPLICES = (Triangle, Tetrahedron)
 #: the highest degree of ``"DG"`` on tetrahedra: its DOFs are the reference nodes of
 #: ``Tetrahedron.get_basis``, which exist for degrees 1 to 4
 MAX_DG_TETRAHEDRON_DEGREE = 4
+
+#: the highest degree of ``"Lagrange"`` on tetrahedra, for the same reason
+MAX_LAGRANGE_TETRAHEDRON_DEGREE = 4
 
 #: exactness degree of the Gauss rules of the edge and face moments of the
 #: lowest-order N1curl and RT families. The functionals are exact integrals;
@@ -190,15 +196,141 @@ def _barycentric_gradients(cell) -> torch.Tensor:
     return torch.cat([-torch.ones(1, dim, dtype=FLOAT64), torch.eye(dim, dtype=FLOAT64)], dim=0)
 
 
+class LagrangeLayout(NamedTuple):
+    r"""Where the nodes of the ``"Lagrange"`` basis of one degree sit on the reference cell.
+
+    Built by :func:`lagrange_layout` from the reference nodes of
+    ``cell.get_basis(degree)`` (the local slots of the basis), by their
+    barycentric coordinates alone.
+
+    Attributes
+    ----------
+    lattice : torch.Tensor
+        ``[nb, D + 1]`` long, ``degree · λ_a`` at each node: its integer
+        barycentric coordinates. A node lies in the interior of the
+        sub-simplex spanned by the vertices ``a`` with ``lattice[i, a] > 0``.
+    counts : tuple
+        Length ``D + 1``: the nodes per vertex, edge, (face,) and cell,
+        ``C(degree - 1, d)`` for dimension ``d``.
+    vertex_slots : torch.Tensor
+        ``[D + 1]`` long, the slot of the node at reference vertex ``a``.
+    entity_slots : tuple
+        One entry per dimension ``d = 1 .. D - 1``, long ``[n_local,
+        len(perms(d)), counts[d]]``. Entry ``[m, c, j]`` is the slot of the
+        node that is DOF ``j`` of local entity ``m`` (``cell.edge[m]``,
+        ``cell.face[m]``) in the canonical frame of the entity when the
+        entity's vertices in ascending global id are its local vertices
+        ``loc[p[0]], loc[p[1]], …``, ``p = perms(d)[c]`` and ``loc`` the row
+        of ``cell.edge`` / ``cell.face``. Its last axis is empty where
+        ``counts[d] = 0``.
+    cell_slots : torch.Tensor
+        ``[counts[D]]`` long, the slots of the cell-interior nodes in the
+        order of the reference nodes.
+    canonical : tuple
+        One entry per dimension ``d = 0 .. D``: ``[counts[d], d + 1]`` long,
+        the integer barycentric coordinates, in the canonical frame of an
+        entity of dimension ``d``, of its DOFs in their order (``d = D``: in
+        the frame of the reference cell).
+    """
+    lattice: torch.Tensor
+    counts: tuple
+    vertex_slots: torch.Tensor
+    entity_slots: tuple
+    cell_slots: torch.Tensor
+    canonical: tuple
+
+
+def _interior_lattice(sub_cell, degree: int) -> List[Tuple[int, ...]]:
+    """Integer barycentric coordinates of the interior nodes of ``sub_cell.get_basis(degree)``, in their order."""
+    if sub_cell is Line:
+        return [(degree - j, j) for j in range(1, degree)]
+    nodes = sub_cell.get_basis(degree, FLOAT64)
+    lattice = torch.round(barycentric(nodes) * degree).long()
+    return [tuple(row) for row in lattice.tolist() if min(row) > 0]
+
+
+@lru_cache()
+def lagrange_layout(cell, degree: int) -> LagrangeLayout:
+    r"""The :class:`LagrangeLayout` of ``"Lagrange"`` of ``degree >= 1`` on ``cell``.
+
+    The canonical order of the DOFs in an entity (vertices in ascending
+    global id) is: on an edge, DOF ``j`` at ``r = (j + 1) / degree`` from its
+    lower vertex; on a face (tetrahedra), the order of the interior nodes of
+    ``Triangle.get_basis(degree)`` with the reference triangle's vertex ``a``
+    placed at the face's ``a``-th vertex (at degree 4, DOF ``j`` is the face
+    node closest to the face's ``j``-th vertex, barycentric ``(2, 1, 1) / 4``,
+    ``(1, 2, 1) / 4``, ``(1, 1, 2) / 4``); in a cell, the order of the
+    reference nodes (cell DOFs are not shared).
+
+    Raises
+    ------
+    ValueError
+        If the reference nodes are not on the lattice of ``degree`` (they
+        are for every degree ``cell.get_basis`` supports).
+    """
+    dim = cell.dim
+    nodes = cell.get_basis(degree, FLOAT64)
+    scaled = barycentric(nodes) * degree
+    lattice = torch.round(scaled).long()
+    if not torch.allclose(scaled, lattice.to(FLOAT64), rtol=0.0, atol=1e-8) or bool((lattice.sum(1) != degree).any()):
+        raise ValueError(f"the degree-{degree} nodes of {cell.__name__} are not on the lattice of degree {degree}")
+    rows = [tuple(row) for row in lattice.tolist()]
+    slot = {row: i for i, row in enumerate(rows)}
+    support = [tuple(a for a in range(dim + 1) if row[a] > 0) for row in rows]
+    # nodes per entity: those of each dimension over the C(D + 1, d + 1) local entities of that dimension
+    counts = tuple(sum(1 for s in support if len(s) == d + 1) // math.comb(dim + 1, d + 1)
+                   for d in range(dim + 1))
+    vertex_slots = torch.tensor([slot[tuple(degree if b == a else 0 for b in range(dim + 1))]
+                                 for a in range(dim + 1)], dtype=torch.long)
+    sub_cells = (None, Line, Triangle)
+    canonical = [[(1,)]]
+    entity_slots = []
+    for d in range(1, dim):
+        order = _interior_lattice(sub_cells[d], degree)
+        canonical.append(order)
+        local = cell.edge.tolist() if d == 1 else [list(face) for face in cell.face]
+        table = torch.empty(len(local), len(perms(d)), len(order), dtype=torch.long)
+        for m, loc in enumerate(local):
+            for c, p in enumerate(perms(d)):
+                for j, t in enumerate(order):
+                    # canonical vertex a is local vertex loc[p[a]] and carries the coordinate t[a]
+                    row = [0] * (dim + 1)
+                    for a in range(d + 1):
+                        row[loc[p[a]]] = t[a]
+                    table[m, c, j] = slot[tuple(row)]
+        entity_slots.append(table)
+    cell_slots = [i for i, s in enumerate(support) if len(s) == dim + 1]
+    canonical.append([rows[i] for i in cell_slots])
+    assert all(len(order) == counts[d] for d, order in enumerate(canonical)), "inconsistent Lagrange layout"
+    return LagrangeLayout(
+        lattice=lattice, counts=counts, vertex_slots=vertex_slots, entity_slots=tuple(entity_slots),
+        cell_slots=torch.tensor(cell_slots, dtype=torch.long),
+        canonical=tuple(torch.tensor(order, dtype=torch.long).reshape(len(order), d + 1)
+                        for d, order in enumerate(canonical)))
+
+
 class LagrangeFamily(ElementFamily):
     r"""Continuous nodal Lagrange elements (``"Lagrange"``, experimental).
 
-    The basis is the nodal basis of ``cell.get_basis_fns(degree)``. The family
+    Degree ``k >= 1`` on triangles, ``1 <= k <= 4`` on tetrahedra (the
+    reference nodes of ``Tetrahedron.get_basis`` exist up to degree 4). The
+    basis is the nodal basis of ``cell.get_basis_fns(degree)``. The family
     is a built-in special case of :class:`~tensormesh.space.FunctionSpace`:
     it keeps the numbering of the existing assemblers (mesh nodes at degree
-    1 and at the mesh order, :func:`~tensormesh.assemble.topology.lagrange_dofmap`
-    otherwise) and interpolates by evaluating at its nodes, not through
-    :meth:`dual`. Degrees >= 3 are not supported on tetrahedra.
+    1 and at the mesh order; vertices, edges and cells in the layout of
+    :func:`~tensormesh.assemble.topology.lagrange_dofmap` otherwise, with the
+    faces of a tetrahedral mesh between edges and cells) and interpolates by
+    evaluating at its nodes, not through :meth:`dual`.
+
+    *DOFs.* One per vertex, ``k - 1`` per edge, ``(k - 1)(k - 2) / 2`` per
+    face of a tetrahedron and per triangle, ``(k - 1)(k - 2)(k - 3) / 6``
+    per tetrahedron, at the nodes of the uniform lattice of degree ``k``.
+    The DOFs of an edge or face are ordered in its canonical frame (vertices
+    in ascending global id, see :func:`lagrange_layout`), so every cell
+    around it sees them in the same order whatever its local vertex order:
+    edge DOFs are reversed where a cell runs along the edge backwards and
+    the three face DOFs at ``k = 4`` are permuted by the orientation of the
+    face in each cell.
     """
 
     name = "Lagrange"
@@ -208,32 +340,34 @@ class LagrangeFamily(ElementFamily):
     derivative = "grad"
 
     def supports(self, cell, degree: int) -> bool:
-        return cell in _SIMPLICES and degree >= 1 and (cell.dim == 2 or degree <= 2)
+        return (cell in _SIMPLICES and degree >= 1
+                and (cell.dim == 2 or degree <= MAX_LAGRANGE_TETRAHEDRON_DEGREE))
 
     def dofs_per_entity(self, cell, degree: int) -> tuple:
-        _, n_interior = cell.classify_nodes(degree)
-        if cell.dim == 2:
-            return (1, degree - 1, n_interior)
-        return (1, degree - 1, 0, n_interior)
+        return lagrange_layout(cell, degree).counts
 
     def tabulate(self, cell, degree: int, points: torch.Tensor) -> dict:
         return _nodal_tables(cell, degree, points)
 
     def dual(self, cell, degree: int) -> list:
-        """The nodal functionals, for reference; :class:`FunctionSpace` does not use them."""
-        slots, _ = cell.classify_nodes(degree)
+        """The nodal functionals in the canonical frames of the entities, for reference.
+
+        :class:`FunctionSpace` does not use them; it evaluates at the nodes.
+        """
+        layout = lagrange_layout(cell, degree)
         nodes = cell.get_basis(degree, FLOAT64)
-        out: List[Optional[Tuple[torch.Tensor, torch.Tensor]]] = [
-            (torch.zeros(1, 0, dtype=FLOAT64), torch.ones(1, 1, dtype=FLOAT64))]
-        if degree > 1:
-            r = torch.arange(1, degree, dtype=FLOAT64)[:, None] / degree
-            out.append((r, torch.eye(degree - 1, dtype=FLOAT64)))
-        else:
-            out.append(None)
-        if cell.dim == 3:
-            out.append(None)
-        interior = [i for i, (kind, _, _) in enumerate(slots) if kind == "interior"]
-        out.append((nodes[interior].clone(), torch.eye(len(interior), dtype=FLOAT64)) if interior else None)
+        out: List[Optional[Tuple[torch.Tensor, torch.Tensor]]] = []
+        for d, k_d in enumerate(layout.counts):
+            if k_d == 0:
+                out.append(None)
+            elif d == 0:
+                out.append((torch.zeros(1, 0, dtype=FLOAT64), torch.ones(1, 1, dtype=FLOAT64)))
+            elif d == cell.dim:
+                out.append((nodes[layout.cell_slots].clone(), torch.eye(k_d, dtype=FLOAT64)))
+            else:
+                # the points r of the canonical d-simplex: r_j = λ_j for j = 1 .. d
+                r = layout.canonical[d][:, 1:].to(FLOAT64) / degree
+                out.append((r, torch.eye(k_d, dtype=FLOAT64)))
         return out
 
 

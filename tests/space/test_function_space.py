@@ -291,13 +291,17 @@ def test_constructor_errors():
             FS(quad, family=family, degree=1)
 
 
-# catches: Lagrange of degree >= 3 accepted on tetrahedra (a non-goal that must raise
-# whatever the mesh order: linear, tetra10, tetra20)
+# catches: Lagrange of degree >= 5 accepted on tetrahedra, whose reference nodes
+# (Tetrahedron.get_basis) exist up to degree 4, whatever the mesh order (linear, tetra10,
+# tetra20); degrees 3 and 4 work on all of them (tests/space/test_lagrange_tetrahedra.py)
 @pytest.mark.parametrize("name", ["tet", "tet10c", "tet20"])
-@pytest.mark.parametrize("degree", [3, 4])
-def test_lagrange_degree_three_or_more_raises_in_3d(name, degree):
-    with pytest.raises(NotImplementedError):
-        api("FunctionSpace")(R.fixture(name), family="Lagrange", degree=degree)
+def test_lagrange_degree_five_or_more_raises_in_3d(name):
+    for degree in (3, 4):
+        V = api("FunctionSpace")(R.fixture(name), family="Lagrange", degree=degree)
+        assert V.nb == math.comb(degree + 3, 3)
+    for degree in (5, 6):
+        with pytest.raises(NotImplementedError):
+            api("FunctionSpace")(R.fixture(name), family="Lagrange", degree=degree)
 
 
 # catches: "DG" of degree >= 5 accepted on tetrahedra, whose DOFs would be the reference nodes of

@@ -1,8 +1,8 @@
 """Test 5 of section 5 of the high-order design (unit 6, draft 3; statement 3.5 as corrected by item 9.3, item 9.7):
 the discrete sequence of "Lagrange" / "N1curl" / "RT" / "DG" at k = 2, 3.
 
-* grad P_k in R_k: gradients of continuous Lagrange functions of degree k (where the space exists: k = 2, 3 in 2-D,
-  k = 2 in 3-D) and of exact polynomials of P_k are reproduced by N1curl interpolation, with zero curl;
+* grad P_k in R_k: gradients of continuous Lagrange functions of degree k (k = 2, 3 in 2-D, k = 2, 3, 4 in 3-D)
+  and of exact polynomials of P_k are reproduced by N1curl interpolation, with zero curl;
 * rot P_k in D_k in 2-D (rot p = (d_2 p, -d_1 p)), for polynomials and continuous Lagrange functions;
 * Pi_RT(curl u) = curl(Pi_N1 u) in 3-D for smooth u, straight and curved, exact for polynomial u whose integrands the
   named rules integrate exactly, up to the quadrature of the functionals for a smooth u;
@@ -53,7 +53,8 @@ def relative(a, b):
 # the differences of the vertex values for k >= 2 (a test basis of the wrong degree on edges), face or cell
 # functionals of the wrong degree: the interpolant of the gradient of a random continuous Lagrange function of degree k
 # (my own point location and nodal basis) equals that gradient at my quadrature points, and its curl vanishes
-@pytest.mark.parametrize("name, k", [("ho-tri", 2), ("ho-tri", 3), ("ho-tet", 2), ("ho-tet-small", 2)])
+@pytest.mark.parametrize("name, k", [("ho-tri", 2), ("ho-tri", 3), ("ho-tet", 2), ("ho-tet-small", 2),
+                                     ("ho-tet", 3), ("ho-tet-small", 4)])
 def test_gradients_of_lagrange_functions_are_reproduced(name, k):
     mesh = R.fixture(name)
     D = mesh.entities.dim
@@ -68,8 +69,7 @@ def test_gradients_of_lagrange_functions_are_reproduced(name, k):
     close(curl, torch.zeros_like(curl), rtol=0, atol=1e-9 * float(grad.abs().max()), what="curl N1curl(grad u_h) = 0")
 
 
-# catches (3.5, 9.3, test 5): the same for exact polynomials of P_k (3-D at k = 3, where Lagrange of degree 3 does not
-# exist on tetrahedra, and every other case)
+# catches (3.5, 9.3, test 5): the same for exact polynomials of P_k
 @pytest.mark.parametrize("name, k", [("ho-tri", 2), ("ho-tri", 3), ("ho-tet", 2), ("ho-tet", 3)])
 def test_gradients_of_polynomials_are_reproduced(name, k):
     mesh = R.fixture(name)
