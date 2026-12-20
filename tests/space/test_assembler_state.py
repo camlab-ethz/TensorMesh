@@ -1,10 +1,8 @@
 """State of ``SpaceAssembler``: devices, chunking beyond the matrix, warm caches and second
-backwards, inference mode, casts and the points it reads (tests 15, 16, 17, 24 and 25 of section 5
-of the assembler design, draft 3; sections 2.3 and 3).
+backwards, inference mode, casts and the points it reads.
 
-Measured with torch 2.14.1 before these tests were written (job 4070038, measure_torch.py of the
-verifier's mock directory): an index tensor created inside ``torch.inference_mode()`` is an
-inference tensor whose ``_version`` raises, so ``layout_signature`` raises outside; one created
+Measured with torch 2.14.1 before these tests were written: an index tensor created inside ``torch.inference_mode()``
+is an inference tensor whose ``_version`` raises, so ``layout_signature`` raises outside; one created
 under ``inference_mode(False)`` is ordinary; a SparseMatrix built inside inference mode keeps the
 ordinary index tensors it is given; a geometry tensor cached from points that require grad and
 reused raises "Trying to backward through the graph a second time" at the second backward, while a
@@ -40,13 +38,13 @@ def n1_assembler(mesh, form=TA.chunk_form):
 
 
 # ======================================================================================
-# test 16: chunking beyond the matrix
+# chunking beyond the matrix
 # ======================================================================================
 def vector_all(self, F, x, eps, J, rho, gradrho, w, divw, s):
     return (J * F).sum() + eps * (x * F).sum() + rho * F.sum() + (gradrho * F).sum() + (w * F).sum() * divw + s * F[0]
 
 
-# catches (test 16): assemble_vector with a batch_size smaller than the mesh that drops the last
+# catches: assemble_vector with a batch_size smaller than the mesh that drops the last
 # chunk or does not slice element / quadrature / point / field data with the chunk; a field_data on a
 # declared field not sliced; every channel at once, batch sizes that do not divide the cell count
 @pytest.mark.parametrize("name", ["tri6c", "tet"])
@@ -75,7 +73,7 @@ def test_chunked_vectors_and_channels(name):
               what="field_data on a declared field, batch_size %d" % bs, **TIGHT)
 
 
-# catches (test 16): gradients with respect to data and points lost or different in the chunked
+# catches: gradients with respect to data and points lost or different in the chunked
 # path (chunk values detached, the in-place scatter breaking the graph, geometry of the whole mesh
 # reused per chunk) -- against finite differences with batch sizes smaller than the mesh, and
 # against the unchunked gradients
@@ -102,9 +100,9 @@ def test_chunked_gradients(name, batch_size):
 
 
 # ======================================================================================
-# test 17: warm caches and second backwards
+# warm caches and second backwards
 # ======================================================================================
-# catches (test 17, 3 "Autograd"): geometry cached from points that require grad (the second
+# catches: geometry cached from points that require grad (the second
 # backward then raises, measured), gradients that do not accumulate correctly over two calls with the
 # same leaf points, or with p = base + d passed again; also through assemble_vector and through
 # field_data on another space
@@ -136,7 +134,7 @@ def test_a_second_backward_with_points_that_require_grad(name):
     close(disp.grad, 2 * once.grad, what="p = base + d passed twice", **TIGHT)
 
 
-# catches (test 17): a warm cache -- asm() followed by asm(points=moved) that serves the geometry of
+# catches: a warm cache -- asm() followed by asm(points=moved) that serves the geometry of
 # the first call, for the matrix, for assemble_vector and for field_data on another space (its own
 # evaluator must follow the points too)
 @pytest.mark.parametrize("name", ["tri6c", "tet10c"])
@@ -171,7 +169,7 @@ def test_a_warm_cache_follows_the_moved_points(name):
 
 
 # ======================================================================================
-# test 24: inference mode, state_dict
+# inference mode, state_dict
 # ======================================================================================
 def snapshot(asm):
     return {k: (v.detach().clone(), v.dtype, v.device) for k, v in asm.state_dict().items()}
@@ -183,11 +181,11 @@ def same_state(a, b):
         assert a[k][1] == b[k][1] and a[k][2] == b[k][2] and torch.equal(a[k][0], b[k][0]), "state_dict[%s]" % k
 
 
-# catches (test 24, section 3): index tensors created inside inference mode on the first call
+# catches: index tensors created inside inference mode on the first call
 # (layout_signature, a Condenser and later calls then fail outside: measured, their _version raises),
 # geometry cached inside inference mode that breaks a backward outside, a state_dict changed by calls
 # (index tensors must be non-persistent buffers; evaluators created for new field_data spaces are not
-# part of it, amendment 3)
+# part of it)
 @pytest.mark.parametrize("name", ["tri6c", "tet"])
 def test_a_first_call_in_inference_mode(name):
     mesh = R.fresh(name)
@@ -228,9 +226,9 @@ def test_a_first_call_in_inference_mode(name):
 
 
 # ======================================================================================
-# test 25: state -- casts, update_points, in-place changes, the mesh untouched
+# state -- casts, update_points, in-place changes, the mesh untouched
 # ======================================================================================
-# catches (test 25): float32 geometry kept after asm.float(); asm.double() (the precision of the
+# catches: float32 geometry kept after asm.float(); asm.double() (the precision of the
 # truncated points is all double() can give) not restored by update_points with float64 points;
 # asm.x after update_points not the new geometry
 @pytest.mark.parametrize("name", ["tri6c", "tet10c"])
@@ -261,7 +259,7 @@ def test_float_double_update_points_restores_double_accuracy(name):
     close(asm.JxW, w * torch.linalg.det(J).abs(), what="asm.JxW (translation)", **TIGHT)
 
 
-# catches (test 25, section 3): coordinates read from a copy of the assembler's own instead of the
+# catches: coordinates read from a copy of the assembler's own instead of the
 # evaluators' points buffer (initialised with mesh.points itself), so that an in-place change of
 # mesh.points is not seen by the matrix, point data, x or JxW
 @pytest.mark.parametrize("name", ["tri6c", "tet"])
@@ -282,7 +280,7 @@ def test_an_in_place_change_of_the_mesh_points_is_seen(name):
     close(asm.x, R.Geometry(mesh).map(xi)[0], what="asm.x after the in-place change", **TIGHT)
 
 
-# catches (test 25, section 3): an assembler that holds the mesh or its entities as a submodule, so
+# catches: an assembler that holds the mesh or its entities as a submodule, so
 # that asm.to(...) or a cast moves or casts them; the mesh points replaced or cast
 @pytest.mark.parametrize("name", ["small-tri6c", "small-tet"])
 def test_casts_and_moves_leave_the_mesh_untouched(name):
@@ -310,7 +308,7 @@ def test_casts_and_moves_leave_the_mesh_untouched(name):
     close(R.dense(TA.n1_call(asm, d)), A_ref, what="after the casts", **TIGHT)
 
 
-# catches (test 25, section 3): a field_data space first used after update_points, a cast or a
+# catches: a field_data space first used after update_points, a cast or a
 # second update_points evaluated at the mesh points (or in another dtype) instead of the assembler's
 # current points and precision; update_points that updates only the evaluators of the fields the last
 # integrand used
@@ -361,20 +359,20 @@ def test_new_evaluators_follow_the_current_points(name):
 
 
 # ======================================================================================
-# test 15: devices
+# devices
 # ======================================================================================
-# catches (test 15): asm.to("cuda") that leaves index tensors, evaluators (also of field_data spaces)
+# catches: asm.to("cuda") that leaves index tensors, evaluators (also of field_data spaces)
 # or layout tensors on the CPU, results that differ from the CPU ones, points and data on the CPU not
 # moved to the assembler's device, the global CUDA random state changed by the probe; one Condenser per
-# device: K_cpu = asm(); asm.to("cuda"); K_gpu = asm(); test 1 (vs ElementAssembler), test 4 (one
-# solve), test 8 (complex) and test 11 (field_data) on the GPU
+# device: K_cpu = asm(); asm.to("cuda"); K_gpu = asm(); scalar forms (vs ElementAssembler), the
+# curl-curl problem (one solve), complex coefficients and field_data on the GPU
 @needs_cuda
 @pytest.mark.parametrize("name", ["tri6c", "tet"])
 def test_cuda_runs(name):
     mesh = R.fresh(name)
     D = mesh.entities.dim
     order = R.facts(name)[1]
-    # test 1 on the GPU
+    # scalar forms on the GPU
     VL = FS(mesh, "Lagrange", order)
     lag = R.form_class([R.sfield("u", "v")], forward=TA.sa_scalar).from_spaces({"u": VL}, quadrature_order=4)
     dl = TA.lagrange_data(mesh, lag.n_quadrature, seed=151)
@@ -386,7 +384,7 @@ def test_cuda_runs(name):
     K = lag(scalar_data={"kappa": 1.25}, element_data={"eps": dl["eps"]}, quadrature_data={"J": dl["J"]},
             point_data={"rho": dl["rho"], "beta": dl["beta"]})
     assert K.values.device.type == "cuda" and K.row_indices.device.type == "cuda"
-    close(R.dense(K), K_ref, what="test 1 on CUDA", **TIGHT)
+    close(R.dense(K), K_ref, what="scalar forms on CUDA", **TIGHT)
     # one Condenser per device
     V, W = FS(mesh, "N1curl", 1), FS(mesh, "RT", 1)
     asm = R.form_class([R.sfield("E", "F")], forward=TA.maxwell, forward_vector=TA.maxwell_vector).from_spaces({"E": V})
@@ -422,21 +420,21 @@ def test_cuda_runs(name):
     close(bg_, bc_, what="condensed vectors per device", **TIGHT)
     u_gpu = cond_gpu.recover(torch.linalg.solve(Kg_.to_dense(), bg_))
     u_cpu = cond_cpu.recover(Kc_.solve(bc_))
-    close(u_gpu, u_cpu, rtol=1e-9, atol=1e-9, what="test 4 solution on CUDA")
-    # test 8 on the GPU
+    close(u_gpu, u_cpu, rtol=1e-9, atol=1e-9, what="curl-curl solution on CUDA")
+    # complex coefficients on the GPU
     Kz = asm(scalar_data={"mu": 1.0, "k2": 1 / 3 + 1j / 7, "A": A})
     asm.to("cpu")
     close(R.dense(Kz), R.dense(asm(scalar_data={"mu": 1.0, "k2": 1 / 3 + 1j / 7, "A": A})),
-          what="test 8 on CUDA", **TIGHT)
+          what="complex coefficients on CUDA", **TIGHT)
     asm.to("cuda")
-    # test 11 on the GPU: a field_data space first used after the move
+    # field_data on the GPU: a field_data space first used after the move
     w = torch.randn(W.n_dofs, generator=torch.Generator().manual_seed(153), dtype=DT)
     Kw = asm(func=lambda E, F, w: (w * E).sum() * (w * F).sum(), field_data={"w": (W, w)})
     assert Kw.values.device.type == "cuda"
     evq = W.evaluator(quadrature_order=asm.quadrature_order)
     asm.to("cpu")
     Kq = asm(func=lambda E, F, wq: (wq * E).sum() * (wq * F).sum(), quadrature_data={"wq": evq.value(w)})
-    close(R.dense(Kw), R.dense(Kq), what="test 11 on CUDA", **TIGHT)
+    close(R.dense(Kw), R.dense(Kq), what="field_data on CUDA", **TIGHT)
     # points= on the CPU for a GPU assembler: moved to its device
     asm.to("cuda")
     moved = mesh.points + 0.01
@@ -444,7 +442,7 @@ def test_cuda_runs(name):
     assert Km.values.device.type == "cuda" and asm.x.device.type == "cuda"
 
 
-# catches (test 15): an assembler built on a GPU mesh that puts anything on the CPU or differs from
+# catches: an assembler built on a GPU mesh that puts anything on the CPU or differs from
 # the CPU assembler; the mesh and its spaces' index tensors unaffected
 @needs_cuda
 @pytest.mark.parametrize("name", ["tri6c", "tet10c"])

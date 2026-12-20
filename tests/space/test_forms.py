@@ -1,14 +1,12 @@
-"""Tests of the ready-made electromagnetic forms of unit 4: ``tangential`` and the forms ``CurlCurl``,
-``VectorMass``, ``TimeHarmonicMaxwell``, ``TangentialMass`` and ``FacetLoad`` (em-slice design, draft 3,
-sections 2.1 and 10, normative; tests 1 to 3 of section 5 and the tangential and form items of section 10
-item 12).
+"""Tests of the ready-made electromagnetic forms: ``tangential`` and the forms ``CurlCurl``,
+``VectorMass``, ``TimeHarmonicMaxwell``, ``TangentialMass`` and ``FacetLoad``.
 
 Every expected value comes from
 
 * the tangential trace written out component by component (``_reference.tangential_components``, without
   torch.linalg.cross), and explicit values that fix its sign;
-* the same integrand written by hand on ``SpaceAssembler`` / ``SpaceFacetAssembler`` (units 2 and 3, tested
-  there), entry by entry on dense matrices, with the data in every channel, real and complex;
+* the same integrand written by hand on ``SpaceAssembler`` / ``SpaceFacetAssembler`` (tested
+  in their own modules), entry by entry on dense matrices, with the data in every channel, real and complex;
 * for the facet forms also my dense reference on facets (``_reference.facet_space_tables``: my facet
   geometry, outward normal and Whitney basis of the cell behind each facet), independent of the assemblers.
 
@@ -52,12 +50,12 @@ def hand_facet(forward=None, forward_vector=None, **attributes):
 
 
 # ======================================================================================
-# test 1: tangential
+# tangential
 # ======================================================================================
-# catches (2.1, test 1): a tangential trace with the opposite sign or another rotation -- 2-D
+# catches: a tangential trace with the opposite sign or another rotation -- 2-D
 # n[1] E[0] - n[0] E[1], 3-D E x n --, components mixed up, a batch [..., D] treated as one point (n[0]
 # indexing the batch axis), a result of another shape or dtype; against the components written out for [D],
-# [5, D] and [4, 3, D] in float64, float32 and complex128 (equal dtypes, item 10.12), under one and two levels
+# [5, D] and [4, 3, D] in float64, float32 and complex128 (equal dtypes), under one and two levels
 # of vmap (as inside an integrand), and explicit values that fix the sign
 @pytest.mark.parametrize("D", [2, 3])
 def test_tangential_against_components(D):
@@ -86,10 +84,10 @@ def test_tangential_against_components(D):
               rtol=0, atol=1e-15, what="tangential(%s, %s)" % (n, E))
 
 
-# catches (2.1, item 10.10, test 1, item 10.12): broadcastable but unequal shapes accepted ([3] with [4, 3],
+# catches: broadcastable but unequal shapes accepted ([3] with [4, 3],
 # [1, 2] with [4, 2] -- torch.linalg.cross and * broadcast), other unequal shapes, two 0-d tensors, trailing
 # sizes 1 and 4, unequal dtypes promoted (2-D, where * would promote, and 3-D; float32 with float64 and real with
-# complex, both orders), non-tensors accepted; every input has a single fault; the error types of the design:
+# complex, both orders), non-tensors accepted; every input has a single fault; the error types:
 # ValueError for shapes, TypeError for dtypes and non-tensors
 def test_tangential_errors():
     tangential = R.em("tangential")
@@ -115,7 +113,7 @@ def test_tangential_errors():
 
 
 # ======================================================================================
-# test 2: each form equals the hand-written integrand
+# each form equals the hand-written integrand
 # ======================================================================================
 def coefficients(name, asm, gen, cplx):
     """One coefficient per data channel of a volume assembler on fixture ``name``: label -> (channel, value)."""
@@ -143,7 +141,7 @@ def maxwell_hand(self, curlE, curlF, E, F, mu_inv, eps, k0):
     return mu_inv * (curlE * curlF).sum() - k0 * k0 * eps * (E * F).sum()
 
 
-# catches (2.1, test 2): a volume form that differs from its integrand -- a wrong sign or factor (+ k0^2,
+# catches: a volume form that differs from its integrand -- a wrong sign or factor (+ k0^2,
 # k0 instead of k0^2, mu_inv on the mass term, a lost factor nu or c), a coefficient taken from another
 # channel or conjugated, the transposed matrix -- with each coefficient given in every data channel (scalar,
 # 0-d tensor, element, quadrature, point and field data), real and complex, on N1curl in 2-D (scalar curl) and
@@ -178,9 +176,9 @@ def test_volume_forms_equal_the_hand_written_integrands(name, cplx):
     assert float(S.abs().max()) > 1e-2 and float(M.abs().max()) > 1e-3
 
 
-# catches (2.1, test 2): VectorMass that is not c (E . F) for every space with value_shape [D] -- RT (the
+# catches: VectorMass that is not c (E . F) for every space with value_shape [D] -- RT (the
 # contravariant map) and, through func=VectorMass.forward, a Lagrange field with components = D declared with
-# the names E / F (2.1); against the hand-written integrand on the same assembler, complex element data
+# the names E / F; against the hand-written integrand on the same assembler, complex element data
 @pytest.mark.parametrize("name", ["tri6c", "tet"])
 def test_vector_mass_on_rt_and_vector_lagrange(name):
     mesh = R.fixture(name)
@@ -225,7 +223,7 @@ def facet_dense_reference(mesh, V, facets, order, gamma_q, g_q):
             R.facet_place_vector(vec, V.cell_dofs, t["cells"], V.n_dofs))
 
 
-# catches (2.1, test 2): TangentialMass built from the full trace E . F (or with the normal part, or another
+# catches: TangentialMass built from the full trace E . F (or with the normal part, or another
 # sign of the 2-D trace in one factor only), a lost or conjugated gamma, FacetLoad not g . F (only the tangential
 # part of g, a lost component), the facet forms not taking their data from facet_data, quadrature_data,
 # point_data or scalar_data; against my dense reference on facets and the hand-written integrands, built by
@@ -270,7 +268,7 @@ def test_facet_forms_equal_their_integrands(name):
 
 
 # ======================================================================================
-# the declaration of the forms (2.1, items 10.9 and 10.12)
+# the declaration of the forms
 # ======================================================================================
 REQUIRED = {"CurlCurl": ("forward", {"curlE", "curlF", "nu"}),
             "VectorMass": ("forward", {"E", "F", "c"}),
@@ -279,8 +277,8 @@ REQUIRED = {"CurlCurl": ("forward", {"curlE", "curlF", "nu"}),
             "FacetLoad": ("forward_vector", {"F", "g"})}
 
 
-# catches (2.1): an integrand that takes self (then func=Form.forward raises "'self' is not a valid argument",
-# section 8), a default for a data name (the design: no defaults; the assembler never uses one, so only the
+# catches: an integrand that takes self (then func=Form.forward raises "'self' is not a valid argument"),
+# a default for a data name (no defaults: the assembler never uses one, so only the
 # signature shows it), *args / **kwargs, other data names, a class that is not the right kind of assembler or
 # declares other fields than [SpaceField(trial="E", test="F")]
 @pytest.mark.parametrize("form", FORMS)
@@ -301,7 +299,7 @@ def test_the_forms_are_declared_as_specified(form):
     assert len(fields) == 1 and (fields[0].trial, fields[0].test, fields[0].components) == ("E", "F", 1)
 
 
-# catches (2.1, test 2): a data name with a default (or taken from anywhere but the call): every data name of
+# catches: a data name with a default (or taken from anywhere but the call): every data name of
 # every form must be given at the call, a missing one raises ValueError as in SpaceAssembler -- also one of the
 # three names of TimeHarmonicMaxwell
 @pytest.mark.parametrize("name", ["tri", "tet"])
@@ -320,9 +318,9 @@ def test_a_missing_data_name_raises(name):
     assert float(ok.abs().max()) > 0
 
 
-# catches (2.1, item 10.9, test 2): a curl form that accepts a space without curl (CurlCurl and
+# catches: a curl form that accepts a space without curl (CurlCurl and
 # TimeHarmonicMaxwell on RT or on a Lagrange field must raise as for any integrand asking for curlE); a
-# forward_vector or forward invented where the design says the placeholder stays (FacetLoad() and
+# forward_vector or forward invented where the placeholder stays (FacetLoad() and
 # TangentialMass.assemble_vector() and the volume forms' assemble_vector raise NotImplementedError)
 @pytest.mark.parametrize("name", ["tri", "tet"])
 def test_missing_derivatives_and_integrands_raise(name):
@@ -344,9 +342,9 @@ def test_missing_derivatives_and_integrands_raise(name):
 
 
 # ======================================================================================
-# func= with each static integrand (item 10.12) and complex_basis
+# func= with each static integrand and complex_basis
 # ======================================================================================
-# catches (item 10.12, 2.1): an integrand that cannot be passed as func= (a method with self, section 8) or that
+# catches: an integrand that cannot be passed as func= (a method with self) or that
 # assembles something else through func= than through its class -- each of the five static integrands on a
 # hand-made assembler of my own (volume and facet), equal to the hand-written integrand; TangentialMass.forward on
 # a class with complex_basis = True (n and E then arrive complex, and tangential must accept equal complex
@@ -391,9 +389,9 @@ def test_func_with_each_static_integrand(name):
 
 
 # ======================================================================================
-# test 3: one pattern for the volume forms, the port matrix on it, one Condenser for a sweep
+# one pattern for the volume forms, the port matrix on it, one Condenser for a sweep
 # ======================================================================================
-# catches (2.1, 2.3, test 3): S and M from func= on one assembler on different row / column tensors (the
+# catches: S and M from func= on one assembler on different row / column tensors (the
 # executed pair differs, or the pattern is rebuilt per integrand), S - k0^2 M + gamma T that loses the
 # layout_signature of S (then a Condenser built on the first frequency rejects the next one: AssertionError);
 # the sweep with one Condenser equals the same sweep with my hand-written integrands and a fresh Condenser per

@@ -243,6 +243,16 @@ nitpick_ignore = [
     # torch.nn.Module.type's inherited signature uses dst_type — see
     # nitpick_ignore_regex below for the py:class case; this is py:attr.
     ('py:attr',  'dst_type'),
+    # Informal type phrases of NumPy-style parameter types in tensormesh.dg
+    # and tensormesh.mesh.MeshEntities ("number, torch.Tensor or
+    # nn.Parameter", "array_like", "Mapping[str, selector]", "Mapping[str,
+    # condition]"); nn.Parameter is the short form of torch.nn.Parameter,
+    # ignored above for the same reason.
+    ('py:class', 'number'),
+    ('py:class', 'array_like'),
+    ('py:class', 'selector'),
+    ('py:class', 'condition'),
+    ('py:class', 'nn.Parameter'),
 ]
 
 nitpick_ignore_regex = [

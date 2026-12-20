@@ -1,70 +1,74 @@
 """Reference machinery of the ``tensormesh.space`` tests, written from the mathematics only.
 
-Specification: sections 3.1 to 3.4 and 6 of the foundation design (draft 5). Nothing in this
-module calls ``tensormesh.space``; the import guard below only records whether the module
-exists, so that the self-tests in ``test_reference.py`` run before the feature does.
+The bases, quadrature rules, DOF functionals and integrals of this module are written without
+``tensormesh.space``. The module uses it only where a test needs the library's own objects: ``api``, ``feature``
+and ``facet_feature`` return its exports, ``space`` builds the cached ``FunctionSpace`` under test,
+``register_custom`` registers the test family, ``form_class`` and ``facet_form_class`` subclass ``SpaceAssembler``
+and ``SpaceFacetAssembler`` with integrands of my own, ``two_port_hand_made`` (the discrete waveguide reference)
+assembles with them on a ``FunctionSpace``, and ``ho_available`` asks whether high orders are supported. The
+import guards below record whether the module and its parts exist, so that the self-tests in
+``test_reference.py`` run before the feature does.
 
 Contents
 --------
 * Quadrature of my own: Gauss-Legendre on [0, 1] (numpy) and collapsed (Duffy) Gauss rules on
   the reference triangle and tetrahedron.
 * Barycentric coordinates of the reference simplex; Whitney forms and the Raviart-Thomas basis
-  of section 3.3 in (sorted) reference coordinates; the same functions written directly in
-  physical coordinates on straight cells (the polynomial extensions of test 7).
+  in (sorted) reference coordinates; the same functions written directly in
+  physical coordinates on straight cells (their polynomial extensions).
 * The geometry map F_K of a cell from its nodes (affine, or P2 = curved); the sorted map
-  sigma_K, eta = sigma_K^{-1}(xi), J~ = J_K D sigma; the maps of section 3.2 at arbitrary mesh
+  sigma_K, eta = sigma_K^{-1}(xi), J~ = J_K D sigma; the identity and Piola maps at arbitrary mesh
   reference points.
 * Curved edges and faces from their nodes in their canonical frames: canonical tangent
   t = dx/dr, canonical normal N_c (2-D: (t_y, -t_x); 3-D: dx/dr1 x dx/dr2).
 * Incidence matrices G (vertex -> edge, +-1 along canonical edges) and C (edge -> face).
-* The degree-4 sorted-frame nodal Lagrange family of test 14, against the family protocol.
+* A degree-4 sorted-frame nodal Lagrange family, written against the family protocol.
 * Mesh fixtures: shuffled cells, local vertex orders covering every permutation (hence
   det J_K < 0 in about half the cells), rotated and sheared, curved P2 meshes with displaced
   mid-edge nodes (one displacement per edge, so shared by its cells), generator meshes with
   their lower-dimensional gmsh blocks, scattered corner ids.
-* Traces (second half of section 3.4): the facet rule, the matching points of each side from
+* Traces: the facet rule, the matching points of each side from
   facet_embed and EMBEDS, the trace geometry from the facet's own nodes (points, canonical
   normal, FxW = w_q |N_c|, the normal out of the minus cell, the orientation), the mapped bases
   of each side, cell-facet signs, facet measures, per-cell polynomials (fields that jump), a
   protocol family whose facet functional uses the trace's own rule, and the guard that skips
   the trace tests while V.trace raises NotImplementedError.
-* The assembler over function spaces (unit 2, assembler design draft 3): the guard that skips
+* The assembler over function spaces: the guard that skips
   its tests while ``from tensormesh.space import SpaceAssembler`` raises ImportError; my own
   per-cell tables at my own or the library's quadrature points; a dense reference assembler
   (element matrices placed with cell DOF tables, node-major lifting of fields with
   components, block matrices in a given field order); point data interpolated with my own
-  geometry basis; L2 errors; the manufactured solutions of tests 4 and 6; the cavity
-  eigenvalues of test 5; unit-square / unit-cube grids, rotated or sheared, for convergence.
-* The assembler of boundary-facet forms (unit 3, facet-forms design draft 3): the guard that skips
+  geometry basis; L2 errors; manufactured solutions; the cavity
+  eigenvalues; unit-square / unit-cube grids, rotated or sheared, for convergence.
+* The assembler of boundary-facet forms: the guard that skips
   its tests while ``from tensormesh.space import SpaceFacetAssembler`` raises ImportError; the
   library's facet rule and my own; my own facet geometry (points, curved surface measure, the outward
   normal at every point) and the mapped bases, point data and fields of the cell behind each facet,
   for a dense reference assembler on facets (facet_place); the tangential trace; parallelotopes with
   known faces and rotated boxes for the identities and the waveguide problems.
-* The ready-made electromagnetic forms, wave ports and the waveguide example (unit 4, em-slice design
-  draft 3): the guards that skip their tests while ``from tensormesh.space import WavePort`` raises
-  ImportError (and neither forms.py nor ports.py exists) or while examples/maxwell/waveguide_sparams.py does
-  not exist, and the loader of the example; my own TE_mn profile of a rectangle and finite differences in
-  its plane; my own S-parameters of a guide with a dielectric plug (closed form, and an independent solve
-  of the interface conditions); my dense reference of the port vector and norm; my own selection of port,
-  wall and plug cells by coordinates; the two-port pipeline of section 2.3 written with hand-made
-  integrands on the real assemblers of units 2 and 3 (the discrete reference of the S-parameters), of any
-  degree of the N1curl space (unit 6).
-* Nedelec (first kind) and Raviart-Thomas elements of degree 1 to 4 (unit 6, high-order design draft 3):
-  the guard of the unit-6 tests; my own orthonormal test bases of 2.3 (Gram-Schmidt of the ordered
-  monomials in exact rational arithmetic under d! int p q); my own functionals of 2.3 on the entities of the
+* The ready-made electromagnetic forms, wave ports and the waveguide example: the guards that skip their tests
+  while ``from tensormesh.space import WavePort`` raises ImportError (and neither forms.py nor ports.py
+  exists) or while examples/maxwell/waveguide_sparams.py does not exist, and the loader of the example; my own
+  TE_mn profile of a rectangle and finite differences in its plane; my own S-parameters of a guide with a
+  dielectric plug (closed form, and an independent solve of the interface conditions); my dense reference of
+  the port vector and norm; my own selection of port, wall and plug cells by coordinates; the two-port
+  pipeline of the example written with hand-made integrands on the real SpaceAssembler and SpaceFacetAssembler
+  (the discrete reference of the S-parameters), of any degree of the N1curl space.
+* Nedelec (first kind) and Raviart-Thomas elements of degree 1 to 4:
+  the guard of their tests; my own orthonormal test bases (Gram-Schmidt of the ordered
+  monomials in exact rational arithmetic under d! int p q); my own moment functionals on the entities of the
   sorted reference cell (the reference entity tables, canonical parameters, the pull-backs J_e^T g, N_c . g,
   adj(J~) g); my own dual basis from a spanning set of barycentric monomials times the Whitney 1-forms /
-  the lowest-order RT functions (and, for the self-tests, the monomial spanning set of 2.4), mapped to
+  the lowest-order RT functions (and, for the self-tests, a monomial spanning set), mapped to
   physical cells; the numbering rule of the protocol for several DOFs per entity; my own DOFs of a field on
   straight and curved meshes (entity integrals through the entities' own nodes); point location on straight
   meshes, Newton inversion of a curved cell; meshes with randomly permuted global vertex ids on which every
   relative position of a shared facet occurs; a single curved cell.
 
-Only mesh infrastructure of TensorMesh is used: ``Mesh``, ``mesh.entities`` (section 3.1, with
-its own tests in tests/mesh/test_entities.py), and the ``Element`` tables (``edge``, ``face``,
-``classify_nodes``, ``get_basis``, ``get_quadrature``); the unit-4 discrete reference uses the assemblers of
-units 2 and 3 through their public interface, with integrands of my own.
+Apart from those uses of ``tensormesh.space`` and the ``Condenser`` of the waveguide reference, only mesh
+infrastructure of TensorMesh is used: ``Mesh``, ``mesh.entities`` (with its own tests in
+tests/mesh/test_entities.py), and the ``Element`` tables (``edge``, ``face``, ``classify_nodes``, ``get_basis``,
+``get_quadrature``).
 """
 import itertools
 import math
@@ -95,7 +99,7 @@ needs_space = pytest.mark.skipif(
 def api(name):
     """An export of ``tensormesh.space``; a missing export fails the test, it never skips."""
     if not hasattr(tm_space, name):
-        pytest.fail("tensormesh.space does not export %r (section 3.3, imports)" % name)
+        pytest.fail("tensormesh.space does not export %r" % name)
     return getattr(tm_space, name)
 
 
@@ -103,7 +107,7 @@ DT = torch.float64
 
 
 # ======================================================================================
-# conventions of the design
+# conventions of tensormesh.space
 # ======================================================================================
 def perms(D):
     """``PERMS``: permutations of range(D + 1), in the order of itertools."""
@@ -255,7 +259,7 @@ def random_ref_points(D, n, seed, margin=0.1):
 
 
 def embed_points(D, code, r):
-    """Section 3.4: xi_q = sum_a lambda_a(r_q) v_{loc[a]}, loc = EMBEDS[code]; r [Q, D - 1]."""
+    """xi_q = sum_a lambda_a(r_q) v_{loc[a]}, loc = EMBEDS[code]; r [Q, D - 1]."""
     loc = list(embeds(D)[code])
     return bary(r.to(DT)) @ ref_vertices(D)[loc]
 
@@ -271,7 +275,7 @@ def facet_reference_normal(D, verts):
 
 
 # ======================================================================================
-# reference bases of the shipped lowest-order families (section 3.3)
+# reference bases of the shipped lowest-order families
 # ======================================================================================
 def whitney_ref(D, eta):
     """Whitney forms mu_a grad mu_b - mu_b grad mu_a of the reference edges (a, b), a < b, in
@@ -355,7 +359,7 @@ class NodalBasis:
 
 def lagrange_basis(D, degree):
     """The mesh-frame nodal basis of "Lagrange" / "DG" of ``degree``: nodal at the rows of
-    Element.get_basis(degree) (section 3.3); degree 0 is the constant 1."""
+    Element.get_basis(degree); degree 0 is the constant 1."""
     if degree == 0:
         return lambda xi: (torch.ones(xi.shape[0], 1, dtype=DT),
                            torch.zeros(xi.shape[0], 1, D, dtype=DT))
@@ -494,7 +498,7 @@ def _sorted_jacobian(geom, xi, cells):
 
 
 def mapped_n1curl(geom, xi, cells=None):
-    """Section 3.2, covariant: phi = J~^{-T} phi^(eta); curl = J~ curl^ / det J~ (3-D),
+    """Covariant Piola map: phi = J~^{-T} phi^(eta); curl = J~ curl^ / det J~ (3-D),
     curl^ / det J~ (2-D), signed determinant."""
     D = geom.D
     x, p, Jt = _sorted_jacobian(geom, xi, cells)
@@ -511,7 +515,7 @@ def mapped_n1curl(geom, xi, cells=None):
 
 
 def mapped_rt(geom, xi, cells=None):
-    """Section 3.2, contravariant: phi = J~ phi^(eta) / det J~, div = div^ / det J~."""
+    """Contravariant Piola map: phi = J~ phi^(eta) / det J~, div = div^ / det J~."""
     D = geom.D
     x, p, Jt = _sorted_jacobian(geom, xi, cells)
     C, P = x.shape[:2]
@@ -523,7 +527,7 @@ def mapped_rt(geom, xi, cells=None):
 
 
 def mapped_sorted_identity(geom, xi, family, cells=None):
-    """Section 3.2, identity in the sorted frame: phi = phi^(eta), grad = J~^{-T} grad phi^."""
+    """Identity map in the sorted frame: phi = phi^(eta), grad = J~^{-T} grad phi^."""
     D = geom.D
     x, p, Jt = _sorted_jacobian(geom, xi, cells)
     C, P = x.shape[:2]
@@ -553,7 +557,7 @@ def mapped_mesh_identity(geom, xi, basis, cells=None):
 def reference_tabulate(mesh, family, degree, xi, cells=None, custom=None, points=None):
     """What V.tabulate(xi, cells) must return for the families of this test suite, with the
     geometry of ``points`` (default: mesh.points). "N1curl" / "RT" of degree 1 are the closed
-    forms of 3.3 (foundation design); of degree >= 2 my own dual basis (unit 6, mapped_ho)."""
+    forms (whitney_ref, rt_ref); of degree >= 2 my own dual basis (mapped_ho)."""
     geom = Geometry(mesh, points=points)
     if family == "N1curl":
         return mapped_n1curl(geom, xi, cells) if degree == 1 else mapped_ho(geom, xi, "N1curl", degree, cells)
@@ -587,7 +591,7 @@ def contract(table, u, cell_dofs):
 
 
 def points_buffer(ev, mesh):
-    """The points buffer of an evaluator. Section 3.4 does not name it: a buffer called
+    """The points buffer of an evaluator. Its name is not public: a buffer called
     ``points`` (possibly in a submodule) of the shape of mesh.points, else the only floating or
     complex buffer of that shape; anything else fails the test."""
     shape = tuple(mesh.points.shape)
@@ -641,7 +645,7 @@ def rt_phys(Xs, x):
 
 
 # ======================================================================================
-# incidence matrices (test 13)
+# incidence matrices
 # ======================================================================================
 def incidence(ent):
     """G [n_edge, n_vertex]: -1 at the lower, +1 at the higher vertex of every edge (the
@@ -806,7 +810,7 @@ def interior_facet_groups(mesh):
 
 def side_fields(mesh, tabulate, cell_dofs, U, r, keys=("value",)):
     """For every interior facet and both sides: the fields sum_i U[:, cell_dofs[K, i]] phi_{K,i}
-    at the matching points xi = sum_a lambda_a(r) v_{loc_K[a]} (section 3.4) of the facet
+    at the matching points xi = sum_a lambda_a(r) v_{loc_K[a]} of the facet
     parameters r, from ``tabulate(xi, cells)`` (V.tabulate or a reference).
     Returns the interior facet ids and {key: [2, F, Q, R, ...]}."""
     D = mesh.entities.dim
@@ -859,7 +863,7 @@ def edge_ref_points(D, m, forward, r):
 # ======================================================================================
 def closure(ent, facets):
     """Vertex positions (indices into ``vertices``), edge ids and face ids (3-D) of the
-    closure of the given facets, through face_edges and vertex_g2l (section 3.3)."""
+    closure of the given facets, through face_edges and vertex_g2l."""
     F = torch.unique(torch.as_tensor(facets, dtype=torch.long).cpu())
     verts = torch.unique(ent.vertex_g2l.cpu()[ent.facets.cpu()[F].reshape(-1)])
     if ent.dim == 2:
@@ -906,7 +910,7 @@ def _sorted_corner_lists(mesh):
 
 
 def sorted_cell_dofs(mesh, family):
-    """cell_dofs of "N1curl" / "RT" by the local-ordering and numbering rules of 3.3: local
+    """cell_dofs of "N1curl" / "RT" by the local-ordering and numbering rules: local
     j is sorted reference edge Element.edge[j] (N1curl) or the facet opposite sorted vertex j
     (RT); DOF e belongs to edge e, DOF f to facet f."""
     ent = mesh.entities
@@ -924,7 +928,7 @@ def sorted_cell_dofs(mesh, family):
 
 
 # ======================================================================================
-# the degree-4 sorted-frame nodal family of test 14
+# the degree-4 sorted-frame nodal family
 # ======================================================================================
 EDGE_R = (0.25, 0.5, 0.75)
 FACE_R = ((0.25, 0.25), (0.5, 0.25), (0.25, 0.5))   # barycentric (2,1,1)/4, (1,2,1)/4, (1,1,2)/4
@@ -934,7 +938,7 @@ CELL_TET = ((0.25, 0.25, 0.25),)                       # mu_0-, mu_1-, mu_2-heav
 
 class SortedLagrange4:
     """Nodal Lagrange of degree 4 in the sorted frame, registered from the test through the
-    family protocol of section 3.3 (duck-typed: deliberately not a subclass of ElementFamily).
+    family protocol (duck-typed: deliberately not a subclass of ElementFamily).
 
     Triangles: one DOF per vertex, three per edge (r = 1/4, 1/2, 3/4 in the canonical
     direction), three in the cell (interior points that the sorting permutation moves).
@@ -1013,7 +1017,7 @@ def custom_layout(ent):
 
 
 def custom_cell_dofs(mesh):
-    """cell_dofs of CUSTOM by the rules of 3.3 (local order of the sorted reference cell,
+    """cell_dofs of CUSTOM by the numbering rules (local order of the sorted reference cell,
     dof = offset[d] + entity_id * k_d + j)."""
     ent = mesh.entities
     D = ent.dim
@@ -1416,7 +1420,7 @@ def is_curved(name):
 
 
 # ======================================================================================
-# traces (section 3.4, second half; tests 9b, 11, 12, 14, 17, 18, 20 to 23)
+# traces
 # ======================================================================================
 SIDE_INDEX = {"minus": 0, "plus": 1}
 
@@ -1426,7 +1430,7 @@ def _side(side):
 
 
 def facet_element(D):
-    """The facet element of section 3.4: Line (the segment [0, 1]) in 2-D, Triangle in 3-D."""
+    """The facet element: Line (the segment [0, 1]) in 2-D, Triangle in 3-D."""
     return Line if D == 2 else Triangle
 
 
@@ -1438,7 +1442,7 @@ def facet_rule(D, order):
 
 
 def facet_xi(D, codes, r):
-    """The matching mesh reference points of section 3.4, one set per facet: codes [F] (the
+    """The matching mesh reference points, one set per facet: codes [F] (the
     facet_embed of one side, never -1) and r [Q, D - 1] give xi [F, Q, D] with
     xi[f, q] = sum_a lambda_a(r_q) v_{loc[a]}, loc = EMBEDS[codes[f]]."""
     codes = torch.as_tensor(codes, dtype=torch.long).cpu().reshape(-1)
@@ -1490,7 +1494,7 @@ def trace_geometry(mesh, facets, order=2, points=None):
 
 def trace_basis(mesh, family, degree, facets, side, order=2, points=None, custom=None):
     """What tr.basis(side) must give, as ({key: [F, Q, nb, ...]}, cells [F]): the mapped basis
-    (section 3.2) of the cell on ``side`` ("minus" / "plus") of every facet at its matching
+    of the cell on ``side`` ("minus" / "plus") of every facet at its matching
     points (facet_xi of that side's facet_embed), with my own geometry of ``points``; family as
     in reference_tabulate (any other name: the sorted-frame ``custom`` family)."""
     ent = mesh.entities
@@ -1574,7 +1578,7 @@ class CellPolynomials:
 
 
 def dg_dofs(mesh, degree, polys, cell_dofs, n_dofs, reference=False):
-    """DG DOFs set cell by cell through the nodal property of section 3.3: u[cell_dofs[K, i]] =
+    """DG DOFs set cell by cell through the nodal property: u[cell_dofs[K, i]] =
     p_K(F_K(node_i)), node_i the rows of lagrange_nodes(D, degree) (physical polynomials, exact
     on straight cells); with ``reference``, u[cell_dofs[K, i]] = p_K(node_i) (polynomials of the
     mesh reference coordinates, exact on curved cells too)."""
@@ -1601,12 +1605,12 @@ def shuffled(ids, seed, repeats=2):
 
 
 class FacetRuleFamily:
-    """Lowest-order RT (any D) or 2-D N1curl registered by the test through the protocol of
-    section 3.3 (passed to FunctionSpace as an object): the shipped basis of section 3.3, with
+    """Lowest-order RT (any D) or 2-D N1curl registered by the test through the family protocol
+    (passed to FunctionSpace as an object): the shipped basis, with
     its facet functional -- the flux int g . N_c dr (RT), the circulation int g . t dr (N1curl in
     2-D, where the edges are the facets) -- evaluated by the trace's own rule facet_rule(D,
     order). V.interpolate and V.trace(..., quadrature_order=order) then integrate with the same
-    points and weights, and test 9b holds to round-off for any field."""
+    points and weights, and their agreement holds to round-off for any field."""
 
     frame = "sorted"
     value_shape = ("D",)
@@ -1681,12 +1685,12 @@ def get_trace(V, facets, **kwargs):
 
 
 # ======================================================================================
-# unit 2: the assembler over function spaces (assembler design, draft 3)
+# the assembler over function spaces
 # ======================================================================================
 def _find_assembler():
     """(SpaceAssembler, None), or (None, None) while the feature does not exist, or (None, error).
 
-    Section 4 of the assembler design puts the feature in ``tensormesh/space/assembler.py``. An
+    The feature lives in ``tensormesh/space/assembler.py``. An
     ImportError of ``from tensormesh.space import SpaceAssembler`` while that file does not exist
     means "not implemented yet"; with the file present it is the feature's failure, kept to fail
     every test that asks for the feature. Any other exception propagates (collection error)."""
@@ -1708,7 +1712,7 @@ needs_assembler = pytest.mark.skipif(
 
 
 def feature(name="SpaceAssembler"):
-    """``SpaceAssembler``, ``SpaceField`` or ``SpaceLayout`` from tensormesh.space (section 2). A
+    """``SpaceAssembler``, ``SpaceField`` or ``SpaceLayout`` from tensormesh.space. A
     missing export next to an existing SpaceAssembler, or an assembler module that does not import,
     fails the test; it never skips."""
     if _ASSEMBLER_ERROR is not None:
@@ -1718,7 +1722,7 @@ def feature(name="SpaceAssembler"):
 
 
 def form_class(fields, forward=None, forward_vector=None, name="Form", **attributes):
-    """A subclass of SpaceAssembler with the class attribute ``fields`` (section 2.1) and the given
+    """A subclass of SpaceAssembler with the class attribute ``fields`` and the given
     integrands, plain functions whose first parameter is ``self``; ``attributes`` become class
     attributes (``complex_basis``, ``__post_init__``, ...)."""
     namespace = dict(attributes)
@@ -1731,7 +1735,7 @@ def form_class(fields, forward=None, forward_vector=None, name="Form", **attribu
 
 
 def sfield(trial, test, components=None):
-    """SpaceField(trial, test[, components]) (section 2.1)."""
+    """SpaceField(trial, test[, components])."""
     F = feature("SpaceField")
     return F(trial, test) if components is None else F(trial, test, components=components)
 
@@ -1752,8 +1756,8 @@ def own_rule_for(D, degree):
 
 
 def library_rule(D, order):
-    """(xi, w) of Element.get_quadrature(order) in float64: the rule of V.evaluator(order) (3.4 of
-    the foundation design), hence of an assembler of that quadrature order."""
+    """(xi, w) of Element.get_quadrature(order) in float64: the rule of V.evaluator(order),
+    hence of an assembler of that quadrature order."""
     w, xi = cell_class(D).get_quadrature(order, DT)
     return xi.detach().clone(), w.detach().clone()
 
@@ -1779,7 +1783,7 @@ def tables(mesh, family, degree, rule, points=None, custom=None):
     """My own tables of a space at the points xi of ``rule = (xi, w)`` in every cell, float64 on the
     CPU, with the geometry of ``points`` (default mesh.points): x [E, Q, D], JxW [E, Q] =
     w_q |det J_K|, value [E, Q, nb, *value_shape] and der [E, Q, nb, *derivative_shape], the mapped
-    reference bases of section 3.2 (reference_tabulate; Whitney / RT / nodal Lagrange / DG)."""
+    reference bases (reference_tabulate; Whitney / RT / nodal Lagrange / DG)."""
     xi, w = rule
     geom = Geometry(mesh, points=points)
     x, J = geom.map(xi)
@@ -1790,7 +1794,7 @@ def tables(mesh, family, degree, rule, points=None, custom=None):
 
 def point_data_tables(mesh, values, rule, points=None):
     """Point data [n_points, *S] interpolated with the geometry basis (the nodal Lagrange basis of
-    the mesh order, at the mesh nodes; section 2.2) at the points of ``rule``, with my own geometry:
+    the mesh order, at the mesh nodes) at the points of ``rule``, with my own geometry:
     value [E, Q, *S] and its physical gradient [E, Q, *S, D]."""
     et = mesh.default_element_type
     t = tables(mesh, "Lagrange", element_type2order[et], rule, points=points)
@@ -1814,8 +1818,8 @@ def field_tables(table, u, cell_dofs):
 # the dense reference assembler
 # --------------------------------------------------------------------------------------
 def lift(cell_dofs, components):
-    """[E, nb * c]: the global DOFs of a field with c components, node-major (section 2.1:
-    dof = scalar_dof * c + k), local position i * c + k."""
+    """[E, nb * c]: the global DOFs of a field with c components, node-major
+    (dof = scalar_dof * c + k), local position i * c + k."""
     cd = torch.as_tensor(cell_dofs).detach().cpu().long()
     if components == 1:
         return cd
@@ -1859,7 +1863,7 @@ def dense(K):
 
 
 def field_offsets(order, sizes):
-    """{name: offset}: fields laid out one after the other in ``order`` (section 2.4)."""
+    """{name: offset}: fields laid out one after the other in ``order``."""
     out, total = {}, 0
     for name in order:
         out[name] = total
@@ -1895,7 +1899,7 @@ def block_vector(order, sizes, segments):
 
 
 def asymmetry(A):
-    """||A - A^T|| / ||A|| of a dense square matrix (the controls of the orientation tests, test 21)."""
+    """||A - A^T|| / ||A|| of a dense square matrix (the controls of the orientation tests)."""
     A = torch.as_tensor(A)
     return float((A - A.transpose(0, 1)).abs().max() / A.abs().max())
 
@@ -1967,7 +1971,7 @@ def interior_vertex_count(mesh):
 
 def cavity_eigenvalues(D, count):
     """The first ``count`` Maxwell eigenvalues of the unit square / cube with perfectly conducting
-    walls, in units of pi^2, with multiplicity (validation catalog G-1, G-2): m^2 + n^2 for
+    walls, in units of pi^2, with multiplicity: m^2 + n^2 for
     (m, n) != 0 in 2-D; m^2 + n^2 + l^2 with at least two non-zero indices in 3-D, twice when all
     three are non-zero."""
     values = []
@@ -1982,11 +1986,11 @@ def cavity_eigenvalues(D, count):
 
 
 # --------------------------------------------------------------------------------------
-# manufactured solutions (tests 4 and 6)
+# manufactured solutions
 # --------------------------------------------------------------------------------------
 class MaxwellSolution:
     """curl curl E + E = f with E = (sin pi y, sin pi x) in 2-D and (sin pi y, sin pi z, sin pi x)
-    in 3-D (validation catalog M-1, kappa = pi): curl curl E = pi^2 E, so f = (1 + pi^2) E; the
+    in 3-D (kappa = pi): curl curl E = pi^2 E, so f = (1 + pi^2) E; the
     2-D curl is the scalar pi cos pi x - pi cos pi y, the 3-D one -pi (cos pi z, cos pi x, cos pi y)."""
 
     def __init__(self, D):
@@ -2059,12 +2063,12 @@ class MixedPoissonSolution:
 
 
 # ======================================================================================
-# unit 3: the assembler of boundary-facet forms (facet-forms design, draft 3)
+# the assembler of boundary-facet forms
 # ======================================================================================
 def _find_facet_assembler():
     """(SpaceFacetAssembler, None), or (None, None) while the feature does not exist, or (None, error).
 
-    Section 4 of the facet design puts the feature in ``tensormesh/space/facet_assembler.py``. An
+    The feature lives in ``tensormesh/space/facet_assembler.py``. An
     ImportError of ``from tensormesh.space import SpaceFacetAssembler`` while that file does not exist
     means "not implemented yet"; with the file present it is the feature's failure, kept to fail every
     test that asks for the feature. Any other exception propagates (collection error)."""
@@ -2086,7 +2090,7 @@ needs_facet = pytest.mark.skipif(
 
 
 def facet_feature():
-    """``SpaceFacetAssembler`` from tensormesh.space (section 2 of the facet design). A facet assembler
+    """``SpaceFacetAssembler`` from tensormesh.space. A facet assembler
     module that exists but does not import fails the test; it never skips."""
     if _FACET_ERROR is not None:
         pytest.fail("tensormesh/space/facet_assembler.py exists, but SpaceFacetAssembler cannot be imported: %r"
@@ -2135,7 +2139,7 @@ def facet_geometry(mesh, facets, rule, points=None):
     my own geometry of ``points`` (default mesh.points), float64 on the CPU:
 
     * cells [F]: the cell behind each facet (facet_cells[:, 0]); xi [F, Q, D]: its matching mesh
-      reference points (facet_xi of facet_embed[:, 0], section 3.4 of the foundation design);
+      reference points (facet_xi of facet_embed[:, 0]);
       x [F, Q, D] = F_K(xi) and J [F, Q, D, D] = DF_K(xi) from my own geometry map;
     * N [F, Q, D]: the canonical normal from the facet's own nodes at r_q (the curved edge / face);
       FxW [F, Q] = w_q |N_c| (the surface measure of the curved facet);
@@ -2167,7 +2171,7 @@ def facet_geometry(mesh, facets, rule, points=None):
 
 
 def facet_space_tables(mesh, family, degree, facets, rule, points=None, custom=None, geometry=None):
-    """facet_geometry plus my own mapped basis (section 3.2 of the foundation design) of the cell behind
+    """facet_geometry plus my own mapped basis of the cell behind
     each facet at its matching points: value [F, Q, nb, *value_shape], der [F, Q, nb, *derivative_shape]
     (reference_tabulate: Whitney / RT in the sorted frame, nodal Lagrange / DG in the mesh frame)."""
     geo = facet_geometry(mesh, facets, rule, points) if geometry is None else geometry
@@ -2178,7 +2182,7 @@ def facet_space_tables(mesh, family, degree, facets, rule, points=None, custom=N
 
 
 def facet_point_data(mesh, values, facets, rule, points=None):
-    """Point data [n_points, *S] at the facet points (section 2.2 of the facet design): interpolated
+    """Point data [n_points, *S] at the facet points: interpolated
     with the geometry basis (nodal Lagrange of the mesh order at the mesh nodes) of the cell behind each
     facet, value [F, Q, *S]; its gradient with that cell's mesh-frame Jacobian, [F, Q, *S, D]."""
     et = mesh.default_element_type
@@ -2207,7 +2211,7 @@ def facet_field(table, u, cell_dofs, cells):
 
 
 def tangential(n, E):
-    """The tangential trace of section 1 of the facet design over the last axis: n[0] E[1] - n[1] E[0]
+    """The tangential trace over the last axis: n[0] E[1] - n[1] E[0]
     in 2-D (scalar), n x E in 3-D; n broadcasts against E."""
     n = n.to(torch.promote_types(n.dtype, E.dtype))
     E = E.to(n.dtype)
@@ -2233,14 +2237,14 @@ def facet_place_vector(local, dofs, cells, n):
 
 def facet_and_cell_measures(mesh, facets):
     """(|f|, |K_f|) of the given facets: my own facet measures (curved facets included) and the measure
-    of the cell behind each facet (cell_volumes) -- the ingredients of the Nitsche penalty of section 9.6."""
+    of the cell behind each facet (cell_volumes) -- the ingredients of a Nitsche penalty."""
     facets = torch.as_tensor(facets).cpu().long()
     cells = mesh.entities.facet_cells.cpu()[facets, 0]
     return facet_measures(mesh)[facets], cell_volumes(mesh)[cells]
 
 
 # --------------------------------------------------------------------------------------
-# domains with known boundaries: parallelotopes (test 6) and rotated boxes (tests 9, 10)
+# domains with known boundaries: parallelotopes and rotated boxes
 # --------------------------------------------------------------------------------------
 def parallelotope_faces(A, sizes):
     """The faces of the parallelotope {A s : 0 <= s_i <= sizes_i} (in 2-D its edges), as a list of
@@ -2307,15 +2311,15 @@ def boundary_facets_where(mesh, predicate, Q=None, b=None):
 
 
 # ======================================================================================
-# unit 4: ready-made electromagnetic forms, wave ports, the waveguide example (em-slice design, draft 3)
+# ready-made electromagnetic forms, wave ports, the waveguide example
 # ======================================================================================
-C0 = 299_792_458.0          # the speed of light in m/s, exactly (constraint 5)
+C0 = 299_792_458.0          # the speed of light in m/s, exactly
 
 
 def _find_em():
     """(WavePort, None), or (None, None) while the feature does not exist, or (None, error).
 
-    Section 4 of the em-slice design puts the feature in ``tensormesh/space/forms.py`` and ``ports.py``. An
+    The feature lives in ``tensormesh/space/forms.py`` and ``ports.py``. An
     ImportError of ``from tensormesh.space import WavePort`` while neither file exists means "not implemented
     yet"; with one of them present it is the feature's failure, kept to fail every test that asks for the
     feature. Any other exception propagates (collection error)."""
@@ -2337,7 +2341,7 @@ needs_em = pytest.mark.skipif(
 
 
 def em(name):
-    """An export of unit 4 from tensormesh.space (section 2: tangential, CurlCurl, VectorMass, TimeHarmonicMaxwell,
+    """An electromagnetic export of tensormesh.space (tangential, CurlCurl, VectorMass, TimeHarmonicMaxwell,
     TangentialMass, FacetLoad, WavePort, rectangular_te). A missing export next to an existing ports.py / forms.py,
     or a module that does not import, fails the test; it never skips."""
     if _EM_ERROR is not None:
@@ -2385,7 +2389,7 @@ def tangential_components(n, E):
 
 
 # --------------------------------------------------------------------------------------
-# the TE_mn profile of a rectangle (section 2.2, item 10.8)
+# the TE_mn profile of a rectangle
 # --------------------------------------------------------------------------------------
 def te_profile(m, n, corner, u, v):
     """My own TE_mn profile of the rectangle with one corner at ``corner`` and edge vectors u, v (orthogonal):
@@ -2393,7 +2397,7 @@ def te_profile(m, n, corner, u, v):
 
         e = (n/b) cos(m pi s/a) sin(n pi t/b) u^ - (m/a) sin(m pi s/a) cos(n pi t/b) v^
 
-    (the sign and scale of section 2.2, normative by item 10.8; re-derived: e is proportional to z^ x grad_t psi
+    (the sign and scale of rectangular_te; re-derived: e is proportional to z^ x grad_t psi
     for the potential psi = cos(m pi s/a) cos(n pi t/b), divided by pi), and kc = sqrt((m pi/a)^2 + (n pi/b)^2).
     Returns (e, kc, (corner, u^, v^, a, b)); e(x [..., 3]) is computed in the dtype and on the device of x and is
     differentiable in x."""
@@ -2427,7 +2431,7 @@ def plane_fd(e, x, uh, vh, h):
 
 
 # --------------------------------------------------------------------------------------
-# S-parameters of a rectangular guide with a dielectric plug (section 2.4, section 3 items 3 and 4)
+# S-parameters of a rectangular guide with a dielectric plug
 # --------------------------------------------------------------------------------------
 def _eps_complex(eps_r):
     """eps_r as a complex128 tensor: a tensor keeps its graph, a Python number keeps double precision."""
@@ -2440,7 +2444,7 @@ def plug_sparams(a, L, freqs, eps_r=1.0, plug=None):
     """My own S11, S21 (complex128 [n]) of the TE10 mode at the port planes z = 0 and z = L of a guide of width a,
     empty or with a plug of relative permittivity eps_r in z1 < z < z2, time convention e^{+i omega t}.
 
-    Derived for these tests (it agrees with section 2.4 and both reviews): TE impedance omega mu / beta, so
+    Derived for these tests: TE impedance omega mu / beta, so
     Gamma = (beta1 - beta2) / (beta1 + beta2) for E; the slab between the planes gives R = Gamma (1 - P^2) /
     (1 - Gamma^2 P^2) at z1 and T = P (1 - Gamma^2) / (1 - Gamma^2 P^2) from z1 to z2, P = e^{-i beta2 d}; the
     planes shift by e^{-2 i beta1 z1} (reflection, there and back over z1) and e^{-i beta1 (L - d)} (the empty
@@ -2497,9 +2501,9 @@ def power(S11, S21):
 # my dense reference of the wave port, and selections by coordinates
 # --------------------------------------------------------------------------------------
 def port_reference(mesh, cell_dofs, n_dofs, facets, mode, order=2, points=None, degree=1):
-    """The port vector c and norm m of section 2.2 from my dense reference on facets: at the library facet rule
+    """The port vector c and norm m of a wave port from my dense reference on facets: at the library facet rule
     of ``order`` with my own facet geometry (points, curved measure, outward normal) of ``points`` and my own
-    N1curl basis of ``degree`` (the Whitney forms at degree 1, unit 6 above) of the cell behind each facet,
+    N1curl basis of ``degree`` (the Whitney forms at degree 1) of the cell behind each facet,
     c_i = sum FxW (n x e) . (n x phi_i) (2-D: the products of the scalar traces), placed with ``cell_dofs`` into
     [n_dofs], and m = sum FxW |n x e|^2. ``mode``: a callable evaluated at my facet points [F, Q, D], or a tensor
     [F, Q, D] (its values used as given)."""
@@ -2521,7 +2525,7 @@ def port_reference(mesh, cell_dofs, n_dofs, facets, mode, order=2, points=None, 
 
 
 def projection_norm(T, c, free):
-    """m_P = c_F^T T_FF^-1 c_F of unit 8.0 (the norm of the discrete mode a port's source launches) by a dense
+    """m_P = c_F^T T_FF^-1 c_F (the norm of the discrete mode a port's source launches) by a dense
     solve in float64: ``T`` a SparseMatrix or a dense [N, N] port operator, ``c`` [N] the port vector, ``free`` a
     bool mask [N] of the port's free DOFs."""
     T = T if isinstance(T, torch.Tensor) else dense(T)
@@ -2559,7 +2563,7 @@ def plug_cells(mesh, z1, z2, L, axis=2):
 
 
 # --------------------------------------------------------------------------------------
-# the two-port pipeline of section 2.3 with hand-made integrands (discrete reference)
+# the two-port pipeline with hand-made integrands (discrete reference)
 # --------------------------------------------------------------------------------------
 def _curlcurl(self, curlE, curlF):
     return (curlE * curlF).sum()
@@ -2574,12 +2578,12 @@ def _port_readout(self, F, n, ep):
 
 
 def two_port_hand_made(mesh, port1, port2, walls, mode, k0s, gammas, eps_cell=None, mass_scale=1.0, degree=1):
-    """The two-port problem of section 2.3 written with hand-made integrands on the real assemblers of units 2
-    and 3 (tested there), N1curl of ``degree`` (default 1, the lowest order), every quadrature order the default
+    """The two-port problem written with hand-made integrands on the real SpaceAssembler and SpaceFacetAssembler
+    (tested there), N1curl of ``degree`` (default 1, the lowest order), every quadrature order the default
     of its assembler (max(1, 2 degree)): S = int curl E . curl F; M = int eps E . F with eps per cell
     (element_data; 1 without eps_cell) times mass_scale; T_p = int_p (n x E) . (n x F) on the tensors of S;
     c_p = int_p (n x e) . (n x F) with e = mode at the facet assembler's points; m_p = c_F^T T_FF^-1 c_F, the norm
-    of the discrete mode the source launches (unit 8.0), by a dense solve on the port's free DOFs F (those on the
+    of the discrete mode the source launches, by a dense solve on the port's free DOFs F (those on the
     closure of its facets, boundary_mask, minus those of the walls); tangential E zero on the walls (Condenser with
     zero values). For each (k0, gamma): A = S - k0^2 M + gamma (T_1 + T_2), b = 2 gamma c_1 (unit incident
     amplitude), S11 = (E . c_1) / m_1 - 1, S21 = (E . c_2) / sqrt(m_1 m_2) (E is zero on the walls, so E . c =
@@ -2617,11 +2621,11 @@ def two_port_hand_made(mesh, port1, port2, walls, mode, k0s, gammas, eps_cell=No
 
 
 def hand_made_sweep(mesh, a, b, L, freqs, eps_r=1.0, plug=None, degree=1):
-    """solve_sweep of section 2.4 written by hand: the box [0, a] x [0, b] x [0, L] of ``mesh``, ports z = 0 and
+    """solve_sweep of the example written by hand: the box [0, a] x [0, b] x [0, L] of ``mesh``, ports z = 0 and
     z = L and walls selected by coordinates (guide_facets, not the side sets of the mesh), my own TE10 profile
     (te_profile with corner 0, u = a x^, v = b y^) at both ports, gamma = i beta1 with beta1 = sqrt(k0^2 -
     (pi/a)^2), eps_r on the cells of plug_cells (1 elsewhere; not used without a plug); N1curl of ``degree`` with
-    the default quadrature orders (unit 6, item 9.4)."""
+    the default quadrature orders."""
     f = torch.as_tensor(freqs, dtype=DT).reshape(-1)
     k0s = (2 * math.pi * f / C0).tolist()
     kc = math.pi / a
@@ -2669,7 +2673,7 @@ def kuhn_box(xs, ys, zs, seed=None):
 
 
 def box_counts(a, b, L, n, planes=()):
-    """(nx, ny, z-planes) of box_mesh by the formulas of 2.4 and item 10.6: nx = n, ny = max(1, round(b n / a)),
+    """(nx, ny, z-planes) of box_mesh: nx = n, ny = max(1, round(b n / a)),
     every interval of length l between consecutive planes divided into max(1, round(l n / a)) equal layers."""
     bounds = [0.0] + sorted(float(z) for z in planes) + [float(L)]
     zs = [0.0]
@@ -2680,7 +2684,7 @@ def box_counts(a, b, L, n, planes=()):
 
 
 # ======================================================================================
-# unit 5: load, the transpose of evaluation (DG design, section 2.1)
+# load, the transpose of evaluation
 # ======================================================================================
 def dense_load(tables, cell_dofs, n_dofs, value=None, derivative=None):
     """The transpose of evaluation from my own mapped tables, no weight, no conjugation:
@@ -2730,15 +2734,15 @@ def side_full_tables(mesh, family, degree, facets, side, order, points=None):
 
 
 # ======================================================================================
-# unit 6: Nedelec (first kind) and Raviart-Thomas elements of degree 1 to 4 (high-order design, draft 3)
+# Nedelec (first kind) and Raviart-Thomas elements of degree 1 to 4
 # ======================================================================================
-#: the degrees of section 1 (degree 1 is the lowest order) and the two families
+#: the degrees (degree 1 is the lowest order) and the two families
 HO_DEGREES = (1, 2, 3, 4)
 HO_FAMILIES = ("N1curl", "RT")
 
 
 def ho_available():
-    """The guard of the unit-6 tests: whether get_family("N1curl").supports(Triangle, 2) holds (False without
+    """The guard of the high-order tests: whether get_family("N1curl").supports(Triangle, 2) holds (False without
     tensormesh.space). Any exception propagates, so that a test module that asks fails to collect instead of
     skipping."""
     if tm_space is None:
@@ -2747,14 +2751,14 @@ def ho_available():
 
 
 def ho_dimension(family, D, k):
-    """dim R_k ("N1curl") or dim D_k ("RT") of section 2.1."""
+    """dim R_k ("N1curl") or dim D_k ("RT")."""
     if D == 2:
         return k * (k + 2)
     return k * (k + 2) * (k + 3) // 2 if family == "N1curl" else k * (k + 1) * (k + 3) // 2
 
 
 def ho_dofs_per_entity(family, D, k):
-    """The table of section 2.2: DOFs per vertex, edge, (face,) cell."""
+    """DOFs per vertex, edge, (face,) cell."""
     if family == "N1curl":
         return (0, k, k * (k - 1)) if D == 2 else (0, k, k * (k - 1), k * (k - 1) * (k - 2) // 2)
     return (0, k, k * (k - 1)) if D == 2 else (0, 0, k * (k + 1) // 2, k * (k - 1) * (k + 1) // 2)
@@ -2766,12 +2770,12 @@ def ho_local_counts(D):
 
 
 # --------------------------------------------------------------------------------------
-# the scalar test bases of 2.3 / 9.1
+# the scalar test bases
 # --------------------------------------------------------------------------------------
 def moment_exponents(d, m):
-    """The exponents (alpha_1, ..., alpha_d) of the monomials r^alpha of P_m on the unit d-simplex in the order of
-    2.3: ascending total degree, within a degree descending lexicographic order of the tuple (2-D: 1; r1, r2;
-    r1^2, r1 r2, r2^2; ...). Empty for m < 0."""
+    """The exponents (alpha_1, ..., alpha_d) of the monomials r^alpha of P_m on the unit d-simplex in ascending
+    total degree, within a degree in descending lexicographic order of the tuple (2-D: 1; r1, r2; r1^2, r1 r2,
+    r2^2; ...). Empty for m < 0."""
     out = []
     for t in range(m + 1):
         out += sorted((a for a in itertools.product(range(t + 1), repeat=d) if sum(a) == t), reverse=True)
@@ -2800,7 +2804,7 @@ def power_table(r, exps):
 
 
 class OrthoBasis:
-    """q_0, q_1, ... of P_m on the unit d-simplex (2.3, 9.1): the Gram-Schmidt orthonormalisation of the monomials of
+    """q_0, q_1, ... of P_m on the unit d-simplex: the Gram-Schmidt orthonormalisation of the monomials of
     moment_exponents(d, m) under <p, q> = d! int p q, each q_j with a positive coefficient on its own monomial.
     Done in exact rational arithmetic (exact Gram matrix of the monomials, Fractions); only the final division of
     each q_j by its norm sqrt(<p_j, p_j>) is in float64, so every coefficient is correctly rounded to a few ulp.
@@ -2843,7 +2847,7 @@ def ortho_basis(d, m):
 
 
 # --------------------------------------------------------------------------------------
-# my functionals of 2.3 on the sorted reference cell
+# my functionals on the sorted reference cell
 # --------------------------------------------------------------------------------------
 def ho_entities(family, D, k):
     """The entities carrying DOFs, in the order of the protocol (entity dimension; edges in the order of
@@ -2882,7 +2886,7 @@ def entity_map(D, verts):
 
 
 def canonical_normal(Je):
-    """N_c of 2.3 from J_e = dx/dr [..., D, D - 1]: (t_2, -t_1) with t = dx/dr in 2-D, dx/dr1 x dx/dr2 in 3-D."""
+    """N_c from J_e = dx/dr [..., D, D - 1]: (t_2, -t_1) with t = dx/dr in 2-D, dx/dr1 x dx/dr2 in 3-D."""
     if Je.shape[-2] == 2:
         t = Je[..., 0]
         return torch.stack([t[..., 1], -t[..., 0]], -1)
@@ -2901,7 +2905,7 @@ def adjugate_matrix(J):
 
 
 def ho_dual(family, D, k, n=None):
-    """My functionals of 2.3 in the format of the protocol's dual(): one entry per entity dimension, None or
+    """My functionals in the format of the protocol's dual(): one entry per entity dimension, None or
     (r [Q, d], W [n_d, Q, *shape]) with W[j, q, i'] = w_q q_s(r_q) delta_{i i'} for j = s c + i (the scalar
     W[s, q] = w_q q_s(r_q) on the facets of RT); my own rules (n points per direction, default k + 3, exact for
     the products of degree <= 2k - 1 on the reference cell) and my own test bases."""
@@ -2923,7 +2927,7 @@ def ho_dual(family, D, k, n=None):
 def apply_dual(family, D, dual, fields):
     """[N, M]: the functionals given in the format of dual() (points r [Q, d] in the canonical parameters of an
     entity, weights W [n_d, Q, *shape]) applied on every entity of the sorted reference cell -- protocol order,
-    the reference entity tables, canonical parametrisations (entity_map), the pull-backs of 2.3 with J~ = I:
+    the reference entity tables, canonical parametrisations (entity_map), the pull-backs with J~ = I:
     J_e^T g (N1curl), N_c . g (RT facets), adj(I) g = g (RT cell) -- to the M functions fields(eta [Q, D]) ->
     [Q, M, D]."""
     rows = []
@@ -2979,7 +2983,7 @@ def bary_powers(eta, betas):
 
 
 def span_bary(family, D, k, eta):
-    """My spanning set of 5 (test 1): mu^beta (|beta| = k - 1) times the Whitney 1-forms mu_a grad mu_b - mu_b grad
+    """My spanning set: mu^beta (|beta| = k - 1) times the Whitney 1-forms mu_a grad mu_b - mu_b grad
     mu_a of the reference edges (N1curl) or times the lowest-order RT functions eta - v_m (RT). Returns the values
     [P, M, D] and the derivative: curl(f w) = grad f x w + f 2 grad mu_a x grad mu_b ([P, M, 3]; the scalar 2-D
     curl [P, M]), div(f (eta - v_m)) = grad f . (eta - v_m) + D f ([P, M])."""
@@ -3007,7 +3011,7 @@ def span_bary(family, D, k, eta):
 
 
 def span_monomial(family, D, k, eta):
-    """The spanning set of the intended construction of 2.4, for the self-tests: eta^alpha e_i (|alpha| <= k - 1),
+    """The monomial spanning set, for the self-tests: eta^alpha e_i (|alpha| <= k - 1),
     and rot(eta) q = (-eta_2, eta_1) q (2-D N1curl), eta x (q e_i) (3-D N1curl), eta q (RT), q = eta^alpha with
     |alpha| = k - 1. Values [P, M, D] and the derivative as in span_bary."""
     eta = torch.as_tensor(eta).to(DT)
@@ -3042,8 +3046,8 @@ def span_monomial(family, D, k, eta):
 
 
 class HOBasis:
-    """My dual basis of "N1curl" / "RT" of degree k on the sorted reference cell (2.3, 2.4): the functions of my
-    spanning set (``spanning="bary"``: span_bary; ``"monomial"``: span_monomial, the construction of 2.4)
+    """My dual basis of "N1curl" / "RT" of degree k on the sorted reference cell: the functions of my
+    spanning set (``spanning="bary"``: span_bary; ``"monomial"``: span_monomial)
     combined with the minimum-norm right inverse C = A^+ of the matrix A [N, M] of my functionals (apply_dual of
     ho_dual), so that my functional i of basis function j is delta_ij. tabulate(eta [P, D]) -> {"value": [P, nb,
     D], "curl": [P, nb] (2-D) / [P, nb, 3] (3-D) or "div": [P, nb]}, in the order of the protocol."""
@@ -3111,7 +3115,7 @@ def fd5_jacobian(values, eta, h):
 
 
 def ho_reference_tabulate(family, D, k, eta):
-    """My basis at reference points: the closed forms of 3.3 (foundation design: whitney_ref, rt_ref) at degree 1,
+    """My basis at reference points: the closed forms (whitney_ref, rt_ref) at degree 1,
     my HOBasis above."""
     eta = torch.as_tensor(eta).to(DT)
     if k == 1:
@@ -3121,7 +3125,7 @@ def ho_reference_tabulate(family, D, k, eta):
 
 
 def mapped_ho(geom, xi, family, k, cells=None):
-    """Section 3.2 of the foundation design with my basis of degree k (ho_basis): covariant phi = J~^{-T} phi^,
+    """The Piola maps with my basis of degree k (ho_basis): covariant phi = J~^{-T} phi^,
     curl = J~ curl^ / det J~ (3-D), curl^ / det J~ (2-D); contravariant phi = J~ phi^ / det J~, div = div^ / det J~;
     eta = sigma^{-1}(xi), J~ = J_K D sigma, signed determinants. xi [P, D] (shared) or [C, P, D] (per cell)."""
     D = geom.D
@@ -3194,7 +3198,7 @@ def ho_cell_dofs(mesh, family, k):
 
 def own_dofs(mesh, family, k, g, n=None, points=None):
     """My own DOF vector of the interpolant of g (x [N, D] -> [N, D], real) on a straight or curved mesh: every
-    functional of 2.3 on its physical entity -- an edge through its own nodes (edge_curve: canonical direction,
+    functional on its physical entity -- an edge through its own nodes (edge_curve: canonical direction,
     t = dx/dr, N_c = (t_2, -t_1) for the 2-D facets of RT), a face through its own nodes (face_surface: canonical
     parameters, J_f^T g for N1curl, (dx/dr1 x dx/dr2) . g for RT), a cell through my geometry map in its sorted
     frame (J~^T g for N1curl, adj(J~) g for RT, at sigma(eta)) -- with my test bases and my own rules (n points
@@ -3370,7 +3374,7 @@ class SmoothField:
 
 
 # --------------------------------------------------------------------------------------
-# meshes of unit 6
+# meshes of the high-order tests
 # --------------------------------------------------------------------------------------
 def relative_positions(mesh):
     """(ranks [F, 2], signs [E]): for every interior facet the rank (0 .. D), among the corners of the cell sorted
@@ -3437,9 +3441,9 @@ def single_cell_mesh(D, seed, curved=True, eps=None):
     return Mesh(meshio.Mesh(points=points, cells=[(ELEMENT_TYPE[D, 2], ids[None, :].astype(np.int64))]))
 
 
-#: the conformity meshes of unit 6 (test 3): global vertex ids randomly permuted, every relative position of a
+#: the conformity meshes of the high-order tests: global vertex ids randomly permuted, every relative position of a
 #: shared facet and both signs of det J~ present (random_id_mesh); "ho-tet-small" and "ho-tet10c" are the tiny meshes
-#: of item 9.7 for k = 4 in 3-D (48 tetrahedra each)
+#: for k = 4 in 3-D (48 tetrahedra each)
 BUILDERS.update({
     "ho-tri": (lambda: random_id_mesh(2, (4, 3), 1, seed=700), (2, 1, False)),
     "ho-tri6c": (lambda: random_id_mesh(2, (4, 3), 2, seed=710, curved=True), (2, 2, True)),

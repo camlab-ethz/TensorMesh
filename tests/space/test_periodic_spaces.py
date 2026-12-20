@@ -1,12 +1,10 @@
-"""Tests of tensormesh.space on periodic meshes (unit 7a): traces, N1curl / RT, registered families.
+"""Tests of tensormesh.space on periodic meshes: traces, N1curl / RT, registered families.
 
-Specification: ``periodic-topology-design.md`` (draft 4), sections 2.3 (what follows downstream), 3.2
-(traces), 3.4 (N1curl / RT) and 4 items 4 and 5, with sections 7 and 8. Written from the specification:
-the plus-side positions come from the plus cell's own nodes (my geometry map, my canonical embedding from
-the representatives), the DOFs of a field from my own functionals on the quotient entities (evaluated in
-the entity's first cell), the numbering from my brute-force entities, the bases from my own reference
-(``tests/space/_reference.py``, re-oriented in the frame sorted by representatives). Meshes are built
-from connectivity (no gmsh) and made periodic with ``make_periodic``.
+Written from the mathematics: the plus-side positions come from the plus cell's own nodes (my geometry
+map, my canonical embedding from the representatives), the DOFs of a field from my own functionals on the
+quotient entities (evaluated in the entity's first cell), the numbering from my brute-force entities, the
+bases from my own reference (``tests/space/_reference.py``, re-oriented in the frame sorted by
+representatives). Meshes are built from connectivity (no gmsh) and made periodic with ``make_periodic``.
 
 While ``tensormesh.Mesh`` has no ``make_periodic`` every test here skips with a reason that starts with
 "feature not implemented yet:".
@@ -143,7 +141,7 @@ def my_cell_dofs(Q, rep, corners, family, k):
 
 
 def my_tabulate(b, rep, family, k, xi, cells):
-    """The mapped basis of 'N1curl' / 'RT' of degree k (section 3.2 of the foundation design) in the frame
+    """The mapped basis of 'N1curl' / 'RT' of degree k (identity / Piola maps) in the frame
     sorted by representatives, my geometry: xi [C, P, D] mesh reference points of the cells [C]."""
     D = b.D
     geo = P.GeometryMap(D, b.order)
@@ -170,7 +168,7 @@ def my_tabulate(b, rep, family, k, xi, cells):
 
 
 def my_dofs(b, rep, Q, family, k, g, n_rule=None):
-    """My DOFs of a field g (x [N, D] -> [N, D]) by the functionals of 2.3 (high-order design) on the
+    """My DOFs of a field g (x [N, D] -> [N, D]) by my moment functionals on the
     quotient entities, each evaluated in the entity's first cell (Q.edge_cell, Q.facet_cells[:, 0]) along
     its canonical frame (representatives ascending), with my geometry and my own rules."""
     D = b.D
@@ -258,7 +256,7 @@ def periodic_field(lengths):
 
 
 # ======================================================================================
-# self-tests of my references against the unit-6 reference on plain meshes (no feature needed)
+# self-tests of my references against the high-order reference on plain meshes (no feature needed)
 # ======================================================================================
 def as_built(mesh):
     et = mesh.default_element_type
@@ -290,7 +288,7 @@ def test_reference_my_space_references_on_plain_meshes(fixture, family, k):
 
 
 # ======================================================================================
-# traces on periodic facets (3.2)
+# traces on periodic facets
 # ======================================================================================
 @pytest.mark.parametrize("name", ["tri-xy", "tri6-xy-curved", "tri10-x-curved", "tet-xyz", "tet10-yz-curved",
                                   "tet20-xy"])
@@ -353,7 +351,7 @@ def test_trace_on_ordinary_interior_facets_of_a_periodic_mesh(name):
 
 
 # ======================================================================================
-# N1curl / RT (3.4): DOF counts, numbering, jumps, interpolation
+# N1curl / RT: DOF counts, numbering, jumps, interpolation
 # ======================================================================================
 CASES_2D = [(f, k) for f in ("N1curl", "RT") for k in (1, 2, 3)]
 CASES_3D = [(f, k) for f in ("N1curl", "RT") for k in (1, 2)]
@@ -424,7 +422,7 @@ def test_jumps_vanish_on_periodic_facets(name, family, k):
 def test_interpolation_dofs_against_my_functionals(name, family, k):
     """V.interpolate of a linear field that is not periodic equals my functionals evaluated in the first
     cell of every entity along its canonical frame (representatives ascending): this pins the orientation
-    of every edge and face touching a glued side (2.3; the representative comparison of
+    of every edge and face touching a glued side (the representative comparison of
     _embedding_groups for the edges of tetrahedra)."""
     b, rep, T = periodic_mesh(name)
     Q = quotient(b, rep)
@@ -508,7 +506,7 @@ def test_interpolation_converges_for_smooth_periodic_fields(D, name, family, k):
 
 
 # ======================================================================================
-# the kernel of curl-curl on fully periodic meshes (3.4)
+# the kernel of curl-curl on fully periodic meshes
 # ======================================================================================
 def _curlcurl_kernel(b, rep, k):
     Q = quotient(b, rep)

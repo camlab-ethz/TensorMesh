@@ -1,11 +1,10 @@
 """Tests of ``SpaceEvaluator`` and ``FunctionSpace.tabulate``.
 
-Specification: the first half of section 3.4 (evaluators), the ``tabulate`` contract of 3.3
-and the maps of 3.2 of the foundation design (draft 5); from section 6 tests 8, 6b
-(evaluation part), 15, 16, 17 and 18 (evaluator parts) and 19, plus the defaults and error
-cases of 3.4. Every expected value comes from ``_reference.py`` (my own geometry, mapped
-reference bases, quadrature) or, where the specification asks for it (test 15), from
-TensorMesh's existing ``Transformation``.
+The evaluators, the ``tabulate`` contract and the identity / Piola maps: the lowest-order spaces
+reproduce their fields, exact interpolants, Lagrange against ``Transformation``, basis requests,
+batches and complex DOF vectors, derivatives, precision, defaults and error cases. Every expected
+value comes from ``_reference.py`` (my own geometry, mapped reference bases, quadrature) or, where
+a test says so, from TensorMesh's existing ``Transformation``.
 
 Skipped as a whole while ``tensormesh.space`` does not exist.
 """
@@ -125,9 +124,9 @@ def test_tabulate_follows_the_current_mesh_points(name, family):
 
 
 # ======================================================================================
-# test 8: the lowest-order spaces reproduce their fields; test 6b: exact interpolants
+# the lowest-order spaces reproduce their fields; exact interpolants
 # ======================================================================================
-# catches (test 8): a wrong reference point of the sorted-frame value tables (the derivative
+# catches: a wrong reference point of the sorted-frame value tables (the derivative
 # tables of the lowest order are constant and hide it, hence non-constant fields), the
 # transposed Jacobian, the unsigned determinant, the 2-D curl sign
 @pytest.mark.parametrize("name", R.STRAIGHT_2D + R.STRAIGHT_3D)
@@ -153,7 +152,7 @@ def test_n1curl_interpolation_reproduces_its_space(name, order):
     close(curl, expected, what="N1curl curl = 2b")
 
 
-# catches (test 8): RT value tables at the wrong reference point, the outward-normal sign,
+# catches: RT value tables at the wrong reference point, the outward-normal sign,
 # |det| instead of det J~, the transposed Jacobian in the contravariant map
 @pytest.mark.parametrize("name", R.STRAIGHT_2D + R.STRAIGHT_3D)
 @pytest.mark.parametrize("order", [2, 3])
@@ -174,7 +173,7 @@ def test_rt_interpolation_reproduces_its_space(name, order):
     close(ev.div(u), torch.full(x.shape[:2], D * c, dtype=DT), what="RT div = D c")
 
 
-# catches (test 6b): Lagrange of a degree other than the mesh order (lagrange_dofmap: P2 on
+# catches: Lagrange of a degree other than the mesh order (lagrange_dofmap: P2 on
 # tetrahedra, P3 on triangles) and DG of degrees 1 and 2 whose interpolants of polynomials of
 # that degree are not exact in ev.value and ev.grad
 @pytest.mark.parametrize("name, family, degree", [
@@ -194,7 +193,7 @@ def test_lagrange_and_dg_interpolants_are_exact(name, family, degree):
 
 
 # ======================================================================================
-# test 15: Lagrange against Transformation, DG0, missing derivatives
+# Lagrange against Transformation, DG0, missing derivatives
 # ======================================================================================
 # catches: mesh-order Lagrange evaluation that does not reproduce Transformation (shape_val,
 # shape_grad, JxW) point by point -- other quadrature rule, float32 tables, untransposed J
@@ -252,7 +251,7 @@ def test_only_the_family_derivative_exists(name, family, degree):
 
 
 # ======================================================================================
-# test 16: basis, slicing, contraction, tabulate at the quadrature points
+# basis, slicing, contraction, tabulate at the quadrature points
 # ======================================================================================
 # catches: ev.basis(index) that ignores or mis-slices index (cell_perm not sliced with the
 # cells), wrong keys or shapes, ev.value / derivative that are not the contraction of the
@@ -289,7 +288,7 @@ def test_basis_slicing_and_contraction(name, family, degree):
 
 
 # ======================================================================================
-# test 17: batches and complex DOF vectors
+# batches and complex DOF vectors
 # ======================================================================================
 # catches: leading batch dimensions mishandled (wrong broadcasting against the cells, only
 # one batch dimension supported), complex u whose imaginary part is dropped or mixed
@@ -319,7 +318,7 @@ def test_batched_and_complex_dofs(name, family, degree):
 
 
 # ======================================================================================
-# test 18: derivatives with respect to u and to the points
+# derivatives with respect to u and to the points
 # ======================================================================================
 FD_CASES = [(n, f) for n in ("small-tri", "small-tri6c", "small-tet", "small-tet10c") for f in ("N1curl", "RT")]
 
@@ -335,7 +334,7 @@ def _loss_factory(ev, V, u0, gen):
     return loss
 
 
-# catches (test 18): wrong or missing derivatives with respect to the points (geometry
+# catches: wrong or missing derivatives with respect to the points (geometry
 # cached across update_points, detached Jacobians or determinants, Piola factors without
 # autograd) and with respect to u, compared with central differences along random directions
 @pytest.mark.parametrize("name, family", FD_CASES)
@@ -363,7 +362,7 @@ def test_gradients_match_finite_differences(name, family):
             assert abs(float(fd) - float(ad)) <= tol, "d/d%s: autograd %.12e, finite differences %.12e" % (what, ad, fd)
 
 
-# catches (test 18): geometry cached while the points require grad, so that a second
+# catches: geometry cached while the points require grad, so that a second
 # backward through a new expression fails ("backward through the graph a second time") or
 # gives other gradients
 @pytest.mark.parametrize("name, family", FD_CASES)
@@ -384,7 +383,7 @@ def test_second_backward_with_points_that_require_grad(name, family):
     close(p.grad, first, what="second backward")
 
 
-# catches (test 18): update_points with points that do not require grad leaving the
+# catches: update_points with points that do not require grad leaving the
 # geometry or the values of the old points (stale caches); the result must equal an
 # evaluator built from scratch on a mesh with those points
 @pytest.mark.parametrize("name, family", FD_CASES)
@@ -406,14 +405,14 @@ def test_update_points_changes_the_results(name, family):
 
 
 # ======================================================================================
-# test 19: precision and dtype
+# precision and dtype
 # ======================================================================================
 PRECISION_CASES = [("small-tri6c", "N1curl", 1), ("small-tri6c", "RT", 1), ("small-tri6c", "Lagrange", 2),
                    ("small-tet10c", "N1curl", 1), ("small-tet10c", "RT", 1), ("small-tet10c", "DG", 2),
                    ("small-tet10c", "Lagrange", 1)]
 
 
-# catches (test 19): reference tables kept as module buffers (or rebuilt from the points
+# catches: reference tables kept as module buffers (or rebuilt from the points
 # dtype) that a float32 round trip truncates, and float32 geometry or tables cached before the
 # round trip and widened instead of recomputed: after ev.float() (geometry, a derivative and
 # the basis read, hence cached, in float32); ev.double(); ev.update_points(points64)
@@ -440,7 +439,7 @@ def test_float_round_trip_keeps_float64_precision(name, family, degree):
         close(b[key], b64[key], what="basis %s" % key, **tight)
 
 
-# catches (test 19): a complex cast of the evaluator that makes the geometry complex (or
+# catches: a complex cast of the evaluator that makes the geometry complex (or
 # breaks the evaluation of complex u)
 @pytest.mark.parametrize("name, family, degree", PRECISION_CASES)
 def test_complex_cast_keeps_the_geometry_real(name, family, degree):
@@ -456,7 +455,7 @@ def test_complex_cast_keeps_the_geometry_real(name, family, degree):
     close(deriv(ev, V, uc), deriv(ev64, V, uc), what="complex derivative after the cast")
 
 
-# catches (3.4): u of another dtype not promoted with the evaluator's (float32 u on a float64
+# catches: u of another dtype not promoted with the evaluator's (float32 u on a float64
 # evaluator truncating the result, complex64 u giving complex64, float64 u on a float32
 # evaluator giving float32)
 @pytest.mark.parametrize("name, family, degree", [("small-tri6c", "N1curl", 1), ("small-tet10c", "RT", 1),
@@ -481,9 +480,9 @@ def test_dtype_of_u_is_promoted_with_the_evaluator(name, family, degree):
 
 
 # ======================================================================================
-# error cases of 3.4, tabulate on float32 meshes
+# error cases, tabulate on float32 meshes
 # ======================================================================================
-# catches (3.4): out-of-range indices of basis / tabulate accepted or wrapped around
+# catches: out-of-range indices of basis / tabulate accepted or wrapped around
 # (negative ones included: IndexError), boolean or floating indices accepted as masks or
 # truncated (TypeError)
 @pytest.mark.parametrize("name, family, degree", [("tri", "N1curl", 1), ("tet10c", "RT", 1), ("tet", "Lagrange", 2),
@@ -506,7 +505,7 @@ def test_index_errors_of_basis_and_tabulate(name, family, degree):
             V.tabulate(xi, bad)
 
 
-# catches (3.4): update_points accepting integer points (TypeError) or points of the wrong
+# catches: update_points accepting integer points (TypeError) or points of the wrong
 # shape (ValueError: another number of points or of coordinates, a flattened tensor)
 @pytest.mark.parametrize("name, family", [("small-tri6c", "N1curl"), ("small-tet10c", "RT"), ("small-tet", "Lagrange")])
 def test_update_points_errors(name, family):
@@ -522,7 +521,7 @@ def test_update_points_errors(name, family):
             ev.update_points(bad)
 
 
-# catches (3.3): tabulate on a float32 mesh that does not return float32 or is not accurate
+# catches: tabulate on a float32 mesh that does not return float32 or is not accurate
 # to float32 precision (tables or geometry evaluated in another precision and cast badly)
 @pytest.mark.parametrize("name, family, degree", [("tri6c", "N1curl", 1), ("tet10c", "RT", 1), ("tet", "Lagrange", 2),
                                                   ("tri", "DG", 1)])

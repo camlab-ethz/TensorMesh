@@ -1,10 +1,9 @@
-"""Test 7 of section 5 of the high-order design (unit 6, draft 3; sections 1 to 4 and 9 normative, items 2.5 and 9.7):
-everything generic at k = 2, 3 -- the evaluators and ``tabulate`` against my mapped tables, ``boundary_dofs`` and
+"""Everything generic at k = 2, 3 -- the evaluators and ``tabulate`` against my mapped tables, ``boundary_dofs`` and
 ``layout.boundary_mask`` (the closure of facets with several DOFs per edge and face), ``SpaceFacetAssembler``,
 ``WavePort``, ``load`` as the transpose of evaluation, ``batch_size`` equal to unchunked, gradients with respect to the
 points and the DOF vector against finite differences (evaluators, ``SpaceAssembler``, ``WavePort``), a first use under
 ``torch.inference_mode`` in a fresh process followed by autograd, casts, devices (CUDA-guarded), the default quadrature
-orders of 2.5.
+orders.
 
 Every expected value comes from ``_reference.py`` (my own mapped tables, geometry, facet geometry, closure, port
 reference, dense load), from finite differences or from the transpose identity. Skipped with "feature not implemented
@@ -79,9 +78,9 @@ def volume_form(V):
 
 
 # ======================================================================================
-# defaults (2.5), evaluators, tabulate, traces
+# defaults, evaluators, tabulate, traces
 # ======================================================================================
-# catches (2.5): default quadrature orders that do not follow the degree, or a default cell rule with a negative
+# catches: default quadrature orders that do not follow the degree, or a default cell rule with a negative
 # weight -- FunctionSpace.evaluator() and .trace() default to max(2, 2k), the volume and facet assemblers and WavePort
 # to max(1, 2 max degree) = 2k, each raised to the lowest order whose rule has only positive weights: the cell rule on
 # tetrahedra at k = 2 is that of order 5 (the order-4 rule has a negative weight), the triangle and facet rules of
@@ -103,7 +102,7 @@ def test_default_quadrature_orders(name, family, k, cell_order):
         assert port.quadrature_order == 2 * k
 
 
-# catches (constraint 2, test 7): evaluators and tabulate that do not map the high-order reference tables correctly in
+# catches: evaluators and tabulate that do not map the high-order reference tables correctly in
 # every sorted frame -- fold_sorted applied to several DOFs per entity, cell_perm groups, the Piola maps on curved
 # cells with both orientations: ev.basis, ev.value, the derivative, ev.x and ev.JxW at order 2k, and V.tabulate at
 # arbitrary points of chosen cells, against my own mapped tables and geometry
@@ -135,7 +134,7 @@ def test_evaluator_and_tabulate_against_my_tables(name, family, k):
     assert tuple(empty["value"].shape) == (4, 0, V.nb, D)
 
 
-# catches (constraint 2, test 7): traces of the high-order spaces taken from the wrong table row (facet_sorted_local)
+# catches: traces of the high-order spaces taken from the wrong table row (facet_sorted_local)
 # or mapped with the wrong Jacobian on either side: tr.basis(side) on interior facets (both sides) and boundary
 # facets (minus side) against my mapped tables at the matching points
 @pytest.mark.parametrize("name, family, k", CASES)
@@ -174,7 +173,7 @@ def expected_closure_mask(mesh, family, k, facets):
     return mask
 
 
-# catches (test 7): boundary DOFs of the closure that miss the second or third DOF of an edge or face, take face DOFs
+# catches: boundary DOFs of the closure that miss the second or third DOF of an edge or face, take face DOFs
 # of N1curl only through the edges, select an interior entity whose vertices all lie on the boundary, or a
 # layout.boundary_mask that is not V.boundary_dofs at the field's offset: every boundary facet, a side set, and a
 # mixed list of interior and boundary facet ids, against my closure; control: interior entities with all vertices on
@@ -244,7 +243,7 @@ def my_facet_matrix(mesh, family, k, V, facets, order):
     return R.facet_place(local, V.cell_dofs, V.cell_dofs, t["cells"], (V.n_dofs, V.n_dofs)), t
 
 
-# catches (test 7): SpaceFacetAssembler at k >= 2 -- traces of the wrong cell or table row, the facet measure, the
+# catches: SpaceFacetAssembler at k >= 2 -- traces of the wrong cell or table row, the facet measure, the
 # outward normal, misplaced DOFs: the tangential (N1curl) / normal (RT) mass on a side set and on shuffled boundary
 # facet ids, and a facet load, against my dense reference on facets at the default order 2k
 @pytest.mark.parametrize("name, family, k", CASES)
@@ -278,9 +277,9 @@ def smooth_mode(D, seed):
     return e
 
 
-# catches (test 7): WavePort at k >= 2 -- its vector and norms (n x e tested with n x phi_i) of the wrong trace, rule
+# catches: WavePort at k >= 2 -- its vector and norms (n x e tested with n x phi_i) of the wrong trace, rule
 # or measure, an operator that is not the tangential mass, a facet rule that does not follow the degree: against my
-# port reference with my N1curl basis of degree k at the order 2k, and my facet matrix (unit 8.0: the norm of the
+# port reference with my N1curl basis of degree k at the order 2k, and my facet matrix (the norm of the
 # launched discrete mode is c_F^T T_FF^-1 c_F of my facet matrix, every DOF on the closure of the facets free here)
 @pytest.mark.parametrize("name, k", [("tri", 2), ("tri6c", 3), ("tet", 2), ("tet10c", 2), ("tet10c", 3)])
 def test_wave_port_against_my_reference(name, k):
@@ -302,7 +301,7 @@ def test_wave_port_against_my_reference(name, k):
 # ======================================================================================
 # load
 # ======================================================================================
-# catches (test 7): load at k >= 2 that is not the transpose of evaluation -- a pull-back of the wrong orientation,
+# catches: load at k >= 2 that is not the transpose of evaluation -- a pull-back of the wrong orientation,
 # the table of another cell group, misplaced DOFs: on cells, ev.load(value=, derivative=) against my dense transpose of
 # my tables and the transpose identity with ev.value / derivative; on facets (both sides, repeats), tr.load
 CASES_LOAD = [("tri", "N1curl", 3), ("tri6c", "RT", 2), ("tet", "RT", 3), ("tet10c", "N1curl", 2), ("tet10c", "RT", 2)]
@@ -337,7 +336,7 @@ def test_load_is_the_transpose_of_evaluation(name, family, k):
 # ======================================================================================
 # batch_size, gradients
 # ======================================================================================
-# catches (test 7): chunked assembly at k >= 2 that differs from the unchunked one (chunks of cells mapped with the
+# catches: chunked assembly at k >= 2 that differs from the unchunked one (chunks of cells mapped with the
 # tables of other cells, a lost last chunk): batch_size = 7 equals -1 for the matrix and for a vector
 @pytest.mark.parametrize("name, family, k", SOME)
 def test_batch_size_equals_unchunked(name, family, k):
@@ -356,7 +355,7 @@ def directional(fn, p0, d, h=1e-6):
     return (float(fn(p0 + h * d)) - float(fn(p0 - h * d))) / (2 * h)
 
 
-# catches (test 7, item 9.7): evaluators, SpaceAssembler and WavePort at k >= 2 that are not differentiable with respect
+# catches: evaluators, SpaceAssembler and WavePort at k >= 2 that are not differentiable with respect
 # to the points and the DOF vector, or whose gradients are wrong (tables or geometry detached, a Jacobian that does not
 # follow the points): autograd against central finite differences (step 1e-6; tolerance 1e-6 relative)
 @pytest.mark.parametrize("name, family, k", [("tri6c", "N1curl", 2), ("tet10c", "RT", 2), ("tet", "N1curl", 3)])
@@ -407,7 +406,7 @@ def test_gradients_with_respect_to_points_and_dofs(name, family, k):
 # ======================================================================================
 # casts, inference mode, devices
 # ======================================================================================
-# catches (test 7): casts of an evaluator at k >= 2 that degrade the float64 reference tables, or complex DOF vectors
+# catches: casts of an evaluator at k >= 2 that degrade the float64 reference tables, or complex DOF vectors
 # handled wrongly: a float32 copy agrees with float64 to single precision; back in float64 with the full points, to
 # round-off; value / derivative of a complex vector equal the real and imaginary parts evaluated separately
 @pytest.mark.parametrize("name, family, k", SOME)
@@ -506,7 +505,7 @@ print("OK")
 '''
 
 
-# catches (2.4, items 9.7, test 7): caches of the families poisoned by a first use under torch.inference_mode (the
+# catches: caches of the families poisoned by a first use under torch.inference_mode (the
 # coefficient matrices or the dual rules built in the caller's mode and handed out later, which autograd then
 # rejects): in a fresh process -- the caches are per process and the earlier tests warm them -- tabulate and
 # interpolate under inference mode first, for both families, 2-D and 3-D, k = 2, 3; then outside it dual() and
@@ -535,7 +534,7 @@ def test_first_use_under_inference_mode_in_a_fresh_process(tmp_path):
                                                                                             probes["control"])
 
 
-# catches (test 7): evaluators, traces and assemblers at k >= 2 that do not work on CUDA or differ there from the CPU
+# catches: evaluators, traces and assemblers at k >= 2 that do not work on CUDA or differ there from the CPU
 # beyond round-off (tables copied in another dtype, a device mismatch in the cell groups)
 @needs_cuda
 @pytest.mark.parametrize("name, family, k", [("tri6c", "N1curl", 3), ("tet10c", "RT", 2), ("tet", "N1curl", 2)])

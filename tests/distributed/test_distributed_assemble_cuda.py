@@ -2,9 +2,9 @@
 
 Mirror of :file:`test_distributed_assemble.py` but with ``backend="nccl"``
 and CUDA devices. ``pytestmark`` skips the whole module on machines
-without 2+ visible GPUs, so CI / Mac / single-card tb16 see green
-"skipped" while the autodl 2× A100 box (or any multi-GPU node) actually
-runs these.
+without 2+ visible GPUs, so CI, a laptop or a single-GPU machine see
+green "skipped" while a node with two or more GPUs (two A100s, for
+example) runs these.
 
 The Gloo-CPU tests already cover the data-flow correctness; this file
 is the canary for NCCL-specific footguns (P2P ordering, allreduce
