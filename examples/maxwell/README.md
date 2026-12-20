@@ -496,3 +496,109 @@ at degree 2 on \(10^6\) tetrahedra (6.4 million DOFs, 2.8e8 non-zeros) it
 takes 13.4 s and 0.37 s, 15 GB and 39 GB. These degree-2 figures were
 measured with the order-4 rule (\(Q = 11\)), the default before the
 order-5 rule, whose 15 points scale the values a chunk holds by 15/11.
+
+# Continuous S-parameters of Numerical Port Modes
+
+`port_mode_phase.py` follows the S-parameters of numerical port modes
+(`port_modes`, experimental) along a parameter sweep and a frequency sweep,
+once with the default modes and once with the modes of every point aligned
+to those of the previous point, `port_modes(..., reference=previous)`.
+
+## Problem
+
+`port_modes` computes the modes of a port as eigenvectors \(x_k\), each
+fixed up to a factor; by default its largest transverse DOF is 1. The
+S-parameters use \(x_k/\sqrt{N_k}\) with \(N_k=x_k^\top r_k\), so the factor
+changes them only by signs \(\sigma_k=\pm1\), \(S_{lk}\to\sigma_l\sigma_k
+S_{lk}\). Those signs are not continuous: where the largest DOF of a mode
+ties in magnitude with another DOF of the opposite sign (mirror images in a
+symmetric cross-section), an arbitrarily small change of a parameter flips
+the mode. Where two modes cross in \(\operatorname{Re}\beta^2\), the listing
+swaps them, and with them two rows and columns of S. No normalisation
+computed from the modes at one point alone avoids this everywhere: a real
+eigenvector carried around a degeneracy in a plane of two parameters comes
+back with the opposite sign (G. Herzberg and H. C. Longuet-Higgins, Discuss.
+Faraday Soc. 35, 77–82, 1963). A sweep, though, is a path. Given the modes
+of the previous point as `reference=`, `port_modes` keeps the reference's
+order (the modes matched by their overlap in the inner product of the port
+operator) and scales every simple mode to \(|N_k|=1\) with the sign that
+follows the reference.
+
+The guide is \([0,2]\times[0,1]\times[0,0.5]\) (`structured_box`,
+\(4\times2\times2\) cells) with perfectly conducting side walls,
+\(\mu=1\), five modes on each of the ports \(z=0\) and \(z=0.5\), and the
+zero remainder of `MultiModeWavePort`; the permittivity is set per cell, by
+its centroid:
+
+| sweep | \(\varepsilon\) | swept |
+|---|---|---|
+| parameter | \(1+\delta\,((x-1)+0.4\,(y-0.5))\) where \(z<0.25\), 1 elsewhere | \(\delta\) from \(+10^{-7}\) to \(-10^{-7}\) at \(k_0=4.75\) |
+| frequency | 4 where \(\lvert x-1\rvert<0.5\), 1 elsewhere | \(k_0\) from 2.9 to 4.5 |
+
+At \(\delta=0\) the guide is empty and its cross-section is symmetric under
+the half-turn \((x,y)\mapsto(2-x,1-y)\), which maps every DOF of a port to
+one of the same magnitude: the default signs of modes 2, 4 and 5 of the port
+\(z=0\) differ between \(\delta>0\) and \(\delta<0\). The load of the
+frequency sweep keeps that symmetry, so the largest DOFs tie at every
+\(k_0\) and the default signs follow the round-off of the eigensolver; at
+degree 1, modes 2 and 3 (of opposite symmetry) cross near \(k_0=3.6\). All
+ten modes propagate at every point of both sweeps.
+
+## Run
+
+```bash
+python examples/maxwell/port_mode_phase.py      # degrees 1 and 2, four refinements, one step at up to 257 points
+python examples/maxwell/port_mode_phase.py --degrees 1 --delta-points 41 --freq-points 65 --refinements 2
+```
+
+`main(degrees, delta_points, freq_points, refinements, halvings)` runs each
+sweep at `delta_points` (`freq_points`) points and again with the step
+halved, `refinements − 1` times, and prints, for the default and the aligned
+modes, the largest change of S between neighbouring points, the number of
+steps where an entry changes sign (it turns by more than about 150 degrees
+in one step, from a modulus of at least 0.01) and the number of steps where
+the default listing changes order. Then it sweeps one step of the finest
+sweep on its own, at 3, 5, 9, ..., \(2^{\text{halvings}}+1\) points: with
+the default modes the step of the largest sign change, with the aligned
+modes the step of the largest change. It also checks, at every point, that
+the aligned S is the default one up to signs and the order (the same
+\(|S|\)), with the same reciprocity \(\max|S-S^\top|\) and unitarity
+\(\max|S^{\mathsf H}S-I|\).
+
+## Output
+
+With the defaults, about ten minutes on one core of an AMD EPYC 7763
+(float64, torch 2.10). The largest change of S between neighbouring points,
+then the number of steps where an entry changes sign:
+
+| sweep, degree | points | default | aligned |
+|---|---|---|---|
+| \(\delta\), 1 | 21, 41, 81, 161 | 1.985 at each; 1 | 2.70e-7, 1.35e-7, 6.75e-8, 3.37e-8; 0 |
+| \(\delta\), 2 | 21, 41, 81, 161 | 2.000 at each; 1 | 4.69e-5, 2.34e-5, 1.17e-5, 5.86e-6; 0 |
+| \(k_0\), 1 | 33, 65, 129, 257 | 1.02, 1.21, 1.27, 1.30; 25, 42, 93, 189 | 0.794, 0.776, 0.560, 0.472; 5, 2, 1, 0 |
+| \(k_0\), 2 | 33, 65, 129, 257 | 0.107, 0.135, 0.148, 0.452; 23, 46, 88, 189 | 0.107, 0.135, 0.148, 0.452; 2, 3, 3, 2 |
+
+At degree 1 the default listing changes order once in the frequency sweep
+(modes 2 and 3 cross); the aligned listing keeps it. One step of the finest
+sweep, swept on its own at 3, 5, 9, ..., 257 points (largest change of S):
+
+| sweep, degree | default, at its largest sign change | aligned, at its largest change |
+|---|---|---|
+| \(\delta\), 1 | 1.985 at each | 1.69e-8, halving to 1.32e-10 |
+| \(\delta\), 2 | 2.000 at each | 2.93e-6, halving to 2.34e-8 |
+| \(k_0\), 1 | 1.29 to 1.32 | 0.353, halving to 3.25e-3 |
+| \(k_0\), 2 | 0.39 to 0.56 | 0.50, 0.62, 0.83, 0.73, then halving from 0.433 to 0.0622 |
+
+A jump of the default S stays however small the step. The aligned S changes
+by the step times its derivative. In the frequency sweep that derivative is
+large in places: the modes beyond the five listed see the zero remainder,
+so those that propagate are trapped between the ports, and S varies fast
+near their resonances and where one of them reaches its cut-off. The largest
+aligned steps lie at the cut-off of the seventh mode near \(k_0=3.247\)
+(degree 1) and at a resonance near \(k_0=3.93\) (degree 2). Those entries do
+not depend on the signs, so the default sweep has the same largest change
+at degree 2, and there an entry can turn by more than 150 degrees in a step
+of the aligned sweep too. Zoomed in, the change halves once the step
+resolves the feature. At every point, \(|S|\) of the aligned modes equals
+that of the default ones (reordered) to 3e-12, and both are symmetric and
+unitary to 2.1e-10.
