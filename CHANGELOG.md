@@ -32,6 +32,7 @@ upgrading.
 - `VTKHDFWriter` writes a time series to one VTKHDF file: the mesh once, then the point, cell and field data of every `write_step`. A file is valid up to its last complete step, and `mode="a"` continues it; `locking=False` lets ParaView open a run in progress. `VTKHDFReader` reads steps and arrays one at a time (`point_data`, `cell_data`, `field_data`, `read_step`), also from `UnstructuredGrid` files written by VTK or ParaView. ([#110])
 - Quadrature-point data in VTKHDF files: `VTKHDFWriter(..., quadrature=assembler)` and `write_step(..., quadrature_data=...)` store tensors of shape `[n_element, n_quadrature, ...]` on a cloud of the quadrature points, a second dataset of the file that ParaView shows next to the mesh. `VTKHDFReader.quadrature_data` returns them in the form the assemblers take, and `check_quadrature` raises when an assembler uses another quadrature rule than the file. `cell_average=True` also writes cell averages. ([#110])
 - Partitioned VTKHDF files: `partition=` (cell labels, the submeshes of `partition_mesh`, or a `DistributedMesh`) writes the mesh as VTK partitions; the reader merges them back into the original mesh, and `read_pieces` returns them one by one. ([#110])
+- `ConservationLaw.scaled_jacobian` in `tensormesh.dg` (experimental): `min det J / max det J` per cell, sampled on a lattice of points, 1 on straight cells and not positive on folded ones. A law with viscous terms (a viscous flux or `shock_capturing`) on a curved mesh now issues one `RuntimeWarning` when a cell is below `ConservationLaw.distortion_warning = 0.3`; results do not change. On curved cells the BR2 viscous operator is not symmetric. For the heat equation at degree 3, one quadratic triangle at 0.081 has a stable operator, but an SSPRK3 step at `time_step` amplifies by 5.37. One at 0.005 has an eigenvalue with real part 2.6e4. In 332 measured cases (curved meshes and degrees 1 to 4) the default step was stable whenever the smallest value was at least 0.3 (`examples/fluid/dg_navier_stokes/curved_cells.py`). The documentation of `viscous_penalty` and `time_step` now says that the threshold `η > D + 1` holds on straight cells only and that the step is a heuristic. ([#129])
 
 ### Changed
 
@@ -226,3 +227,4 @@ First public release, as `tensormesh-fem` on PyPI (import name `tensormesh`).
 [#123]: https://github.com/camlab-ethz/TensorMesh/pull/123
 [#122]: https://github.com/camlab-ethz/TensorMesh/pull/122
 [#120]: https://github.com/camlab-ethz/TensorMesh/pull/120
+[#129]: https://github.com/camlab-ethz/TensorMesh/pull/129

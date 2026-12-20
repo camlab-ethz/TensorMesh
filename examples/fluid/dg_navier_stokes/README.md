@@ -240,8 +240,10 @@ What the 332 cases with unfolded cells show:
   0.48), and the stable `cfl` falls faster with the distortion the higher
   the degree. A law with viscous terms therefore warns when a cell is below
   `distortion_warning = 0.3`.
-- On the most distorted cells (`B`, `b = 0.99`: 0.005 and 0.02) the operator
-  has eigenvalues with a positive real part: no step is stable.
+- On the most distorted cells (`B`, `b = 0.99`) the operator has eigenvalues
+  with a positive real part, so that no step is stable: on the single cell
+  (0.005) for $p = 1$ to 4, on the patch (0.02) for $p = 1, 2$. At
+  $p = 3, 4$ the patch is stable below `cfl` 0.085 and 0.05.
 - Twice the penalty lowers the stable `cfl` by up to 14 %, and both
   quadrature orders raised by 6 change it by −2 % to +6 %: neither brings an
   unstable default step back, and on the most distorted cells they give a

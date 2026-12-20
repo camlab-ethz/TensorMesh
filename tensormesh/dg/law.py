@@ -3203,12 +3203,15 @@ class ConservationLaw(nn.Module):
         0.3, and fell below the default 0.5 from 0.26 down (``p = 4``: 0.48
         at 0.26, 0.29 at 0.15, 0.05 at 0.02; lower degrees less); a law with
         viscous terms warns below :attr:`distortion_warning` ``= 0.3``. On
-        the most distorted cells (0.005 and 0.02) no step was stable (see the
-        notes on the liftings). Twice the penalty lowered the stable ``cfl``
-        by up to 14 % and both quadrature orders raised by 6 changed it by
-        −2 % to +6 %: neither brought any of the 45 unstable default steps
-        (of 332 cases) back to stability, and on the most distorted cells
-        they gave a stable step in some cases only (``cfl`` 0.085 to 0.345).
+        the most distorted cells the operator had eigenvalues with a
+        positive real part, so that no step was stable: on the single cell of
+        0.005 for ``p = 1`` to 4, on the patch of 0.02 for ``p = 1`` and 2
+        (see the notes on the liftings). Twice the penalty lowered the
+        stable ``cfl`` by up to 14 % and both quadrature orders raised by 6
+        changed it by −2 % to +6 %: neither brought any of the 45 unstable
+        default steps (of 332 cases) back to stability, and on the most
+        distorted cells they gave a stable step in some cases only (``cfl``
+        0.085 to 0.345).
         """
         viscous = self.has_viscous
         speeds = (not viscous or not self._has_physical_viscous()                # (shock capturing alone: inviscid)
