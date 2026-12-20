@@ -4,9 +4,11 @@ Builds ``discrete_gradient`` ("Lagrange" k -> "N1curl" k), ``discrete_curl`` ("N
 ``discrete_divergence`` ("RT" k -> "DG" k - 1) on structured meshes of the unit cube (``structured_box``,
 ``6 n^3`` tetrahedra) and reports, per map, the number of rows, columns and non-zeros, the time of the first
 call (which also tabulates the reference blocks of the degree, cached afterwards), the median time of the
-following calls, the storage of the matrix (values and int64 indices) and the peak memory above the
-spaces: on a GPU ``torch.cuda.max_memory_allocated``, on the CPU the growth of the peak resident set size
-of the process (each case runs in a fresh process). The function spaces are built before the timers start.
+following calls, the storage of the matrix (values and int64 indices) and the peak memory of the call
+above the memory in use before it (mesh and spaces): on a GPU from ``torch.cuda.max_memory_allocated``, on
+the CPU from the resident set size (on Linux its high-water mark, reset before the call; elsewhere the
+growth of the peak resident set size of the process). Each map runs in a fresh process, which builds the
+two function spaces before the timers start.
 
 Usage::
 
@@ -29,7 +31,24 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."
 import torch  # noqa: E402
 
 
+def _status_bytes(field):
+    with open("/proc/self/status") as handle:
+        for line in handle:
+            if line.startswith(field + ":"):
+                return int(line.split()[1]) * 1024
+    raise OSError(field)
+
+
+def _reset_peak_rss():
+    """Reset the high-water mark of the resident set size (Linux); returns the resident set size."""
+    with open("/proc/self/clear_refs", "w") as handle:
+        handle.write("5")
+    return _status_bytes("VmRSS")
+
+
 def _peak_rss_bytes():
+    if os.path.exists("/proc/self/status"):
+        return _status_bytes("VmHWM")
     peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
     return peak if sys.platform == "darwin" else peak * 1024          # bytes on macOS, KiB on Linux
 
@@ -39,45 +58,49 @@ def _sync(device):
         torch.cuda.synchronize(device)
 
 
-def run_case(n, degree, device, dtype, repeats, queue):
-    """One mesh and degree in a fresh process; puts a list of per-map records on the queue."""
+MAPS = {"G": ("discrete_gradient", "Lagrange", "N1curl", 0), "C": ("discrete_curl", "N1curl", "RT", 0),
+        "D": ("discrete_divergence", "RT", "DG", -1)}
+
+
+def run_case(n, degree, name, device, dtype, repeats, queue):
+    """One mesh, degree and map in a fresh process; puts the record on the queue."""
     try:
+        import tensormesh.space as space
         from tensormesh.mesh import structured_box
-        from tensormesh.space import FunctionSpace, discrete_curl, discrete_divergence, discrete_gradient
 
         device = torch.device(device)
+        fn, source_family, target_family, shift = MAPS[name]
+        fn = getattr(space, fn)
         mesh = structured_box((0, 0, 0), (1, 1, 1), cells=n).to(device=device, dtype=dtype)
-        V, W = FunctionSpace(mesh, "Lagrange", degree), FunctionSpace(mesh, "N1curl", degree)
-        Q, U = FunctionSpace(mesh, "RT", degree), FunctionSpace(mesh, "DG", degree - 1)
-        maps = (("G", discrete_gradient, V, W), ("C", discrete_curl, W, Q), ("D", discrete_divergence, Q, U))
-        records = []
-        for name, fn, source, target in maps:
-            _sync(device)
-            if device.type == "cuda":
-                torch.cuda.empty_cache()
-                base = torch.cuda.memory_allocated(device)
-                torch.cuda.reset_peak_memory_stats(device)
-            else:
+        source = space.FunctionSpace(mesh, source_family, degree)
+        target = space.FunctionSpace(mesh, target_family, degree + shift)
+        _sync(device)
+        if device.type == "cuda":
+            torch.cuda.empty_cache()
+            base = torch.cuda.memory_allocated(device)
+            torch.cuda.reset_peak_memory_stats(device)
+        else:
+            try:
+                base = _reset_peak_rss()
+            except OSError:
                 base = _peak_rss_bytes()
+        start = time.perf_counter()
+        A = fn(source, target)
+        _sync(device)
+        first = time.perf_counter() - start
+        peak = (torch.cuda.max_memory_allocated(device) if device.type == "cuda" else _peak_rss_bytes()) - base
+        times = []
+        for _ in range(repeats):
+            del A
             start = time.perf_counter()
             A = fn(source, target)
             _sync(device)
-            first = time.perf_counter() - start
-            peak = (torch.cuda.max_memory_allocated(device) if device.type == "cuda" else _peak_rss_bytes()) - base
-            times = []
-            for _ in range(repeats):
-                del A
-                start = time.perf_counter()
-                A = fn(source, target)
-                _sync(device)
-                times.append(time.perf_counter() - start)
-            storage = A.nnz * (A.values.element_size() + 2 * A.row_indices.element_size())
-            records.append(dict(n=n, cells=mesh.entities.n_cell, degree=degree, map=name, rows=A.shape[0],
-                                cols=A.shape[1], nnz=int(A.nnz), first_s=first,
-                                median_s=statistics.median(times) if times else first,
-                                storage_MB=storage / 2 ** 20, peak_MB=max(peak, 0) / 2 ** 20))
-            del A
-        queue.put(records)
+            times.append(time.perf_counter() - start)
+        storage = A.nnz * (A.values.element_size() + 2 * A.row_indices.element_size())
+        queue.put(dict(n=n, cells=mesh.entities.n_cell, degree=degree, map=name, rows=A.shape[0],
+                       cols=A.shape[1], nnz=int(A.nnz), first_s=first,
+                       median_s=statistics.median(times) if times else first,
+                       storage_MB=storage / 2 ** 20, peak_MB=max(peak, 0) / 2 ** 20))
     except Exception as error:                   # reported by the parent, which carries on with the next case
         queue.put(f"{type(error).__name__}: {error}")
 
@@ -104,20 +127,21 @@ def main(argv=None):
     results = []
     for n in args.n:
         for degree in args.degrees:
-            queue = context.Queue()
-            process = context.Process(target=run_case, args=(n, degree, args.device, dtype, args.repeats, queue))
-            process.start()
-            out = queue.get()
-            process.join()
-            if isinstance(out, str):
-                print(f"{n:4d} {'':8} {degree:2d}  failed: {out}")
-                results.append(dict(n=n, degree=degree, error=out))
-                continue
-            for r in out:
+            for name in MAPS:
+                queue = context.Queue()
+                process = context.Process(target=run_case,
+                                          args=(n, degree, name, args.device, dtype, args.repeats, queue))
+                process.start()
+                r = queue.get()
+                process.join()
+                if isinstance(r, str):
+                    print(f"{n:4d} {'':8} {degree:2d} {name:>3}  failed: {r}")
+                    results.append(dict(n=n, degree=degree, map=name, error=r))
+                    continue
                 print(f"{r['n']:4d} {r['cells']:8d} {r['degree']:2d} {r['map']:>3} {r['rows']:10d} {r['cols']:10d} "
                       f"{r['nnz']:11d} {r['first_s']:10.3f} {r['median_s']:10.3f} {r['storage_MB']:11.1f} "
                       f"{r['peak_MB']:9.1f}")
-            results.extend(out)
+                results.append(r)
     if args.json:
         with open(args.json, "w") as handle:
             json.dump(dict(device=args.device, hardware=hardware, dtype=args.dtype, torch=torch.__version__,

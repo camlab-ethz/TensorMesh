@@ -207,6 +207,13 @@ def _free(space, essential) -> torch.Tensor:
     return ~space.boundary_dofs(selector)
 
 
+def _cat(parts, dtype: torch.dtype, device) -> torch.Tensor:
+    """Concatenate and release the parts (one copy of the entries at a time)."""
+    out = torch.cat(parts) if parts else torch.zeros(0, dtype=dtype, device=device)
+    parts.clear()
+    return out
+
+
 def discrete_derivative(source, target, *, essential=None, dtype: Optional[torch.dtype] = None,
                         device=None) -> SparseMatrix:
     r"""The matrix of the derivative from ``source`` to ``target`` (experimental).
@@ -332,9 +339,7 @@ def discrete_derivative(source, target, *, essential=None, dtype: Optional[torch
                     scale = det[ent_cells.to(det.device)].to(device=device)
                     values.append((entries.to(scale.dtype)[None, :] / scale[:, None]).to(dtype).reshape(-1))
     n_rows, n_cols = target.n_dofs, source.n_dofs
-    row = torch.cat(rows) if rows else torch.zeros(0, dtype=torch.long, device=device)
-    col = torch.cat(cols) if cols else torch.zeros(0, dtype=torch.long, device=device)
-    val = torch.cat(values) if values else torch.zeros(0, dtype=dtype, device=device)
+    row, col, val = _cat(rows, torch.long, device), _cat(cols, torch.long, device), _cat(values, dtype, device)
     if essential is not None and essential is not False:
         free_rows = _free(target, essential).to(device)
         free_cols = _free(source, essential).to(device)
@@ -343,8 +348,18 @@ def discrete_derivative(source, target, *, essential=None, dtype: Optional[torch
         new_cols = torch.cumsum(free_cols.long(), 0) - 1
         row, col, val = new_rows[row[keep]], new_cols[col[keep]], val[keep]
         n_rows, n_cols = int(free_rows.sum()), int(free_cols.sum())
-    order = torch.argsort(row * max(n_cols, 1) + col)
-    return SparseMatrix(val[order], row[order], col[order], shape=(n_rows, n_cols))
+    # Sort by row and column (the pairs are distinct). The indices are read back from the sorted keys, which
+    # keeps the peak memory of the sort at about twice that of the result.
+    stride = max(n_cols, 1)
+    key = row * stride + col
+    del row, col
+    key, order = torch.sort(key)
+    val = val[order]
+    del order
+    row = torch.div(key, stride, rounding_mode="floor")
+    col = key - row * stride
+    del key
+    return SparseMatrix(val, row, col, shape=(n_rows, n_cols))
 
 
 def _named(name: str, expected: Tuple[str, ...]):
