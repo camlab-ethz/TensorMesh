@@ -487,12 +487,16 @@ pair of fields (at degree 2 \(Q = 15\) and \(n_b = 20\), about 48 kB in
 float64; at degree 3 \(Q = 24\), \(n_b = 45\), about 390 kB), so pass
 `batch_size` to `solve_sweep` on meshes beyond about \(10^5\) tetrahedra at
 degree 2 and \(10^4\) at degree 3. Curl-curl plus mass on a unit-cube mesh of
-\(10^5\) tetrahedra, on one GH200 GPU with chunks of 20,000 cells at degree 2
-and 2,000 at degree 3, takes 1.5 s and 7.6 s for the first assembly (index
-tensors and bilinearity probe included) and 0.04 s and 0.37 s for a repeated
-one, with 4.8 GB and 10.4 GB of GPU memory at the peak and 4.8 GB and 22 GB
-of host memory, which the index tensors take while they are built on the CPU;
-at degree 2 on \(10^6\) tetrahedra (6.4 million DOFs, 2.8e8 non-zeros) it
-takes 13.4 s and 0.37 s, 15 GB and 39 GB. These degree-2 figures were
-measured with the order-4 rule (\(Q = 11\)), the default before the
-order-5 rule, whose 15 points scale the values a chunk holds by 15/11.
+\(10^5\) tetrahedra, on one RTX PRO 6000 Blackwell GPU with chunks of 20,000
+cells at degree 2 and 2,000 at degree 3, takes 1.9 s and 8.9 s for the first
+assembly (index tensors and bilinearity probe included) and 0.095 s and
+0.58 s for a repeated one, with 6.2 GB and 9.8 GB of GPU memory at the peak
+and 5.2 GB and 22 GB of host memory, which the index tensors take while they
+are built on the CPU; at degree 2 on \(10^6\) tetrahedra (6.4 million DOFs,
+2.8e8 non-zeros) it takes 16.1 s and 0.90 s, 15.2 GB and 39 GB. With the
+order-4 rule (\(Q = 11\)) the repeated degree-2 assembly takes 0.068 s and
+0.64 s with 4.9 GB and 13.9 GB of GPU memory: the 15 points of the order-5
+rule cost about 40 % more time there, 10 to 28 % more GPU memory and 1 to 7 %
+more time in the first assembly. [`assembly_cost.py`](assembly_cost.py)
+measures these figures; they are for float64, PyTorch 2.10 with CUDA 12.8 and
+16 threads of an AMD EPYC 9654 CPU.
