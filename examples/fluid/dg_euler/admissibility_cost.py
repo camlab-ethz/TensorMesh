@@ -1,4 +1,4 @@
-r"""What the admissibility check costs: a step of SSPRK3 with and without it.
+r"""What the admissibility check and the positivity limiter cost: a step of SSPRK3 with and without them.
 
 The check (:meth:`ConservationLaw.check_admissible
 <tensormesh.dg.ConservationLaw.check_admissible>`) evaluates the density and
@@ -19,7 +19,13 @@ residual ``rhs``, one ``check_admissible``, ``time_step`` with and without
 its check, and a whole step (``time_step`` and an SSPRK3 step) without any
 check, with the check of ``time_step`` (the default) and with the stage hook
 as well; it prints the medians and the overheads relative to the step
-without any check. The state is the isentropic vortex of Shu (a smooth
+without any check. On triangles also one call of
+:meth:`PositivityLimiter.limit <tensormesh.dg.PositivityLimiter.limit>` and
+a step with :class:`~tensormesh.dg.PositivityLimiter` as the stage hook,
+without and with its check, of the length ``min(law.time_step,
+limiter.time_step)`` (the limiter evaluates the state at its points and
+computes its scaling on every cell, limited or not, so its cost does not
+depend on the state). The state is the isentropic vortex of Shu (a smooth
 admissible state), on the unit square (``n x n`` squares, two triangles
 each) or the unit cube (``n^3`` cubes, six tetrahedra each) with slip walls,
 ``float64``.
@@ -46,7 +52,8 @@ import torch
 sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), "../../..")))
 
 from tensormesh import Mesh                                                      # noqa: E402
-from tensormesh.dg import AdmissibilityCheck, ArtificialViscosity, CompressibleEuler  # noqa: E402
+from tensormesh.dg import (AdmissibilityCheck, ArtificialViscosity, CompressibleEuler,  # noqa: E402
+                           PositivityLimiter)
 from tensormesh.ode import SSPRK3                                                # noqa: E402
 from tensormesh.space import FunctionSpace                                       # noqa: E402
 
@@ -141,6 +148,18 @@ def case(dim: int, n: int, degree: int, av: bool, repeat: int, device: str) -> d
            "step_time_step_check": median_time(lambda: plain.step(t, u, float(law.time_step(u, t))), repeat,
                                                device),
            "step_hook": median_time(hooked_step, repeat, device)}
+    if dim == 2:                                         # the limiter: triangles only
+        bare = PositivityLimiter(law)
+        out["limit"] = median_time(lambda: bare.limit(u, t), repeat, device)
+        for name, limiter in (("step_limiter", PositivityLimiter(law)),
+                              ("step_limiter_check", PositivityLimiter(law, check=True))):
+            stepper = SSPRK3(lambda t, u: law.rhs(u, t), stage_hook=limiter)
+            state[name] = limiter(t, u)
+
+            def limited_step(name=name, limiter=limiter, stepper=stepper):
+                v = state[name]
+                state[name] = stepper.step(t, v, min(float(law.time_step(v, t)), float(limiter.time_step(v, t))))
+            out[name] = median_time(limited_step, repeat, device)
     assert dt > 0
     return out
 
@@ -150,16 +169,23 @@ def main(dims=(2, 3), degrees=(1, 2, 3), sizes=None, repeat=10, device="cpu") ->
     print(f"torch {torch.__version__}, {device}" + (f" ({torch.cuda.get_device_name()})" if device.startswith("cuda")
                                                      else f", {torch.get_num_threads()} threads") + ", float64")
     print("| D | cells | p | AV | DOFs | rhs (ms) | check (ms) | time_step: unchecked / checked (ms) | "
-          "step: unchecked / time_step check / + stage hook (ms) | overhead: time_step check / + hook |")
-    print("|---:|---:|---:|:---:|---:|---:|---:|---:|---:|---:|")
+          "step: unchecked / time_step check / + stage hook (ms) | overhead: time_step check / + hook | "
+          "limit (ms) | step + limiter: without / with check (ms) | overhead: limiter / + check |")
+    print("|---:|---:|---:|:---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|")
     for dim, degree, av in itertools.product(dims, degrees, (False, True)):
         r = case(dim, sizes[dim], degree, av, repeat, device)
         base = r["step_unchecked"]
-        print(f"| {dim} | {r['cells']} | {degree} | {'yes' if av else 'no'} | {r['dofs']} | {r['rhs']:.2f} | "
-              f"{r['check']:.2f} | {r['time_step_unchecked']:.2f} / {r['time_step']:.2f} | "
-              f"{base:.2f} / {r['step_time_step_check']:.2f} / {r['step_hook']:.2f} | "
-              f"{100 * (r['step_time_step_check'] / base - 1):+.1f} % / {100 * (r['step_hook'] / base - 1):+.1f} % |",
-              flush=True)
+        line = (f"| {dim} | {r['cells']} | {degree} | {'yes' if av else 'no'} | {r['dofs']} | {r['rhs']:.2f} | "
+                f"{r['check']:.2f} | {r['time_step_unchecked']:.2f} / {r['time_step']:.2f} | "
+                f"{base:.2f} / {r['step_time_step_check']:.2f} / {r['step_hook']:.2f} | "
+                f"{100 * (r['step_time_step_check'] / base - 1):+.1f} % / {100 * (r['step_hook'] / base - 1):+.1f} % |")
+        if dim == 2:
+            line += (f" {r['limit']:.2f} | {r['step_limiter']:.2f} / {r['step_limiter_check']:.2f} | "
+                     f"{100 * (r['step_limiter'] / base - 1):+.1f} % / "
+                     f"{100 * (r['step_limiter_check'] / base - 1):+.1f} % |")
+        else:
+            line += " | | |"
+        print(line, flush=True)
 
 
 if __name__ == "__main__":
