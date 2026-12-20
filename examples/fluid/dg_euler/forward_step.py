@@ -5,8 +5,9 @@ two-dimensional fluid flow with strong shocks*, J. Comput. Phys. 54 (1984)
 115–173): ``[0, 3] × [0, 1]`` with a step of height 0.2 from ``x = 0.6`` to
 the end, filled at ``t = 0`` with the uniform flow ``(ρ, v, p) = (1.4, (3, 0),
 1)`` of Mach 3 (``γ = 1.4``, sound speed 1), which also enters at the left
-end. The right end above the step is a supersonic outflow (the exterior state
-is the interior state), the other sides reflect (``"wall"``). A bow shock
+end. The right end above the step is an outflow (the exterior state is the
+interior state, and that of a wall at points of backflow, see
+:class:`StepFlow`), the other sides reflect (``"wall"``). A bow shock
 forms in front of the step, reflects off the top wall and the top of the
 step, and a Mach stem grows on the top wall; Woodward and Colella show the
 flow at ``t = 4``. The corner of the step is a singular point of the
@@ -102,14 +103,23 @@ def step_groups(mesh: Mesh) -> dict:
 
 
 class StepFlow(CompressibleEuler):
-    r"""``CompressibleEuler`` with a supersonic outflow: the group ``"outflow"`` takes the interior state outside.
+    r"""``CompressibleEuler`` with an outflow: the group ``"outflow"`` takes the interior state outside where the flow
+    leaves the domain, and the state of a wall where it enters (backflow).
 
-    Its entry in ``conditions`` is required by the constructor and not used.
+    The exact solution leaves through the right end at supersonic speed,
+    where the interior state is the exterior state. A numerical solution can
+    turn back at points of that end, near the top of the step, where the
+    interior state outside would let mass enter at a rate proportional to the
+    state of the cell itself, which grows without bound; the state of a wall
+    (the condition ``"wall"`` of the group, mirrored normal momentum) lets
+    nothing enter there. The flux is continuous where the normal velocity
+    changes sign.
     """
 
     def boundary_state(self, name, u, n, x, t):
         if name == "outflow":
-            return u
+            backflow = (u[..., 1:-1] * n).sum(-1, keepdim=True) < 0
+            return torch.where(backflow, super().boundary_state(name, u, n, x, t), u)
         return super().boundary_state(name, u, n, x, t)
 
 
