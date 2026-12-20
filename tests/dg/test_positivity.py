@@ -15,8 +15,12 @@
 * ``time_step``: the bound ``(2/3) ŵ_1 |K| / (|∂K| a_K)`` for a uniform flow.
 * Batches, gradients against finite differences (through the limiter and through a hooked step), the memo of the
   hook, curved cells (the curved mean), float32, errors, CUDA (guarded).
+* The example ``examples/fluid/dg_euler/forward_step.py`` (the Mach 3 step): stopped in the first step without the
+  limiter, admissible to the end with it.
 """
+import importlib.util
 import math
+import os
 
 import meshio
 import numpy as np
@@ -448,3 +452,33 @@ def test_cuda_matches_cpu():
     bad = _with_mean(law, u, 4, 0, -1.0).to("cuda")
     report = pytest.raises(InadmissibleStateError, PositivityLimiter(gpu_law), 0.0, bad).value.report
     assert (report.where, report.index) == ("cell mean", 4)
+
+
+def _load_forward_step():
+    path = os.path.join(os.path.dirname(__file__), "..", "..", "examples", "fluid", "dg_euler", "forward_step.py")
+    spec = importlib.util.spec_from_file_location("forward_step_example", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_forward_step_example():
+    """The Mach 3 step of the example on squares of side 1/5 (p = 1, HLLC, artificial viscosity): the tunnel without
+    the step (63 squares, 126 triangles) and its groups (inflow at x = 0, outflow at x = 3, walls: every other boundary
+    facet); without the limiter the impulsive start stops in its first step with a negative pressure, with it the run
+    reaches t_end, every stage value admissible at every point."""
+    module = _load_forward_step()
+    mesh = module.step_mesh(5)
+    groups = module.step_groups(mesh)
+    assert {name: int(ids.numel()) for name, ids in groups.items()} == {"inflow": 5, "outflow": 4, "walls": 31}
+    assert sorted(torch.cat(list(groups.values())).tolist()) == sorted(mesh.entities.boundary_facets.cpu().tolist())
+    with pytest.raises(ValueError, match="multiple of 5"):
+        module.step_mesh(12)
+    plain = module.run(5, 1, t_end=0.02, limiter=False)
+    assert plain["failure"] is not None and plain["failure"].quantity == "pressure" and plain["steps"] == 0
+    out = module.run(5, 1, t_end=0.02)
+    assert out["failure"] is None and abs(out["time"] - 0.02) < 1e-12 and out["steps"] > 0
+    assert out["limited_cells"] > 0 and out["rejected"] == 0
+    assert out["min_density"] > 0 and out["min_pressure"] > 0
+    assert out["cells"] == 126 and out["density"].shape == (126,) and out["centroids"].shape == (126, 2)
+    assert (out["density"] > 0).all() and (out["pressure"] > 0).all()
