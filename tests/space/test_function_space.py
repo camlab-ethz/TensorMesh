@@ -300,6 +300,24 @@ def test_lagrange_degree_three_or_more_raises_in_3d(name, degree):
         api("FunctionSpace")(R.fixture(name), family="Lagrange", degree=degree)
 
 
+# catches: "DG" of degree >= 5 accepted on tetrahedra, whose DOFs would be the reference nodes of
+# Tetrahedron.get_basis, which has none above degree 4 (FunctionSpace failed with an IndexError
+# inside get_basis); degrees 0 to 4 on tetrahedra and higher degrees on triangles still work
+def test_dg_degree_five_or_more_raises_on_tetrahedra():
+    FS, dg = api("FunctionSpace"), api("get_family")("DG")
+    tet, tri = R.fixture("tet"), R.fixture("tri")
+    for degree in range(5):
+        assert dg.supports(R.cell_class(3), degree)
+        assert FS(tet, family="DG", degree=degree).nb == math.comb(degree + 3, 3)
+    for degree in (5, 6, 8):
+        assert not dg.supports(R.cell_class(3), degree)
+        with pytest.raises(NotImplementedError, match="degree %d on Tetrahedron" % degree):
+            FS(tet, family="DG", degree=degree)
+    for degree in (5, 8):
+        assert dg.supports(R.cell_class(2), degree)
+        assert FS(tri, family="DG", degree=degree).nb == math.comb(degree + 2, 2)
+
+
 # catches (3.3, 3.4): V.trace(facets, quadrature_order=2) not returning a TraceEvaluator (an
 # nn.Module) for every family, or not over the facets given; skipped while V.trace raises
 # NotImplementedError (feature not implemented yet). The trace itself: test_trace.py
