@@ -407,8 +407,8 @@ lossy plug, \(\varepsilon_r=1.5-0.2i\), the power sum
 
 `degree=2` (`--degree 2`) puts Nédélec elements of degree 2 on the same
 meshes; the volume assembly and the ports then use their default quadrature
-order 4. The same errors (8, 9 and 10 GHz, the largest of the three, CPU,
-float64):
+orders, 5 on the cells (15 points) and 4 on the ports. The same errors (8, 9
+and 10 GHz, the largest of the three, CPU, float64):
 
 | `n` | DOFs (empty) | empty \(\lvert S_{11}\rvert\) | empty \(\lvert S_{21}-e^{-i\beta_1L}\rvert\) | plug \(\lvert\Delta S_{11}\rvert\) | plug \(\lvert\Delta S_{21}\rvert\) | lost power |
 |---:|---:|---:|---:|---:|---:|---:|
@@ -490,13 +490,19 @@ degree 2 and \(10^4\) at degree 3. Curl-curl plus mass on a unit-cube mesh of
 \(10^5\) tetrahedra, on one RTX PRO 6000 Blackwell GPU with chunks of 20,000
 cells at degree 2 and 2,000 at degree 3, takes 1.9 s and 8.9 s for the first
 assembly (index tensors and bilinearity probe included) and 0.095 s and
-0.58 s for a repeated one, with 6.2 GB and 9.8 GB of GPU memory at the peak
-and 5.2 GB and 22 GB of host memory, which the index tensors take while they
-are built on the CPU; at degree 2 on \(10^6\) tetrahedra (6.4 million DOFs,
-2.8e8 non-zeros) it takes 16.1 s and 0.90 s, 15.2 GB and 39 GB. With the
-order-4 rule (\(Q = 11\)) the repeated degree-2 assembly takes 0.068 s and
-0.64 s with 4.9 GB and 13.9 GB of GPU memory: the 15 points of the order-5
-rule cost about 40 % more time there, 10 to 28 % more GPU memory and 1 to 7 %
-more time in the first assembly. [`assembly_cost.py`](assembly_cost.py)
+0.58 s for a repeated one (the fastest of three further calls). The peak of
+the GPU memory allocated by PyTorch is 6.2 GB and 9.8 GB; the peak resident
+memory of the process on the host is 5.2 GB and 22 GB, of which about 1 GB
+is reached in the setup and the rest in the first assembly, which builds
+the index tensors on the CPU. At degree 2 on \(10^6\) tetrahedra (6.4
+million DOFs, 2.8e8 non-zeros) the assembly takes 16.1 s and 0.90 s, with
+15.2 GB of allocated GPU memory and 39 GB of host memory (2 GB after the
+setup). With the order-4 rule (\(Q = 11\)) the repeated degree-2 assembly
+takes 0.068 s and 0.64 s with 4.9 GB and 13.9 GB of allocated GPU memory. In
+these runs the 15 points of the order-5 rule took about 40 % more time in
+the repeated assembly and 28 % and 10 % more allocated GPU memory (from the
+unrounded peaks); the first assembly took 1 to 7 % longer at \(10^5\)
+tetrahedra, where two runs of the same case differed by up to 6 %, and
+about 2 % longer at \(10^6\). [`assembly_cost.py`](assembly_cost.py)
 measures these figures; they are for float64, PyTorch 2.10 with CUDA 12.8 and
 16 threads of an AMD EPYC 9654 CPU.
