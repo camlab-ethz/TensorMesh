@@ -19,9 +19,13 @@ Mesh entities
 
 :attr:`tensormesh.Mesh.entities`, a cached :class:`MeshEntities`, numbers
 the vertices, edges, faces and facets of a triangle or tetrahedron mesh of
-any order from the corner vertices of the connectivity alone, and records
-the cells around every entity with its local position and orientation in
-them. The function spaces of :mod:`tensormesh.space` and the laws of
+any order from the corner vertices of the connectivity alone. It records
+the edges and faces of every cell and the orientation of the cell from the
+ids of its vertices, one incident cell of every edge (the one with the
+lowest index), and the cells on the two sides of every facet with the
+facet's local position in each (``-1`` on the missing side of a boundary
+facet); it is not a full table of the cells around every entity. The
+function spaces of :mod:`tensormesh.space` and the laws of
 :mod:`tensormesh.dg` are numbered through it; on a periodic mesh the
 entities are those of the quotient. The class is experimental: its
 interface may still change.

@@ -16,9 +16,14 @@ batched tensor functions; the law turns them into the semi-discrete system
 ``M du/dt = R(u, t)``, with numerical fluxes on the facets, viscous terms by
 the second scheme of Bassi and Rebay (BR2), named boundary groups, the
 block-diagonal mass matrix and its inverse, the ``L2`` projection, integrals,
-errors and a stable time step. Everything is batched over leading dimensions
-of the state and differentiable in the state, in the parameters of the law
-and in the mesh points; no matrix is assembled. The ready-made laws are
+errors and an estimate of a stable time step. The operations on a state are
+batched over its leading dimensions. The residuals, ``rhs``, the mass matrix,
+the projection, the integrals and the errors are differentiable in the
+state, in the parameters of the law and in mesh points given to
+:meth:`~ConservationLaw.update_points`; the time step is computed without
+gradients. No global matrix is assembled: the mass matrix is applied cell by
+cell, from one reference matrix scaled per cell on a mesh of order 1 and
+from one matrix per cell on a curved mesh. The ready-made laws are
 :class:`LinearAdvection`, :class:`CompressibleEuler` and
 :class:`CompressibleNavierStokes`, and :class:`ArtificialViscosity` adds
 shock capturing without limiters. The explicit Runge–Kutta schemes of
@@ -85,9 +90,13 @@ the quadrature points; the state is ``[..., n_dofs, C]``, component last,
 with any leading batch dimensions. :meth:`~ConservationLaw.rhs` is
 ``M⁻¹ R(u, t)`` and :meth:`~ConservationLaw.residual` is ``R(u, t)``.
 :meth:`~ConservationLaw.integral` integrates the DG function exactly, so
-``law.integral(law.rhs(u, t))`` is the rate of change of the totals: it
-vanishes on a periodic mesh and otherwise equals the net flux into the
-domain through the boundary plus the integral of the source. With
+``law.integral(law.rhs(u, t))`` is the rate of change of the totals. The
+numerical fluxes through the interior facets, the glued facets of a
+periodic mesh included, cancel in it: it is the net numerical flux into the
+domain through the boundary facets plus the integral of the source
+``S(u)``. It vanishes to round-off in the example above, which is periodic
+and has no source, but not in general: a source changes the totals on a
+periodic mesh too. With
 boundaries, give the groups and their conditions at construction, for
 instance ``Euler.from_space(V, boundary={"wall": "obstacle", "far":
 "outer"}, conditions={"wall": "wall", "far": far_state})`` (see `Boundary
@@ -99,8 +108,13 @@ Devices, checkpoints and gradients
 
 A law is a :class:`torch.nn.Module`. How an input is given decides whether
 it moves with the law, whether the ``state_dict`` saves it and whether it
-receives gradients; the constants of the ready-made laws follow the rule of
-the third to the fifth row:
+receives gradients. The constants of the ready-made laws are ``velocity``,
+``inflow`` and ``diffusion`` of :class:`LinearAdvection`, ``gamma`` of
+:class:`CompressibleEuler`, ``gamma``, ``mu``, ``prandtl`` and
+``gas_constant`` of :class:`CompressibleNavierStokes`, the constant exterior
+states of the boundary groups and the wall velocity and temperature of
+:meth:`CompressibleNavierStokes.wall`; how each is stored depends on how it
+is given (the third to the fifth row):
 
 .. list-table::
     :header-rows: 1
@@ -118,32 +132,51 @@ the third to the fifth row:
         are differentiable in it; :meth:`~ConservationLaw.time_step` returns
         a step without gradient
     * - The mesh points
-      - The law's own copy, shared by all its evaluators; ``mesh.points`` is
-        never modified
+      - Yes: all evaluators of the law hold one points tensor. At
+        construction it is ``mesh.points`` itself (a copy if that is not
+        contiguous), after a move or cast that changes them a converted
+        copy, after :meth:`~ConservationLaw.update_points` the tensor given.
+        The law never writes into it: a load copies into a clone, so
+        ``mesh.points`` keeps its values, but an in-place change of
+        ``mesh.points`` reaches a law that still shares it
       - Yes, under ``evaluator.points`` and the points of the traces
       - Yes, for points that require grad given to
         :meth:`~ConservationLaw.update_points`
-    * - A constant given as a number, a sequence or a NumPy array:
-        ``gamma``, ``mu``, ``velocity``, ``diffusion``, the constant
-        exterior states and wall data of the boundary groups, the numbers
-        of :class:`ArtificialViscosity`
-      - Yes: a buffer, cast with the law
+    * - A constant given as a number, a sequence or a NumPy array; the
+        numbers ``strength`` and ``width`` of :class:`ArtificialViscosity`,
+        and ``threshold`` and ``threshold_offset`` when given
+      - Yes: a buffer in the law's precision on its device, cast with the
+        law (the numbers of :class:`ArtificialViscosity` start as ``float64``
+        CPU buffers and are converted when the law reads them)
       - Yes
       - No
     * - A constant given as a :class:`torch.nn.Parameter`
       - Yes
       - Yes, as a parameter
-      - Yes
+      - Yes, when it requires grad and enters the computation
     * - A constant given as any other tensor
-      - No: used as it is, so it must be in the law's precision on its
-        device (:class:`ValueError` otherwise)
+      - No: kept as it is. A ready-made law checks it when it is set
+        (:class:`ValueError` for another precision or device), not after a
+        later move or cast, so move or cast it yourself;
+        :class:`ArtificialViscosity` checks its tensors whenever a law reads
+        them (:class:`ValueError`)
       - No
       - Yes, when it requires grad
     * - A callable: a velocity field, an inflow or exterior state ``(x, t)``,
-        a wall velocity, a sensor
+        a wall velocity or temperature
       - No
       - No
       - Through the tensors it uses, ``x`` and ``t``
+    * - The sensor of :class:`ArtificialViscosity`, an
+        :class:`~torch.nn.Module`
+      - Yes, a submodule of the :class:`ArtificialViscosity`
+      - Yes, its parameters and buffers (under ``shock_capturing._sensor``)
+      - Yes, its parameters, and through the state ``g(u)``
+    * - The sensor of :class:`ArtificialViscosity`, another callable, a
+        component index or a name; ``sweeps``
+      - No: configuration
+      - No
+      - A callable ``g(u)``: through the state and the tensors it uses
     * - The time ``t``
       - No: converted to a 0-d tensor in the law's precision on its device
         at every call
@@ -152,16 +185,26 @@ the third to the fifth row:
         use it
     * - The boundary groups
       - Their traces move with the law
-      - Described (names, kinds of condition, facets) in the entry
-        ``_extra_state``; ``load_state_dict`` restores the constants of a
-        group by its name
+      - Described in the entry ``_extra_state``: for every group its name,
+        the kind of its condition, the number of its facets, a SHA-256
+        digest of their corner point ids and the keys of its constants
       - No
 
 Index tensors (the DOF maps and facet tables) move with the law but are not
 saved; cached geometry (the mass factors and :attr:`~ConservationLaw.h`) is
 dropped by a move, a cast, new points and a load, and recomputed when
-needed. ``load_state_dict`` keeps the kind of every constant: a buffer stays
-a buffer, a parameter a parameter.
+needed. :meth:`~ConservationLaw.type` casts like ``law.to(dtype)``: index
+tensors stay integers and the geometry stays real.
+
+A checkpoint does not rebuild a law. Build the law that loads it with the
+same space and boundary groups (names, kinds of condition and facets; in
+any order for the ready-made laws, in the same order for a subclass that
+adds state of its own), the same callables and plain tensors, and shock
+capturing with the same sensor and ``sweeps``; ``load_state_dict`` then
+restores the buffers and parameters, the constants of a boundary group by
+the name of the group (:class:`RuntimeError` for groups that do not
+match), and keeps the kind of every constant: a buffer stays a buffer, a
+parameter a parameter.
 
 
 Conservation laws
@@ -171,7 +214,7 @@ Conservation laws
     :members:
     :special-members: __post_init__
     :exclude-members: numerical_flux, boundary_state, boundary_flux, viscous_boundary_state, boundary_viscous_flux,
-        time_step, type, extra_repr, components, viscous_penalty, has_viscous, n_dofs, degree, mesh, boundary, h
+        time_step, extra_repr, components, viscous_penalty, has_viscous, n_dofs, degree, mesh, boundary, h
 
 .. autoclass:: tensormesh.dg.LinearAdvection
     :show-inheritance:
@@ -209,19 +252,27 @@ Boundary conditions
 
 The boundary facets are split into named groups, ``boundary=`` of
 :meth:`ConservationLaw.from_space`: a mapping of names to facet selectors
-(a side-set name, a boolean facet mask, facet ids, or ``None`` for the
-facets no other group takes). The default is one group ``"boundary"`` with
-every boundary facet, and a mesh without boundary facets, such as a fully
-periodic one (:meth:`tensormesh.Mesh.make_periodic`), has no group.
+(a side-set name, a boolean facet mask, facet ids, or ``None`` for every
+boundary facet). Every boundary facet must be in exactly one group
+(:class:`ValueError` otherwise), so ``None`` serves a group that takes the
+whole boundary alone; an empty selection gives a group without facets, also
+on a mesh without boundary. The default, ``boundary=None``, is one group
+``"boundary"`` with every boundary facet, and no group on a mesh without
+boundary facets, such as a fully periodic one
+(:meth:`tensormesh.Mesh.make_periodic`).
 
-The ready-made laws take one condition per group in ``conditions=``:
+:class:`CompressibleEuler` and :class:`CompressibleNavierStokes` take one
+condition per group in ``conditions=``: for :class:`CompressibleEuler`
 ``"wall"`` (a slip wall), a constant exterior state ``[C]`` or a callable
-``(x, t) → [..., C]`` for :class:`CompressibleEuler`; a no-slip wall
+``(x, t) → [..., C]``; for :class:`CompressibleNavierStokes` a no-slip wall
 :meth:`CompressibleNavierStokes.wall`, adiabatic or isothermal and possibly
-moving, or an exterior state for :class:`CompressibleNavierStokes`; and the
-exterior state ``inflow`` for :class:`LinearAdvection`. A subclass of
-:class:`ConservationLaw` writes the conditions itself, by the name of the
-group:
+moving, or an exterior state. :class:`LinearAdvection` has no
+``conditions=``: its one exterior state ``inflow=`` (zero by default) serves
+every group. It enters the upwind flux where the flow comes in
+(``a · n < 0``) and, with a ``diffusion``, is the Dirichlet value on the
+whole boundary; ``LinearAdvection.from_space(V, [1.0, 0.0], inflow=0.0)``.
+A subclass of :class:`ConservationLaw` writes the conditions itself, by the
+name of the group:
 
 .. automethod:: tensormesh.dg.ConservationLaw.boundary_state
 
@@ -243,9 +294,14 @@ Artificial viscosity
 Time step
 ---------
 
-:meth:`ConservationLaw.time_step` gives a stable explicit step from the wave
-speeds and, for a law with viscous terms, from the diffusivities. Use it
-with an explicit scheme of :mod:`tensormesh.ode`, as in the quick start:
+:meth:`ConservationLaw.time_step` estimates a stable explicit step by a CFL
+condition: from the wave speeds and, for a law with viscous terms, from the
+diffusivities, artificial viscosity included. It is computed without
+gradients, and it does not see the source: a stiff source (a fast reaction)
+needs a smaller step than it gives, and a law without wave speed and
+diffusion gets ``inf``. Choose ``cfl`` for the integrator and limit the step
+yourself for a source and to end at a final time. Use it with an explicit
+scheme of :mod:`tensormesh.ode`, as in the quick start:
 ``SSPRK3(lambda t, u: law.rhs(u, t)).step(t, u, law.time_step(u, t))``.
 
 .. automethod:: tensormesh.dg.ConservationLaw.time_step

@@ -229,11 +229,11 @@ class CompressibleNavierStokes(CompressibleEuler):
 
         Parameters
         ----------
-        velocity : array_like, torch.Tensor, nn.Parameter or callable, optional
+        velocity : array_like, torch.Tensor, nn.Parameter or collections.abc.Callable, optional
             The wall velocity ``v_w``: a constant ``[D]`` or ``(x, t) → [...,
             D]``; ``None`` (default) for a wall at rest. It must be tangential
             to the wall (not checked).
-        temperature : number, torch.Tensor, nn.Parameter or callable, optional
+        temperature : number, torch.Tensor, nn.Parameter or collections.abc.Callable, optional
             The wall temperature ``T_w`` of an isothermal wall: a positive
             number, a tensor of shape ``()`` or ``[1]``, or ``(x, t) → [...]``
             or ``[..., 1]``; ``None`` (default) for an adiabatic wall.

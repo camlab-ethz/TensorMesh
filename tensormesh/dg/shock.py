@@ -184,7 +184,7 @@ class ArtificialViscosity(nn.Module):
 
     Parameters
     ----------
-    sensor : int, str or callable, optional
+    sensor : int, str or collections.abc.Callable, optional
         The indicator ``g``: a component index ``0 <= c < C``; for laws
         derived from :class:`~tensormesh.dg.CompressibleEuler` one of
         ``"density"``, ``"pressure"``, ``"density_pressure"`` (``ρ p``, with

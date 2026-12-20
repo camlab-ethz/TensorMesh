@@ -88,7 +88,7 @@ class CompressibleEuler(ConservationLaw):
         import torch
         from tensormesh.dg import CompressibleEuler
 
-        far = CompressibleEuler.conservative(torch.tensor(1.0), torch.tensor([0.5, 0.0]), torch.tensor(1.0))
+        far = CompressibleEuler.conservative(1.0, [0.5, 0.0], 1.0)          # float64 on the CPU, as V's points
         law = CompressibleEuler.from_space(V, riemann="hllc",
                                            boundary={"wall": "obstacle", "far": "outer"},
                                            conditions={"wall": "wall", "far": far})
