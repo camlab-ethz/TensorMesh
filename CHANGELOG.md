@@ -32,6 +32,7 @@ upgrading.
 - `VTKHDFWriter` writes a time series to one VTKHDF file: the mesh once, then the point, cell and field data of every `write_step`. A file is valid up to its last complete step, and `mode="a"` continues it; `locking=False` lets ParaView open a run in progress. `VTKHDFReader` reads steps and arrays one at a time (`point_data`, `cell_data`, `field_data`, `read_step`), also from `UnstructuredGrid` files written by VTK or ParaView. ([#110])
 - Quadrature-point data in VTKHDF files: `VTKHDFWriter(..., quadrature=assembler)` and `write_step(..., quadrature_data=...)` store tensors of shape `[n_element, n_quadrature, ...]` on a cloud of the quadrature points, a second dataset of the file that ParaView shows next to the mesh. `VTKHDFReader.quadrature_data` returns them in the form the assemblers take, and `check_quadrature` raises when an assembler uses another quadrature rule than the file. `cell_average=True` also writes cell averages. ([#110])
 - Partitioned VTKHDF files: `partition=` (cell labels, the submeshes of `partition_mesh`, or a `DistributedMesh`) writes the mesh as VTK partitions; the reader merges them back into the original mesh, and `read_pieces` returns them one by one. ([#110])
+- API reference page for `tensormesh.dg` (experimental): conservation laws, the Euler and Navier–Stokes equations, numerical fluxes, boundary conditions, artificial viscosity and the time step, with a runnable quick start (projection, right-hand side, SSPRK3 steps, a conservation check) and a table of which inputs move with `.to()`, which the `state_dict` saves and which carry gradients; and a section on `tensormesh.mesh.MeshEntities` on the mesh page. The docstrings they render have their markup fixed. ([#128])
 
 ### Changed
 
@@ -226,3 +227,4 @@ First public release, as `tensormesh-fem` on PyPI (import name `tensormesh`).
 [#123]: https://github.com/camlab-ethz/TensorMesh/pull/123
 [#122]: https://github.com/camlab-ethz/TensorMesh/pull/122
 [#120]: https://github.com/camlab-ethz/TensorMesh/pull/120
+[#128]: https://github.com/camlab-ethz/TensorMesh/pull/128
