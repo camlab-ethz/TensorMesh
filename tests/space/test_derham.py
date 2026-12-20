@@ -708,6 +708,37 @@ def test_degenerate_cells_raise_and_reversed_cells_do_not(D):
             assert relative(target.evaluator(6).value(A @ q), direct(source, q, 6)) < 1e-12
 
 
+# catches: an affine check whose round-off allowance uses a wrong constant: the largest sum over the geometry nodes
+# of |dN_n / dxi_i| (over the centroid, the nodes and the directions), against an independent tabulation of the
+# nodal basis; 10 for the quadratic triangle by hand (at a vertex: 1 + 1 + 4 + 4)
+@pytest.mark.parametrize("D, order", [(2, 2), (2, 3), (2, 4), (3, 2), (3, 3), (3, 4)])
+def test_lebesgue_constant_of_the_affine_check(D, order):
+    from tensormesh.space.derham import _lebesgue
+    nodes = R.cell_class(D).get_basis(order, DT)
+    points = torch.cat([torch.full((1, D), 1.0 / (D + 1), dtype=DT), nodes])
+    _, grads = R.lagrange_basis(D, order)(points)                                     # [P, n, D]
+    expected = float(grads.abs().sum(1).amax())
+    assert abs(_lebesgue(R.cell_class(D), order) - expected) < 1e-9 * expected
+    if (D, order) == (2, 2):
+        assert abs(expected - 10.0) < 1e-12
+
+
+# catches: cells too small for the precision of the points, whose det J is a non-zero subnormal (its reciprocal
+# overflows) or whose entries over det J exceed the range of the dtype: inf in the matrix instead of an error
+@pytest.mark.parametrize("D, size, k, match", [(3, 1e-14, 1, "reciprocal overflows"),
+                                               (2, 1e-21, 1, "reciprocal overflows"),
+                                               (3, 5e-13, 4, "overflows in torch.float32"),
+                                               (2, 1e-19, 4, "overflows in torch.float32")])
+def test_cells_too_small_for_the_precision_raise(D, size, k, match):
+    mesh = structured_box((0,) * D, (size,) * D, cells=1).to(dtype=torch.float32)
+    Q, U = FunctionSpace(mesh, "RT", k), FunctionSpace(mesh, "DG", k - 1)
+    with pytest.raises(ValueError, match=match):
+        discrete_divergence(Q, U)
+    if k == 4:                                         # finite at the lowest degree, whose entries are smaller
+        Q1, U1 = FunctionSpace(mesh, "RT", 1), FunctionSpace(mesh, "DG", 0)
+        assert bool(torch.isfinite(discrete_divergence(Q1, U1).values).all())
+
+
 # catches: reference blocks first computed under torch.inference_mode and kept in the process-wide cache as
 # inference tensors, which break every later differentiable assembly in the process, on any mesh: with an empty
 # cache, a first use under inference mode, then the scalar maps of a fresh mesh must stay differentiable

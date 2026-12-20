@@ -206,6 +206,18 @@ def _reference_block(source, target, op: str, d: int, loc: Tuple[int, ...], code
     return torch.einsum("iqs,qbs->ib", weights.reshape(k, n_q, -1), g.reshape(n_q, nb, -1))
 
 
+def _affine_tables(cell, order: int) -> torch.Tensor:
+    """``[1 + P, D, n]``: the gradients of the ``n`` geometry shape functions at the centroid and the ``P`` nodes."""
+    centroid = torch.full((1, cell.dim), 1.0 / (cell.dim + 1), dtype=FLOAT64)
+    return geometry_tables(cell, order, torch.cat([centroid, cell.get_basis(order, FLOAT64)]))[1]
+
+
+def _lebesgue(cell, order: int) -> float:
+    """The largest ``Σ_n |∂N_n/∂ξ_i|`` over the centroid and the nodes and over the directions ``i``: the factor by
+    which the rounding of the node coordinates can perturb the Jacobian."""
+    return float(_affine_tables(cell, order).abs().sum(2).amax())
+
+
 def _check_affine(cell, order: int, points: torch.Tensor, elements: torch.Tensor) -> None:
     r"""Raise :class:`ValueError` unless every cell of the order-``order`` mesh is affine to round-off.
 
@@ -228,10 +240,8 @@ def _check_affine(cell, order: int, points: torch.Tensor, elements: torch.Tensor
     precision of the points cannot tell a straight cell from a curved one).
     """
     dim = cell.dim
-    centroid = torch.full((1, dim), 1.0 / (dim + 1), dtype=FLOAT64)
-    _, grads = geometry_tables(cell, order, torch.cat([centroid, cell.get_basis(order, FLOAT64)]))
-    grads = grads.to(points.device)                                                  # [1 + P, n, D]
-    lebesgue = float(grads.abs().sum(1).amax())          # max over points and directions of sum_n |∂N_n/∂ξ_i|
+    grads = _affine_tables(cell, order).to(points.device)                              # [1 + P, D, n]
+    lebesgue = _lebesgue(cell, order)
     eps = torch.finfo(points.dtype).eps
     eye = torch.eye(dim, dtype=FLOAT64, device=points.device)
     n_cell = elements.shape[0]
@@ -296,11 +306,13 @@ def _determinants(target, dtype: torch.dtype) -> torch.Tensor:
     _, grads = geometry_tables(cell, order, centroid)
     Jt = jacobian(points.to(dtype)[elements], grads.to(dtype=dtype, device=points.device))  # [E, 1, D, D]
     det = adjugate(Jt[:, 0])[1]
-    bad = ~torch.isfinite(det.detach()) | (det.detach() == 0)
+    with torch.no_grad():
+        bad = ~torch.isfinite(det) | (det == 0) | ~torch.isfinite(1.0 / det)
     if bool(bad.any()):
         raise ValueError(
-            f"{int(bad.sum())} of {det.shape[0]} cells have a zero or non-finite Jacobian determinant in {dtype} "
-            f"(degenerate cells): the scalar curl and the divergence divide by det J")
+            f"{int(bad.sum())} of {det.shape[0]} cells have a zero or non-finite Jacobian determinant in {dtype}, "
+            f"or one whose reciprocal overflows (degenerate cells, or cells too small for {dtype}): the scalar "
+            f"curl and the divergence divide by det J")
     return det
 
 
@@ -437,6 +449,7 @@ def discrete_derivative(source, target, *, essential=None, dtype: Optional[torch
     cacheable = type(source.family) in _SHIPPED and type(target.family) in _SHIPPED
     blocks: Dict[tuple, Tuple[torch.Tensor, torch.Tensor, torch.Tensor]] = {}       # on the device
     rows, cols, values = [], [], []
+    finite = None                                        # the divided values are all finite (one sync at the end)
     dual = target._dual()
     for d in range(dim + 1):
         k = target.dofs_per_entity[d]
@@ -473,12 +486,19 @@ def discrete_derivative(source, target, *, essential=None, dtype: Optional[torch
                 else:
                     scale = det[ent_cells.to(det.device)].to(device=device)
                     val = (entries.to(work)[None, :] / scale[:, None]).to(dtype).reshape(-1)
+                    part = torch.isfinite(val).all()
+                    finite = part if finite is None else finite & part
                 if restricted:                    # restrict each part, before the parts are concatenated
                     keep = free_rows[row] & free_cols[col]
                     row, col, val = new_rows[row[keep]], new_cols[col[keep]], val[keep]
                 rows.append(row)
                 cols.append(col)
                 values.append(val)
+    if finite is not None and not bool(finite):
+        raise ValueError(
+            f"the {op} overflows in {dtype}: its entries, reference values over det J (down to "
+            f"{float(det.detach().abs().min()):.1e} in absolute value), exceed the range of {dtype}; use a wider "
+            f"dtype or rescale the mesh")
     row, col, val = _cat(rows, torch.long, device), _cat(cols, torch.long, device), _cat(values, dtype, device)
     # Sort by row and column (the pairs are distinct). The indices are read back from the sorted keys, which
     # keeps the peak memory of the sort at about twice that of the result.
