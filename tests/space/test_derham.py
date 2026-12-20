@@ -412,7 +412,9 @@ def test_periodic_cube_cohomology(k):
     mesh.make_periodic((1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0))
     W, Q, U = FunctionSpace(mesh, "N1curl", k), FunctionSpace(mesh, "RT", k), FunctionSpace(mesh, "DG", k - 1)
     C, D = discrete_curl(W, Q), discrete_divergence(Q, U)
-    assert product_ratio(D, C) < 1e-13 * 10 ** (k - 1)
+    eps = torch.finfo(DT).eps
+    assert product_ratio(D, C) < FROBENIUS_BUDGET[k] * eps
+    assert entrywise_ratio(D, C) < ENTRYWISE_BUDGET[k] * eps
     rank_c, rank_d = _rank(C), _rank(D)
     assert Q.n_dofs - rank_d - rank_c == 3 and U.n_dofs - rank_d == 1
 
