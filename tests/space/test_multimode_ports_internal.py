@@ -1,4 +1,5 @@
-"""Tests of the multi-mode wave ports of unit 8a: ``rectangular_modes``, ``MultiModeWavePort`` and ``PortSystem``.
+"""Tests of the multi-mode wave ports with analytic profiles: ``rectangular_modes``, ``MultiModeWavePort`` and
+``PortSystem``.
 
 Small structured guides (``structured_box``, degree 1), float64 on the CPU. The references are dense: the port's
 face matrix ``T_FF`` and columns ``C_F`` assembled by the port itself (checked against ``WavePort`` per mode), dense
@@ -570,7 +571,7 @@ def test_port_and_system_on_cuda():
 
 
 # ---------------------------------------------------------------------------------------------
-# design section 14: caches, inference mode, devices, dtypes
+# caches, inference mode, devices, dtypes
 # ---------------------------------------------------------------------------------------------
 def fresh_guide(dtype=torch.float64):
     mesh = structured_box((0, 0, 0), (0.02, 0.01, 0.03), cells=(6, 3, 4))

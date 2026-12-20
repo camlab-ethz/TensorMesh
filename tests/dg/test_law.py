@@ -1,13 +1,11 @@
 """Tests of ``ConservationLaw``: construction, default orders, the residual, its properties, mass and projection.
 
-Specification: sections 2.2, 3.1 and 3.2 of the DG design (draft 3) with the clarifications of section 9,
-tests 2 to 6 and 11 (construction errors, missing methods, hooks, user functions) of section 5 and the
-further tests of section 9, item 13 (custom family, n_components, hooks, positive weights, the
-free-stream control).
+Also construction errors, missing methods, hooks, user functions, a custom family, n_components, positive weights
+and the free-stream control.
 
 Every expected value comes from ``_reference_dg.py`` / ``tests/space/_reference.py``: my own bases,
 geometry, matching points and normals at the library's rules of the orders the law reports (and checks
-that those orders are the defaults of section 2.2), my own Rusanov / HLLC / Euler formulas, my own exact
+that those orders are the defaults), my own Rusanov / HLLC / Euler formulas, my own exact
 mass and projection, ``SpaceAssembler`` for the mass matrix -- never from the law itself.
 
 Skipped with "feature not implemented yet" while ``import tensormesh.dg`` raises ImportError and there
@@ -55,7 +53,7 @@ def fn_smooth(C):
 # ======================================================================================
 # construction, attributes, defaults
 # ======================================================================================
-# catches (2.2): a law that is not an nn.Module, attributes of 2.2 missing or wrong (space, components,
+# catches: a law that is not an nn.Module, attributes missing or wrong (space, components,
 # n_dofs, degree, dtype, device, mesh, evaluator at quadrature_order, interior over every interior facet
 # ascending, boundary a read-only mapping in the order given with the given facets, h [E]), the mesh
 # registered as a submodule, __init__ without the signature of from_space, boundary=None not giving one
@@ -101,7 +99,7 @@ def api_space(mesh, family, degree):
     return FunctionSpace(mesh, family, degree)
 
 
-# catches (2.2, 9 item 13): default orders that are not P(max(1, 2p, p - 1 + (D - 1)(m - 1))) for cells,
+# catches: default orders that are not P(max(1, 2p, p - 1 + (D - 1)(m - 1))) for cells,
 # P(max(2p + 1, p + (D - 1)(m - 1))) for facets and P(max(quadrature_order, 2p + D (m - 1))) for the mass,
 # with P the smallest order >= q whose rule has positive weights (default rules with negative weights:
 # triangle orders 3 and 7, tetrahedron orders 3 and 4); default project / error rules other than
@@ -133,9 +131,9 @@ def test_default_orders_have_positive_weights(name):
 
 
 # ======================================================================================
-# test 3: the residual against my dense computation
+# the residual against my dense computation
 # ======================================================================================
-# catches (3.1, test 3): a residual with the wrong sign of the volume term, of the minus or of the plus
+# catches: a residual with the wrong sign of the volume term, of the minus or of the plus
 # side, with the normal reversed, with the boundary term on the wrong side or with the wrong sign, with
 # the source dropped or not weighted by JxW, the default Rusanov flux with the dissipation sign reversed
 # or lambda from one side only, the exterior state not broadcast (boundary_state returns no batch
@@ -163,7 +161,7 @@ def test_scalar_residual_against_my_dense_computation(name, p):
     assert float(fac.abs().max()) > 1e-3 and float(vol.abs().max()) > 1e-3
 
 
-# catches (3.1, test 3, 2.2): an overridden numerical_flux or boundary_flux not used (the default Rusanov
+# catches: an overridden numerical_flux or boundary_flux not used (the default Rusanov
 # flux / boundary_state path taken instead), the boundary flux of one group applied to another, a system
 # whose components are mixed up (component-major layout, the flux [C, D] transposed)
 @pytest.mark.parametrize("name", ["hand2c", "hand3", "small-tri"])
@@ -179,7 +177,7 @@ def test_system_residual_against_my_dense_computation(name, p):
     close(law.residual(U, 0.2), vol + fac, what="residual")
 
 
-# catches (2.3, 3.1, test 3): the Euler residual with a wrong flux, numerical flux or wall / far-field
+# catches: the Euler residual with a wrong flux, numerical flux or wall / far-field
 # state, conditions applied to the wrong group: CompressibleEuler with both Riemann solvers equals my dense
 # computation with my own Euler flux, Rusanov flux, HLLC (Toro's rotated frame) and wall state
 @pytest.mark.parametrize("name", ["hand2c", "hand3", "small-tri6c"])
@@ -206,10 +204,10 @@ def test_euler_residual_against_my_dense_computation(name, riemann):
 
 
 # ======================================================================================
-# test 4: consistency (3.2.1)
+# consistency
 # ======================================================================================
-# catches (3.2.1, test 4): a residual that is not consistent -- a wrong sign or a missing facet term, the
-# normal of the wrong side, an inexact mass -- with the minimal orders of 3.2.1 (max(1, 2p - 1) for cells,
+# catches: a residual that is not consistent -- a wrong sign or a missing facet term, the
+# normal of the wrong side, an inexact mass -- with the minimal orders (max(1, 2p - 1) for cells,
 # max(1, 2p) for facets): for linear advection with a constant velocity, a continuous polynomial state of
 # degree p on a straight mesh and its own trace as inflow, M^{-1} R is the nodal interpolant of -a . grad u;
 # control: a facet rule below degree 2p breaks it (2-D, p >= 1)
@@ -237,9 +235,9 @@ def test_consistency_for_linear_advection(name, degrees):
 
 
 # ======================================================================================
-# test 5: conservation (3.2.2)
+# conservation
 # ======================================================================================
-# catches (3.2.2, test 5): a scheme that is not conservative -- the interior flux scattered with
+# catches: a scheme that is not conservative -- the interior flux scattered with
 # different values or weights to the two sides, a non-single-valued flux, a mass inverse that is not the
 # inverse of the exact mass, the source or the boundary flux integrated with another rule: for random
 # discontinuous states, integral(rhs(u)) and the sum of R over the DOFs equal -(sum of the boundary
@@ -260,7 +258,7 @@ def test_conservation_scalar(name, p):
     close(law.residual(U, t).sum(0), want, rtol=1e-10, atol=1e-10, what="sum of R over the DOFs")
 
 
-# catches (3.2.2, test 5): the same for Euler with both Riemann solvers and exterior states (a constant far
+# catches: the same for Euler with both Riemann solvers and exterior states (a constant far
 # field and a callable state); with walls on the whole boundary the mass and energy integrals of rhs vanish
 @pytest.mark.parametrize("name", ["small-tri6c", "small-tet10c", "hand3"])
 @pytest.mark.parametrize("riemann", ["rusanov", "hllc"])
@@ -289,9 +287,9 @@ def test_conservation_euler(name, riemann):
 
 
 # ======================================================================================
-# test 6: free stream (3.2.3)
+# free stream
 # ======================================================================================
-# catches (3.2.3, test 6): default orders too low for curved cells (volume or facet terms not exact for
+# catches: default orders too low for curved cells (volume or facet terms not exact for
 # the metric terms), curved facets integrated with straight chords or with the normal of another point,
 # x-independent fluxes evaluated wrongly: a constant state with exterior states equal to it has R = 0 for
 # linear advection and for Euler (both solvers), straight and curved, 2-D and 3-D, p = 0 to 2 (p = 0 with
@@ -315,7 +313,7 @@ def test_free_stream(name, p):
         close(Rr, torch.zeros_like(Rr), atol=1e-12, what="Euler free stream (%s)" % riemann)
 
 
-# catches (9 item 13, the control of test 6): a free-stream test that cannot fail -- with a facet rule
+# catches: a free-stream test that cannot fail -- with a facet rule
 # whose exactness is below p + (D - 1)(m - 1) (order 1 with p = 0, m = 2 in 3-D and with p = 1, m = 2 in
 # 2-D) the curved meshes do not keep the free stream
 @pytest.mark.parametrize("name, p", [("small-tet10c", 0), ("small-tri6c", 1), ("hand3c", 0), ("hand2c", 1)])
@@ -330,7 +328,7 @@ def test_free_stream_control(name, p):
 
 
 # ======================================================================================
-# test 2: mass, projection, integral, error
+# mass, projection, integral, error
 # ======================================================================================
 def _mass_form():
     def forward(self, u, v):
@@ -338,7 +336,7 @@ def _mass_form():
     return R.form_class([R.sfield("u", "v")], forward=forward, name="MassForm")
 
 
-# catches (2.2, test 2): a mass without |det J| (cells of both orientations), under-integrated on curved
+# catches: a mass without |det J| (cells of both orientations), under-integrated on curved
 # cells (2p + D (m - 1) needed), not block diagonal per component, an inverse that is not the inverse: mass
 # equals the matrix of a SpaceAssembler mass form at mass_order and my own exact mass, mass_inverse
 # inverts it both ways, batched states included
@@ -358,7 +356,7 @@ def test_mass(name, p):
     close(law.mass(Ub)[1], law.mass(Ub[1]), what="batched mass")
 
 
-# catches (2.2, test 2): project with another rule or another mass, not reproducing the space: on straight
+# catches: project with another rule or another mass, not reproducing the space: on straight
 # meshes it reproduces polynomials of degree <= p; on curved meshes constants and any function of the space
 # given through SpaceEvaluator(V, mass_order) at the law's points with quadrature_order = mass_order; it
 # conserves the integral (integral(project(fn)) = sum JxW fn at the rule of project); the default rule is
@@ -397,7 +395,7 @@ def test_project(name, p):
         law.project(lambda x: torch.zeros(3, dtype=DT))
 
 
-# catches (2.2, test 2): integral with another rule (inexact on curved cells), error with another default
+# catches: integral with another rule (inexact on curved cells), error with another default
 # rule (P(max(mass_order, 2p + 4))), without the square root, not per component, not broadcast over the batch
 # of u, or a fn returning [E, Q] for C = 1 rejected; also p = 0 in 3-D
 @pytest.mark.parametrize("name, p", [("small-tri6c", 1), ("small-tet10c", 0), ("tet", 0), ("hand2", 2)])
@@ -427,8 +425,8 @@ def test_integral_and_error(name, p):
 # ======================================================================================
 # hooks, user functions, t
 # ======================================================================================
-# catches (2.2, 9 item 13): residual computed without calling volume_residual / facet_residual (so that a
-# subclass of a later unit could not replace one of them)
+# catches: residual computed without calling volume_residual / facet_residual (so that a
+# subclass could not replace one of them)
 def test_overriding_the_two_parts_changes_the_residual():
     Scalar = L.law_class("Scalar")
 
@@ -462,7 +460,7 @@ def _variant(name, **methods):
     return L.law_class(name, maker)
 
 
-# catches (2.2, 9 item 4): results of source, boundary_state, boundary_flux, max_speed and cell_speed that
+# catches: results of source, boundary_state, boundary_flux, max_speed and cell_speed that
 # omit the batch dimensions (or are 0-d, or [C]) not broadcast, or broadcast from the left: laws whose
 # functions return such shapes give the same residual and time step as laws returning the full shapes,
 # for a batched state; a result that does not broadcast raises ValueError naming the method; flux and
@@ -504,7 +502,7 @@ def test_results_of_user_functions_are_broadcast():
         law = _variant("Bad_" + method, **{method: fn}).from_space(V, L.SCALAR_B[:2], boundary=groups)
         with pytest.raises(ValueError, match=method):
             law.residual(U)
-    # section 10, item 8: Python numbers where broadcasting is allowed, converted to the law's precision (12.3
+    # Python numbers where broadcasting is allowed, converted to the law's precision (12.3
     # and 1.3 are not float32 numbers: a conversion through float32 changes the residual by ~1e-9)
     num = _variant("NumberSource", source=lambda self, u, x, t: 12.3).from_space(V, L.SCALAR_B[:2], boundary=groups)
     ten = _variant("TensorSource", source=lambda self, u, x, t: torch.tensor([12.3], dtype=DT)).from_space(
@@ -516,7 +514,7 @@ def test_results_of_user_functions_are_broadcast():
     close(num.residual(U), ten.residual(U), rtol=1e-12, atol=1e-12, what="max_speed given as a Python number")
 
 
-# catches (9 item 9, 10 item 9): a law that fails on a mesh without cells, calls fn in project there, or returns
+# catches: a law that fails on a mesh without cells, calls fn in project there, or returns
 # results of the wrong shapes: project gives [0, C] without calling fn; residual, rhs, mass [0, C]; integral and
 # error zeros [C]; time_step inf
 def test_a_mesh_without_cells():
@@ -535,7 +533,7 @@ def test_a_mesh_without_cells():
     assert math.isinf(float(law.time_step(U)))
 
 
-# catches (2.2, 9 item 5): t passed to the user functions as a Python number, detached, in another dtype,
+# catches: t passed to the user functions as a Python number, detached, in another dtype,
 # not converted when given as an int; t of the wrong type or shape accepted: every user function receives
 # a 0-d tensor in the law's precision; a t that requires grad gives the derivative of the residual in t
 # (a time-dependent source and exterior state), checked by finite differences; TypeError / ValueError
@@ -553,15 +551,15 @@ def test_time_argument():
         law.residual(U, t)
         assert seen and all(isinstance(s, torch.Tensor) and s.dim() == 0 and s.dtype == DT for s in seen), seen
     close(law.residual(U, 0.3), law.residual(U, torch.tensor(0.3, dtype=DT)), what="t number or tensor")
-    close(law.residual(U, np.float64(0.3)), law.residual(U, 0.3), what="t a NumPy float (section 10, item 4)")
-    close(law.residual(U, torch.tensor(1)), law.residual(U, 1.0), what="t an integer 0-d tensor (section 10, item 4)")
+    close(law.residual(U, np.float64(0.3)), law.residual(U, 0.3), what="t a NumPy float")
+    close(law.residual(U, torch.tensor(1)), law.residual(U, 1.0), what="t an integer 0-d tensor")
     t = torch.tensor(0.3, dtype=DT, requires_grad=True)
     w = torch.randn(law.n_dofs, 1, generator=gen(121), dtype=DT)
     g = torch.autograd.grad((w * law.rhs(U, t)).sum(), t)[0]
     eps = 1e-6
     fd = (float((w * law.rhs(U, 0.3 + eps)).sum()) - float((w * law.rhs(U, 0.3 - eps)).sum())) / (2 * eps)
     assert abs(float(g) - fd) < 1e-6 * max(1.0, abs(fd)) and abs(fd) > 1e-3, (float(g), fd)
-    for bad in ("0.1", [0.1], None, 1j, True, False):     # section 10, item 4: bool and complex raise TypeError
+    for bad in ("0.1", [0.1], None, 1j, True, False):     # bool and complex raise TypeError
         with pytest.raises(TypeError):
             law.residual(U, bad)
     for bad in (torch.tensor([0.1], dtype=DT), torch.zeros(2, 2, dtype=DT)):
@@ -569,7 +567,7 @@ def test_time_argument():
             law.residual(U, bad)
 
 
-# catches (2.2, 9 item 6): missing methods detected from the data (only when facets or cells exist) or from
+# catches: missing methods detected from the data (only when facets or cells exist) or from
 # instance attributes: residual / volume_residual raise NotImplementedError without flux; residual /
 # facet_residual without numerical_flux and without max_speed; with a boundary group (also an empty one)
 # without boundary_flux and boundary_state; also on a mesh without cells; an instance attribute does not
@@ -613,10 +611,10 @@ def test_missing_methods():
 # ======================================================================================
 # construction errors, components, families
 # ======================================================================================
-# catches (2.2, 9 items 2, 3, 7): spaces that are not scalar, identity-mapped and discontinuous accepted
+# catches: spaces that are not scalar, identity-mapped and discontinuous accepted
 # (Lagrange, N1curl, RT), anything else than a FunctionSpace accepted; components that are not a positive
 # int (0, -1, True, 1.5, None) accepted; a boundary that is not a mapping or has non-str keys accepted
-# (TypeError); the selector errors of unit 3 (KeyError, TypeError, IndexError, ValueError for a wrong mask
+# (TypeError); the selector errors of SpaceFacetAssembler (KeyError, TypeError, IndexError, ValueError for a wrong mask
 # length, an interior facet, a repeated id); a boundary facet in no group or in two accepted (ValueError
 # naming it); invalid quadrature orders
 def test_construction_errors():
@@ -672,7 +670,7 @@ def mesh_side_mask(mesh):
     return mask
 
 
-# catches (9 item 2): components read before n_components, n_components ignored, law.components set after
+# catches: components read before n_components, n_components ignored, law.components set after
 # __post_init__: a class attribute components gives that many; a class overriding n_components(space) gets
 # its value whatever components says (also one set in a subclass); n_components results that are not
 # positive ints raise ValueError
@@ -747,8 +745,8 @@ class SortedFrameDG(MeshFrameDG):
     name = "verifier-dg-sorted"
 
 
-# catches (9 items 3, 13): a structural check that reads the family name ("DG" only) or requires a
-# registered family or one frame: a custom family object with the structure of 2.2 is accepted in either
+# catches: a structural check that reads the family name ("DG" only) or requires a
+# registered family or one frame: a custom family object with the structure of a family is accepted in either
 # frame; with the DG basis in the mesh frame its residual equals that of "DG"; in the sorted frame it is
 # conservative (the sum of R over the DOFs is the boundary integral)
 @pytest.mark.parametrize("name, p", [("hand2c", 1), ("small-tet", 2)])

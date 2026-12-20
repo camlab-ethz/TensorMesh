@@ -1,7 +1,6 @@
 """Tests of ``load`` on ``SpaceEvaluator`` and ``TraceEvaluator``: the transpose of evaluation.
 
-Specification: section 2.1 of the DG design (draft 3), with constraint 4 of section 1 and the tests of
-section 5, item 1. ``ev.load(*, value=None, derivative=None)`` and ``tr.load(side, *, value=None,
+``ev.load(*, value=None, derivative=None)`` and ``tr.load(side, *, value=None,
 derivative=None)`` return ``r[..., i] = sum_cells sum_q (value . phi_i(x_q) + derivative . Dphi_i(x_q))``
 with the mapped basis of the space, no quadrature weight and no conjugation; on a trace the basis of the
 cell on ``side``, every listed facet contributing (repeats included).
@@ -100,7 +99,7 @@ def pair_sum(a, b):
 # ======================================================================================
 # cells: the transpose of value and of the derivative
 # ======================================================================================
-# catches (test 1): a load that applies the quadrature weight (JxW), pulls the arguments back with the
+# catches: a load that applies the quadrature weight (JxW), pulls the arguments back with the
 # untransposed Jacobian (N1curl, RT: the fixtures' Jacobians are not symmetric), with |det J| instead of
 # the signed det J~ on negatively oriented cells (the fixtures have both orientations), with the
 # reference tables of another group of cells (cell_perm), scatters into the wrong DOFs, or drops the
@@ -130,7 +129,7 @@ def test_cell_load_is_the_transpose_of_evaluation(name, family, degree):
     assert torch.equal(mesh.points, R.fixture(name).points)
 
 
-# catches (test 1): conjugation of the arguments or of the result (a Hermitian transpose), a real part
+# catches: conjugation of the arguments or of the result (a Hermitian transpose), a real part
 # taken somewhere, the imaginary part dropped: with complex u and w that both have imaginary parts,
 # (load(w) * u).sum() == (w * value(u)).sum() without conjugation, and load is complex-linear
 @pytest.mark.parametrize("name, family, degree", [("tri", "N1curl", 1), ("tri6c", "DG", 2), ("tet10c", "RT", 1),
@@ -151,7 +150,7 @@ def test_cell_load_complex_without_conjugation(name, family, degree):
           what="complex linearity")
 
 
-# catches (test 1): batch dimensions lost, flattened in the wrong order or summed: arguments with two
+# catches: batch dimensions lost, flattened in the wrong order or summed: arguments with two
 # leading dimensions give [B1, B2, n_dofs] equal to a loop over the batch
 @pytest.mark.parametrize("name, family, degree", [("tri6c", "N1curl", 1), ("tet", "DG", 1), ("tri", "Lagrange", 3)])
 def test_cell_load_batched(name, family, degree):
@@ -170,7 +169,7 @@ def test_cell_load_batched(name, family, degree):
 # ======================================================================================
 # traces: both sides, repeats, boundary facets
 # ======================================================================================
-# catches (test 1): a trace load that scatters the plus side into the minus cell (or the reverse), uses
+# catches: a trace load that scatters the plus side into the minus cell (or the reverse), uses
 # the basis of the wrong cell or the cell's own local facet points instead of the matching points,
 # loses repeated facets (a facet listed twice contributes twice), applies FxW or conjugates: on a
 # shuffled list of interior facets with repeats both sides equal dense_load of my own side tables; on all
@@ -207,7 +206,7 @@ def test_trace_load_on_both_sides_with_repeats(name, family, degree):
         tr.load("plus", derivative=w_der)
 
 
-# catches (test 1): repeated facets counted once (a scatter that overwrites instead of accumulating, or
+# catches: repeated facets counted once (a scatter that overwrites instead of accumulating, or
 # that deduplicates facet ids): a trace listing every interior facet twice loads exactly twice what the
 # trace of the facets listed once loads, for both sides
 @pytest.mark.parametrize("name, family, degree", [("tri6c", "DG", 1), ("tet", "N1curl", 1)])
@@ -223,7 +222,7 @@ def test_trace_load_counts_repeats(name, family, degree):
               2 * tr1.load(side, value=w_val, derivative=w_der), what="repeats, %s" % side)
 
 
-# catches (test 1): conjugation on facets, batch dimensions of trace arguments mishandled
+# catches: conjugation on facets, batch dimensions of trace arguments mishandled
 @pytest.mark.parametrize("name, family, degree", [("tri6c", "RT", 1), ("tet10c", "DG", 2)])
 def test_trace_load_complex_and_batched(name, family, degree):
     mesh = R.fixture(name)
@@ -265,7 +264,7 @@ def _weighted(w, weights, shape):
     return w * weights.reshape(tuple(weights.shape) + (1,) * len(shape))
 
 
-# catches (test 1): a load that is not the linear form the assemblers integrate -- the quadrature
+# catches: a load that is not the linear form the assemblers integrate -- the quadrature
 # weight applied twice or not at all by the caller's convention, other basis functions, another
 # numbering: ev.load(value=f JxW, derivative=g JxW) equals SpaceAssembler.assemble_vector of f . v + g . Dv
 # at the same order, and the boundary trace's load the vector of SpaceFacetAssembler
@@ -310,7 +309,7 @@ def _directional_second(J, p, d, eps=1e-5):
     return exact, (first(p + eps * d) - first(p - eps * d)) / (2 * eps)
 
 
-# catches (test 1): a load that is not differentiable in its arguments (computed without a graph, under
+# catches: a load that is not differentiable in its arguments (computed without a graph, under
 # no_grad, as the VJP of value without create_graph) or whose gradient is not the evaluation: the
 # gradient of c . load(value=w) with respect to w is value(c) and that of c . load(derivative=w) is the
 # derivative of c; the second derivative of c . load(w)^2 in w matches finite differences of the first
@@ -344,7 +343,7 @@ def test_load_gradients_with_respect_to_the_arguments(name, family, degree):
         assert abs(float((hw * e).sum()) - fd) <= 1e-6 * max(1.0, abs(fd)), (float((hw * e).sum()), fd)
 
 
-# catches (test 1): a load whose geometry is detached from the points (tables mapped with a cached or
+# catches: a load whose geometry is detached from the points (tables mapped with a cached or
 # detached Jacobian), or an in-place scatter / in-place pull-back that breaks the second derivative:
 # the directional first and second derivatives of c . load(derivative=w) (and of the mapped values of
 # N1curl / RT) with respect to the points match central finite differences, on cells and on both sides
@@ -378,7 +377,7 @@ def test_load_derivatives_with_respect_to_the_points(name, family, degree):
         obj.update_points(p0)
 
 
-# catches (section 2.1, "the scatter is out of place"): an in-place scatter into a buffer kept by the
+# catches: an in-place scatter into a buffer kept by the
 # evaluator (or into an argument), which changes an earlier result when load is called again, breaks
 # its backward, or modifies the arguments: two successive calls give independent results, the first
 # still differentiable after the second, and the arguments are unchanged
@@ -405,7 +404,7 @@ def test_load_is_out_of_place(name, family, degree):
 # ======================================================================================
 # without cells or facets
 # ======================================================================================
-# catches (section 2.1): an evaluator without cells or a trace without facets that raises, returns a
+# catches: an evaluator without cells or a trace without facets that raises, returns a
 # tensor of the wrong shape or dtype, or a result detached from the arguments: zeros [..., n_dofs] that
 # still depend differentiably on the arguments
 @pytest.mark.parametrize("D", [2, 3])
@@ -433,7 +432,7 @@ def test_load_without_cells_or_facets(D, family, degree):
 # ======================================================================================
 # errors, dtypes, devices
 # ======================================================================================
-# catches (section 2.1): positional value / derivative accepted (they are keyword-only), non-tensors,
+# catches: positional value / derivative accepted (they are keyword-only), non-tensors,
 # boolean or integer tensors accepted (TypeError); no argument, different leading dimensions, a wrong
 # trailing shape accepted (ValueError); an invalid side, or "plus" on a trace with boundary facets
 # (ValueError, as value)
@@ -484,7 +483,7 @@ def test_load_errors(name, family, degree):
         tr.load("minus", value=t_val[:, :1])
 
 
-# catches (section 2.1): a result in the evaluator's dtype whatever the arguments, or in the
+# catches: a result in the evaluator's dtype whatever the arguments, or in the
 # arguments' dtype whatever the evaluator, a complex argument truncated to real: the result has the
 # promotion of the evaluator's precision with the dtypes of the arguments given
 @pytest.mark.parametrize("name, family, degree", [("tri", "N1curl", 1), ("tet", "DG", 1)])
@@ -516,7 +515,7 @@ def test_load_dtypes(name, family, degree):
     assert reference.dtype == DT
 
 
-# catches (section 2.1): arguments on another device not moved to the evaluator's (or the result left
+# catches: arguments on another device not moved to the evaluator's (or the result left
 # on the arguments' device), results that differ between the CPU and the GPU
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="needs CUDA")
 @pytest.mark.parametrize("name, family, degree", [("tri6c", "N1curl", 1), ("tet", "DG", 2)])

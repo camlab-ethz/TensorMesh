@@ -1,8 +1,8 @@
 """``SpaceLayout``, forms that leave a field out, meshes without cells, and the probe of
-bilinearity (tests 20 and 26 of section 5 of the assembler design, draft 3; sections 2.3 and 2.4).
+bilinearity.
 
-Expected layouts are built from section 2.4 alone (fields one after the other in the order of
-``fields``, node-major components, ``V.boundary_dofs`` lifted); the probe cases from the rule of 2.3
+Expected layouts are built from the layout rule alone (fields one after the other in the order of
+``fields``, node-major components, ``V.boundary_dofs`` lifted); the probe cases from the probe's rule
 (additivity with a = 0.7, b = -1.3 at three cells, per executed pair, relative tolerance, an exact zero
 residual passes). Skipped while ``from tensormesh.space import SpaceAssembler`` raises ImportError.
 """
@@ -43,9 +43,9 @@ def layouts(name):
 
 
 # ======================================================================================
-# test 20: SpaceLayout
+# SpaceLayout
 # ======================================================================================
-# catches (test 20, 2.4): names, offsets, sizes and spaces of a layout not in the order of fields (but
+# catches: names, offsets, sizes and spaces of a layout not in the order of fields (but
 # of the spaces mapping), n_field_dofs without components, a standalone SpaceLayout(fields, spaces)
 # that differs from the assembler's; unknown field names not KeyError
 @pytest.mark.parametrize("name", ["tri", "tet10c"])
@@ -66,7 +66,7 @@ def test_layout_basics(name):
     assert not hasattr(lays[1], "n_nodes") and not hasattr(asm.layout, "n_nodes")
 
 
-# catches (test 20, 2.4): dof_mask / boundary_mask that do not lift onto the field's block, ignore the
+# catches: dof_mask / boundary_mask that do not lift onto the field's block, ignore the
 # component, number components component-major, are not boolean [N], accept a mask that is not boolean
 # (TypeError), a component out of range (IndexError), or accept selector / mask / component
 # positionally (keyword-only: boundary_mask("u", 0) must not be read as a selector); every selector
@@ -126,7 +126,7 @@ def test_dof_mask_and_boundary_mask(name):
             lay.boundary_mask("u", 0)
 
 
-# catches (test 20, 2.4): dof_index not node-major (offset + dof * c + component), an int argument not
+# catches: dof_index not node-major (offset + dof * c + component), an int argument not
 # giving an int, a tensor argument not giving a tensor, negative or too large indices and components
 # out of range wrapped around instead of IndexError
 @pytest.mark.parametrize("name", ["tri", "tet10c"])
@@ -158,7 +158,7 @@ def test_dof_index(name):
                 lay.dof_index(k, 0, component=-1)
 
 
-# catches (test 20, 2.4): split / cat not inverse to each other, split not returning views [n] / [n, c]
+# catches: split / cat not inverse to each other, split not returning views [n] / [n, c]
 # (and [n, k] / [n, c, k] for x [N, k]) on the device of its argument, cat without missing fields as
 # zero, scalars not broadcast, the dtype not promoted over the tensor entries with scalars as weak
 # operands (mixed real and complex), constants without any tensor not in the layout's precision,
@@ -215,7 +215,7 @@ def test_split_and_cat(name):
         assert lay.cat({"p": 1.0}).device.type == "cpu"
 
 
-# catches (test 20, 2.3): a form that leaves one field out storing rows / columns for it, an
+# catches: a form that leaves one field out storing rows / columns for it, an
 # assemble_vector without that field's test argument not giving a zero segment, the matrix shape not
 # [N, N] with N = layout.n_dofs
 @pytest.mark.parametrize("name", ["tri", "tet10c"])
@@ -234,7 +234,7 @@ def test_a_form_that_leaves_one_field_out(name):
 # ======================================================================================
 # zero-cell meshes
 # ======================================================================================
-# catches (2.3, 2.2): a mesh without cells that raises (empty reshapes, a probe at missing cells) or
+# catches: a mesh without cells that raises (empty reshapes, a probe at missing cells) or
 # gives the wrong shapes: an empty [N, N] matrix (N = n_points for mesh-order Lagrange, 0 for N1curl),
 # a zero vector [N]; the result dtype the promotion of asm.dtype with the data the integrand uses
 # (complex for complex data it uses, real for complex data it does not use, complex with
@@ -268,7 +268,7 @@ def test_meshes_without_cells(D):
 
 
 # ======================================================================================
-# tests 20 and 26: the probe of bilinearity
+# the probe of bilinearity
 # ======================================================================================
 def lagrange_two_fields(name):
     P1, P2 = R.space(name, "Lagrange", 1), R.space(name, "Lagrange", 2)
@@ -281,7 +281,7 @@ def n1_one_field(name):
         {"E": R.space(name, "N1curl", 1)})
 
 
-# catches (test 26, 2.3): a probe that rejects forms which vanish at the probed points (k2 = 0, data
+# catches: a probe that rejects forms which vanish at the probed points (k2 = 0, data
 # zero on the first cell: the residual is exactly zero and so is the scale), or valid forms scaled by
 # 1e-11 (an absolute tolerance), or valid forms with cancellation in single precision (rtol 1e-3 there)
 @pytest.mark.parametrize("name", ["tri", "tet"])
@@ -319,15 +319,15 @@ def huge_and_tiny(gradu, gradv, p, q):
     return 1e8 * (gradu @ gradv) + 1e-10 * p * p * q
 
 
-# catches (test 26, 20, 2.3): a probe that accepts non-bilinear forms -- the zero-argument check of the
+# catches: a probe that accepts non-bilinear forms -- the zero-argument check of the
 # mixed assembler alone (abs(u) v, u u v, u v v pass it), homogeneity f(2 t) = 2 f(t) alone (abs, relu
 # and norms pass it), only the trial side checked (u v v), positive coefficients only, a scale taken
 # over all pairs (a huge valid block hides a tiny non-bilinear one), no check of the 0-d return, no
 # probe of forward_vector (v ** 2); integrands without a trial or a test argument; ValueError.
-# With the draws of amendment 2 (t2 = -sign(t1) |r|, so a t1 + b t2 has the sign of t1) the scalar
+# With draws of opposite sign (t2 = -sign(t1) |r|, so a t1 + b t2 has the sign of t1) the scalar
 # abs(u) v and relu(u) v are rejected deterministically, hence on every mesh (with independent draws a
 # point accepted them with probability 0.157); the linear-form scalars abs(v), relu(v) need the same
-# draw rule for the test values (my reading of "Draws"), checked on one mesh
+# draw rule for the test values, checked on one mesh
 @pytest.mark.parametrize("name", ["tri", "tet"])
 def test_the_probe_rejects_non_bilinear_forms(name):
     asm = lagrange_two_fields(name)
@@ -355,7 +355,7 @@ def test_the_probe_rejects_non_bilinear_forms(name):
             target.assemble_vector(func=func, scalar_data={"k": 1.0} if "k" in func.__code__.co_varnames else None)
 
 
-# catches (2.3): a probe that draws from the global random generator (the state must be untouched),
+# catches: a probe that draws from the global random generator (the state must be untouched),
 # on the CPU
 @pytest.mark.parametrize("name", ["tri", "tet10c"])
 def test_the_probe_leaves_the_global_random_state(name):

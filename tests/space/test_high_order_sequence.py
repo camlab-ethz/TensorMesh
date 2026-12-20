@@ -1,17 +1,18 @@
-"""Test 5 of section 5 of the high-order design (unit 6, draft 3; statement 3.5 as corrected by item 9.3, item 9.7):
-the discrete sequence of "Lagrange" / "N1curl" / "RT" / "DG" at k = 2, 3.
+"""The discrete de Rham sequence of "Lagrange" / "N1curl" / "RT" / "DG" of degree k >= 2 (Nedelec 1980, 1986;
+Raviart and Thomas 1977; Arnold, Falk and Winther, Acta Numer. 15, 2006): k = 2, 3, and k = 4 for the gradients of
+continuous Lagrange functions on tetrahedra.
 
-* grad P_k in R_k: gradients of continuous Lagrange functions of degree k (where the space exists: k = 2, 3 in 2-D,
-  k = 2 in 3-D) and of exact polynomials of P_k are reproduced by N1curl interpolation, with zero curl;
+* grad P_k in R_k: gradients of continuous Lagrange functions of degree k (k = 2, 3 in 2-D, k = 2, 3, 4 in 3-D)
+  and of exact polynomials of P_k are reproduced by N1curl interpolation, with zero curl;
 * rot P_k in D_k in 2-D (rot p = (d_2 p, -d_1 p)), for polynomials and continuous Lagrange functions;
 * Pi_RT(curl u) = curl(Pi_N1 u) in 3-D for smooth u, straight and curved, exact for polynomial u whose integrands the
   named rules integrate exactly, up to the quadrature of the functionals for a smooth u;
 * the two orthogonality relations on straight cells: int_K (div Pi_RT u - div u) q = 0 and, in 2-D,
   int_K (curl Pi_N1 u - curl u) q = 0 for q in P_{k-1};
 * the number of zero eigenvalues of curl-curl with tangential boundary conditions (SpaceAssembler) equals the dimension
-  of the gradient space counted from mesh.entities (item 9.3), straight and curved, 2^3 cubes in 3-D.
+  of the gradient space counted from mesh.entities, straight and curved, 2^3 cubes in 3-D.
 
-Values are measured with my own mapped tables, point location and entity counts (``_reference.py``). Skipped with
+Values are measured with independent mapped tables, point location and entity counts (``_reference.py``). Skipped with
 "feature not implemented yet" while ``get_family("N1curl").supports(Triangle, 2)`` is false.
 """
 import math
@@ -37,7 +38,7 @@ def gen(seed):
 
 
 def my_field(mesh, family, k, V, u, rule, key="value"):
-    """The field of the DOF vector u at the points of ``rule`` with my own mapped tables, and those points."""
+    """The field of the DOF vector u at the points of ``rule`` with the independent mapped tables, and those points."""
     t = R.tables(mesh, family, k, rule)
     return R.field_tables(t["value" if key == "value" else "der"], u, V.cell_dofs), t["x"]
 
@@ -49,11 +50,13 @@ def relative(a, b):
 # ======================================================================================
 # grad P_k in R_k, rot P_k in D_k
 # ======================================================================================
-# catches (3.5, 9.3, test 5): N1curl that does not contain the gradients of P_k -- edge functionals not reproducing
+# catches: N1curl that does not contain the gradients of P_k -- edge functionals not reproducing
 # the differences of the vertex values for k >= 2 (a test basis of the wrong degree on edges), face or cell
 # functionals of the wrong degree: the interpolant of the gradient of a random continuous Lagrange function of degree k
-# (my own point location and nodal basis) equals that gradient at my quadrature points, and its curl vanishes
-@pytest.mark.parametrize("name, k", [("ho-tri", 2), ("ho-tri", 3), ("ho-tet", 2), ("ho-tet-small", 2)])
+# (independent point location and nodal basis) equals that gradient at the reference quadrature points, and its
+# curl vanishes
+@pytest.mark.parametrize("name, k", [("ho-tri", 2), ("ho-tri", 3), ("ho-tet", 2), ("ho-tet-small", 2),
+                                     ("ho-tet", 3), ("ho-tet-small", 4)])
 def test_gradients_of_lagrange_functions_are_reproduced(name, k):
     mesh = R.fixture(name)
     D = mesh.entities.dim
@@ -68,8 +71,7 @@ def test_gradients_of_lagrange_functions_are_reproduced(name, k):
     close(curl, torch.zeros_like(curl), rtol=0, atol=1e-9 * float(grad.abs().max()), what="curl N1curl(grad u_h) = 0")
 
 
-# catches (3.5, 9.3, test 5): the same for exact polynomials of P_k (3-D at k = 3, where Lagrange of degree 3 does not
-# exist on tetrahedra, and every other case)
+# catches: the same for exact polynomials of P_k
 @pytest.mark.parametrize("name, k", [("ho-tri", 2), ("ho-tri", 3), ("ho-tet", 2), ("ho-tet", 3)])
 def test_gradients_of_polynomials_are_reproduced(name, k):
     mesh = R.fixture(name)
@@ -84,13 +86,13 @@ def test_gradients_of_polynomials_are_reproduced(name, k):
 
 
 def rot(grad):
-    """rot p = (d_2 p, -d_1 p) (item 9.3) from the gradient [..., 2]."""
+    """rot p = (d_2 p, -d_1 p) from the gradient [..., 2]."""
     return torch.stack([grad[..., 1], -grad[..., 0]], -1)
 
 
-# catches (3.5, 9.3, test 5): 2-D RT that does not contain rot P_k (the facet functionals of the wrong degree or with
+# catches: 2-D RT that does not contain rot P_k (the facet functionals of the wrong degree or with
 # the wrong normal, cell functionals of the wrong degree): the interpolant of rot p, p in P_k, and of rot u_h, u_h a
-# random continuous Lagrange function of degree k, equals it at my quadrature points, with zero divergence
+# random continuous Lagrange function of degree k, equals it at the reference quadrature points, with zero divergence
 @pytest.mark.parametrize("k", [2, 3])
 def test_rot_of_polynomials_and_lagrange_functions_in_rt(k):
     name = "ho-tri"
@@ -113,11 +115,11 @@ def test_rot_of_polynomials_and_lagrange_functions_in_rt(k):
 # ======================================================================================
 # Pi_RT curl = curl Pi_N1 (3-D)
 # ======================================================================================
-# catches (3.5, 9.3, test 5): interpolations that do not commute with the curl -- face functionals of N1curl and RT
+# catches: interpolations that do not commute with the curl -- face functionals of N1curl and RT
 # parametrised or oriented differently (the curl of an N1curl face function must be the RT face function of the same
 # face), cell functionals with the wrong pull-back, a 3-D RT normal N_c normalised: Pi_RT(curl u) = curl(Pi_N1 u) at my
 # quadrature points on straight and curved meshes, for a polynomial u whose integrands the named rules integrate
-# exactly (degree k + 2 on straight cells, 2 on curved ones: round-off, measured with my mock 2e-13, tolerance 1e-10)
+# exactly (degree k + 2 on straight cells, 2 on curved ones: round-off, measured 2e-13, tolerance 1e-10)
 # and for a smooth u (up to the quadrature of the functionals: measured 4e-8 to 2.5e-6 relative, tolerance 5e-5)
 @pytest.mark.parametrize("name, k", [("ho-tet", 2), ("ho-tet", 3), ("ho-tet10c", 2), ("ho-tet10c", 3)])
 def test_commuting_curl(name, k):
@@ -141,8 +143,8 @@ def test_commuting_curl(name, k):
 # ======================================================================================
 def cell_moments(mesh, family, k, V, uh, exact_der, n=None):
     """Per cell, I[K, s] = int_K (D Pi u - D u) q_s and the scale int_K |D u| |q_s|, D = div (RT) or the 2-D curl
-    (N1curl), q_s(x) = q^_s(eta(x)) my test basis of P_{k-1} on the sorted reference cell (on straight cells a basis
-    of P_{k-1}(K)), by my own rule in the sorted frame (exact for polynomial u)."""
+    (N1curl), q_s(x) = q^_s(eta(x)) a test basis of P_{k-1} on the sorted reference cell (on straight cells a basis
+    of P_{k-1}(K)), by an independent rule in the sorted frame (exact for polynomial u)."""
     D = mesh.entities.dim
     eta, w = R.own_rule(D, n or (k + 5))
     geom = R.Geometry(mesh)
@@ -157,10 +159,10 @@ def cell_moments(mesh, family, k, V, uh, exact_der, n=None):
     return torch.einsum("eq,eq,qs->es", jxw, dpi - du, q), torch.einsum("eq,eq,qs->es", jxw, du.abs(), q.abs())
 
 
-# catches (3.5, 9.3, test 5): RT facet or cell functionals of the wrong degree or orientation (the divergence of the
+# catches: RT facet or cell functionals of the wrong degree or orientation (the divergence of the
 # interpolant is then not the L2 projection of div u onto P_{k-1}), and for 2-D N1curl the edge / cell functionals
 # (curl Pi u not the projection of curl u): int_K (D Pi u - D u) q = 0 on every straight cell for every q of P_{k-1},
-# relative to int_K |D u| |q|: exact for a polynomial u of degree k + 1 (measured with my mock 8e-13, tolerance
+# relative to int_K |D u| |q|: exact for a polynomial u of degree k + 1 (measured 8e-13, tolerance
 # 1e-10), up to the quadrature of the functionals for a smooth u (measured 3e-8 to 4.5e-5, tolerance 5e-4)
 @pytest.mark.parametrize("name, family, k", [("ho-tri", "RT", 2), ("ho-tri", "RT", 3), ("ho-tet", "RT", 2),
                                              ("ho-tet", "RT", 3), ("ho-tri", "N1curl", 2), ("ho-tri", "N1curl", 3)])
@@ -184,8 +186,9 @@ def curl_curl(self, curlE, curlF):
 
 
 def gradient_space_dimension(mesh, k):
-    """Item 9.3: n_v + (k - 1) n_e + C(k - 1, 2) n_f + C(k - 1, 3) n_c over interior vertices, edges, faces and all
-    cells in 3-D; n_v + (k - 1) n_e + C(k - 1, 2) n_c in 2-D; interior = outside the closure of the boundary facets."""
+    """The dimension of the gradient space: n_v + (k - 1) n_e + C(k - 1, 2) n_f + C(k - 1, 3) n_c over interior
+    vertices, edges, faces and all cells in 3-D; n_v + (k - 1) n_e + C(k - 1, 2) n_c in 2-D; interior = outside the
+    closure of the boundary facets."""
     ent = mesh.entities
     verts, edges, faces = R.closure(ent, ent.boundary_facets)
     nv, ne = ent.n_vertex - len(verts), ent.n_edge - len(edges)
@@ -195,18 +198,18 @@ def gradient_space_dimension(mesh, k):
     return nv + (k - 1) * ne + math.comb(k - 1, 2) * nf + math.comb(k - 1, 3) * ent.n_cell
 
 
-# catches (3.5, 9.3, items 9.7, test 5): spurious or missing kernel functions of the discrete curl -- face or cell
+# catches: spurious or missing kernel functions of the discrete curl -- face or cell
 # functions of N1curl inconsistent between cells (orientation), an incomplete space of gradients (R_k not containing
 # grad P_k), tangential boundary DOFs of the closure missed: the number of zero eigenvalues of K x = lambda M x on the
-# free DOFs equals the dimension of the gradient space (item 9.3), on 2^3 cubes in 3-D and a 4 x 3 grid in 2-D,
+# free DOFs equals the dimension of the gradient space, on 2^3 cubes in 3-D and a 4 x 3 grid in 2-D,
 # straight and curved (simply connected, connected boundary); a clear gap separates the zero from the positive
-# eigenvalues (measured with my mock, see the [measure] line)
+# eigenvalues (see the [measure] line)
 @pytest.mark.parametrize("name, k", [("tri", 2), ("tri", 3), ("tri6c", 2), ("tri6c", 3), ("tet", 2), ("tet", 3),
                                      ("tet10c", 2), ("tet10c", 3)])
 def test_curl_curl_kernel_is_the_gradients(name, k):
     mesh = R.fixture(name)
     V = space(name, "N1curl", k)
-    order = max(6, 2 * k) if R.is_curved(name) else None          # positive weights on curved cells (item 9.6)
+    order = max(6, 2 * k) if R.is_curved(name) else None          # positive weights on curved cells
     asm = R.form_class([R.sfield("E", "F")], forward=curl_curl).from_spaces({"E": V}, quadrature_order=order)
     K = R.dense(asm())
     M = R.dense(asm(func=lambda E, F: (E * F).sum()))

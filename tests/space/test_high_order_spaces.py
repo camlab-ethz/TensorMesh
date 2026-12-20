@@ -1,11 +1,10 @@
-"""Tests 3 and 4 of section 5 of the high-order design (unit 6, draft 3; sections 1 to 4 and 9 normative, item 9.7 for
-the corrections): conformity and interpolation of "N1curl" and "RT" of degree 2 to 4 on meshes, through the real
+"""Conformity and interpolation of "N1curl" and "RT" of degree 2 to 4 on meshes, through the real
 ``FunctionSpace`` (numbering, ``interpolate``, ``tabulate``, ``trace``) on top of the families.
 
-* Conformity (test 3) on meshes whose global vertex ids are randomly permuted, with the control that every relative
+* Conformity on meshes whose global vertex ids are randomly permuted, with the control that every relative
   position of a shared facet in its two sorted cells and both signs of det J~ occur (``_reference.random_id_mesh``),
-  straight and curved, k = 2, 3 and 4 in 2-D, k = 2, 3 in 3-D, and k = 4 in 3-D on the two tiny meshes of item 9.7.
-* Interpolation (test 4): functions of the space reproduced on straight meshes (my own point location) and on a single
+  straight and curved, k = 2, 3 and 4 in 2-D, k = 2, 3 in 3-D, and k = 4 in 3-D on two tiny meshes.
+* Interpolation: functions of the space reproduced on straight meshes (my own point location) and on a single
   curved cell (Newton inversion of the map); P_{k-1}^D reproduced; ``interpolate`` against my own entity integrals on
   curved meshes (edges and faces through their own nodes); order k of the interpolation error; complex fields.
 
@@ -55,9 +54,9 @@ def trace_component(family, n, v):
 
 
 # ======================================================================================
-# test 3: numbering, conformity
+# numbering, conformity
 # ======================================================================================
-# catches (test 3, items 7, 9.7): conformity meshes on which an orientation error of face DOFs could hide -- every
+# catches: conformity meshes on which an orientation error of face DOFs could hide -- every
 # pair (position of the facet in the sorted minus cell, position in the sorted plus cell) occurs on the interior facets
 # (16 pairs in 3-D, 9 in 2-D), det J~ takes both signs, and my positions are MeshEntities.facet_sorted_local
 @pytest.mark.parametrize("name", ["ho-tri", "ho-tri6c", "ho-tet", "ho-tet-small", "ho-tet10c"])
@@ -72,7 +71,7 @@ def test_meshes_cover_every_relative_position(name):
     assert torch.equal(ranks, ent.facet_sorted_local.cpu()[ent.interior_facets.cpu()])
 
 
-# catches (constraint 2, 2.2, test 3): a generic numbering that assumes one DOF per entity, or a family whose counts
+# catches: a generic numbering that assumes one DOF per entity, or a family whose counts
 # disagree with the numbering: n_dofs, nb, dofs_per_entity, cell_dofs (the local order of the protocol read on the
 # sorted reference cell, every entity's DOFs in the order of its functionals) and entity_dofs (dof = offset[d] +
 # entity_id k_d + j) against my own numbering
@@ -88,7 +87,7 @@ def test_numbering_with_several_dofs_per_entity(name, family, k):
         assert torch.equal(V.entity_dofs(d), R.ho_entity_dofs(mesh, family, k, d)), "entity_dofs(%d)" % d
 
 
-# catches (3.2, test 3): tangential (N1curl) / normal (RT) traces that jump across interior facets -- face DOFs
+# catches: tangential (N1curl) / normal (RT) traces that jump across interior facets -- face DOFs
 # oriented by the cell instead of the sorted frame, the two parameters of a face swapped on some of its positions in
 # the sorted cell (visible only where the facet sits at different positions in its two cells: all of them occur here,
 # test above), edge DOFs reversed, a wrong sign of det J~ on curved cells: for random DOF vectors, through
@@ -106,7 +105,7 @@ def test_continuity_through_the_trace(name, family, k):
     assert float(other.abs().max()) > 1e-3 * scale, "control: the other component does not jump"
 
 
-# catches (3.2, test 3, item 9.7): the same through V.tabulate at matching points that I compute myself from
+# catches: the same through V.tabulate at matching points that I compute myself from
 # facet_embed and EMBEDS (the cell tables and fold_sorted, which the trace does not use), with the canonical tangents
 # and normal from each facet's own nodes (curved facets included)
 @pytest.mark.parametrize("name, family, k", CONF)
@@ -136,7 +135,7 @@ def test_continuity_through_tabulate(name, family, k):
     assert float(other.abs().max()) > 1e-3 * scale * size, "control: the other component does not jump"
 
 
-# catches (3.2, test 3): edge DOFs of 3-D N1curl whose tangential trace along an edge differs between the cells around
+# catches: edge DOFs of 3-D N1curl whose tangential trace along an edge differs between the cells around
 # it (an edge reversed in some cells, edge functionals counted from the other end for k >= 2): from every cell around
 # every edge, through V.tabulate at points of the curved edge, the tangential component agrees; control: the full
 # vector differs between cells
@@ -178,7 +177,7 @@ def all_facet_traces(mesh, V, family, U):
         max(float(vm.abs().max()), float(vp.abs().max()))
 
 
-# catches (3.2, items 9.7, test 3): cell-interior DOFs whose functions have a tangential (N1curl) / normal (RT) trace
+# catches: cell-interior DOFs whose functions have a tangential (N1curl) / normal (RT) trace
 # on some facet (functionals of the cell built with the wrong pull-back or entity, interior functions that are not
 # bubbles): a vector supported on the cell DOFs has zero such trace on every facet, from both sides; control: the full
 # vector trace does not vanish
@@ -197,7 +196,7 @@ def test_cell_interior_dofs_have_no_trace(name, family, k):
     assert scale > 1e-3, "control: the full trace of the interior functions does not vanish"
 
 
-# catches (3.2, items 9.7, test 3): facet DOFs that leak into the tangential / normal trace on other facets or have
+# catches: facet DOFs that leak into the tangential / normal trace on other facets or have
 # none on their own (a face functional of the wrong entity, face DOFs of one face numbered on another): a vector
 # supported on one facet's DOFs (an interior and a boundary facet) has a non-zero trace on that facet, from both sides,
 # and a zero one on every other facet; for 3-D N1curl also one edge's DOFs: non-zero only on the facets around the edge
@@ -235,9 +234,9 @@ def test_one_facet_dofs_trace_on_that_facet_only(name, family, k):
 
 
 # ======================================================================================
-# test 4: interpolation
+# interpolation
 # ======================================================================================
-# catches (3.5, test 4): interpolation that does not invert the basis on meshes -- functionals evaluated in the mesh
+# catches: interpolation that does not invert the basis on meshes -- functionals evaluated in the mesh
 # frame instead of the sorted one, face parameters swapped, the wrong pull-back on a cell, a family whose dual() and
 # tabulate() disagree on some entity: a random function of the space (my own mapped basis, evaluated through my own
 # point location) is reproduced by V.interpolate, on straight meshes with permuted ids
@@ -252,7 +251,7 @@ def test_functions_of_the_space_are_reproduced(name, family, k):
     close(V.interpolate(fn), U, rtol=1e-10, atol=1e-10, what="interpolate(a function of the space)")
 
 
-# catches (3.1, 3.5, items 9.7, test 4): the same on one curved cell (straight-chord geometry for the functionals,
+# catches: the same on one curved cell (straight-chord geometry for the functionals,
 # a pull-back that is not Piola-invariant on curved entities, the wrong cell pull-back J~^T / adj(J~)): my own mapped
 # basis at points located by Newton's method is reproduced; k = 2 to 4, 2-D and 3-D, two cells
 @pytest.mark.parametrize("family", FAMS)
@@ -270,7 +269,7 @@ def test_functions_of_the_space_are_reproduced_on_a_curved_cell(family, D, k):
         close(V.interpolate(fn), U, rtol=1e-10, atol=1e-10, what="interpolate on a curved cell (seed %d)" % seed)
 
 
-# catches (3.4, 3.5, test 4): P_{k-1}^D not reproduced on straight meshes (functionals or basis of the wrong space, a
+# catches: P_{k-1}^D not reproduced on straight meshes (functionals or basis of the wrong space, a
 # missing scale of N_c, J_e^T on faces): the interpolant of a random field of P_{k-1}^D equals it at my own quadrature
 # points, with its curl / div
 @pytest.mark.parametrize("name, family, k", STRAIGHT)
@@ -289,7 +288,7 @@ def test_polynomials_of_degree_k_minus_one_are_reproduced(name, family, k):
     close(der, exact.reshape(der.shape), rtol=1e-9, atol=1e-9, what="P_{k-1} derivative")
 
 
-# catches (2.3, 3.1, items 9.7, test 4): interpolation on curved meshes with the wrong functionals -- edges and faces
+# catches: interpolation on curved meshes with the wrong functionals -- edges and faces
 # taken straight, the facet normal normalised or reversed, the cell pull-back J~^T for RT or adj(J~) for N1curl, the
 # cell read in the mesh frame, a face parametrisation off the canonical order, test functions in another order:
 # V.interpolate(g) equals my own entity integrals (own_dofs: every edge and face through its own nodes, the cell in
@@ -309,9 +308,10 @@ def test_interpolate_equals_my_entity_integrals(name, family, k):
 RATE_LEVELS = {2: (4, 8), 3: (2, 4)}
 
 
-# catches (3.4, test 4): an interpolation of the wrong order (functionals that only reproduce lower degrees, a wrong
+# catches: an interpolation of the wrong order (functionals that only reproduce lower degrees, a wrong
 # derivative): the L2 error and the curl / div error of the interpolant of a smooth field (SmoothField, non-zero curl
-# and div) decrease at the rate k between two sheared unit grids (measured with my mock: see the [measure] lines)
+# and div) decrease at the rate k between two sheared unit grids (measured with an independent implementation: see the
+# [measure] lines)
 @pytest.mark.parametrize("family", FAMS)
 @pytest.mark.parametrize("D", [2, 3])
 @pytest.mark.parametrize("k", [2, 3])
@@ -334,7 +334,7 @@ def test_interpolation_error_is_of_order_k(family, D, k):
     assert k - 0.4 < r1 < k + 0.8, "derivative rate %.2f, expected %d" % (r1, k)
 
 
-# catches (test 4): complex fields interpolated wrongly (the imaginary part dropped or conjugated, a real result): the
+# catches: complex fields interpolated wrongly (the imaginary part dropped or conjugated, a real result): the
 # interpolant of g_r + i g_i is complex128 and equals interpolate(g_r) + i interpolate(g_i), straight and curved
 @pytest.mark.parametrize("name, family, k", [("ho-tri6c", f, 3) for f in FAMS] + [("ho-tet", f, 2) for f in FAMS]
                          + [("ho-tet10c", f, 3) for f in FAMS])

@@ -1,30 +1,28 @@
-"""Reference machinery of the tests of ``tensormesh.dg`` (unit 5), written from the mathematics only.
+"""Reference machinery of the tests of ``tensormesh.dg``, written from the mathematics only.
 
-Specification: sections 1 to 4 and 9 of the DG design (draft 3, "discontinuous Galerkin residuals of
-conservation laws"). Nothing in this module calls ``tensormesh.dg``, the ``load`` methods of the
+Nothing in this module calls ``tensormesh.dg``, the ``load`` methods of the
 evaluators or the new Runge-Kutta tableaux; the guards below only record whether they exist, so that
 the self-tests in ``test_reference_dg.py`` run before the feature does. The geometry, the bases, the
 facet matching points and normals, the quadrature of my own and the mesh fixtures come from
 ``tests/space/_reference.py`` (self-tested in ``tests/space/test_reference.py``); the library's
 quadrature rules (``Element.get_quadrature``) are existing infrastructure, used where a test must
-integrate with the very rule the design prescribes.
+integrate with the very rule the library uses.
 
 Contents
 --------
 * Guards: ``tensormesh.dg`` (missing while ``import tensormesh.dg`` raises ImportError and there is no
   ``tensormesh/dg/``), ``SSPRK3`` / ``RK4`` in ``tensormesh.ode``, the example file.
-* ``P(q)`` of section 2.2 (the smallest order >= q whose rule has positive weights) and the default
+* ``P(q)`` (the smallest order >= q whose rule has positive weights) and the default
   orders of the residual, the mass, ``project`` and ``error``.
 * Meshes from connectivity: hand-made meshes of three cells of different sizes and both
   orientations (straight or curved), squares ``[-L, L]^2``.
-* The dense residual of section 3.1 (my own bases, matching points, facet geometry and normals),
-  dense mass blocks, my own L2 projection, integral and error, my own ``time_step`` formula
-  (section 2.2 with the rules of section 9, item 1).
+* The dense residual (my own bases, matching points, facet geometry and normals),
+  dense mass blocks, my own L2 projection, integral and error, my own ``time_step`` formula.
 * The compressible Euler equations: primitive / conservative variables, the flux, the speeds, the
-  Rusanov flux, the wall state, HLLC twice -- the vector formulas of section 2.3 and an independent
+  Rusanov flux, the wall state, HLLC twice -- in vector form along the facet normal and as an independent
   implementation in the rotated frame of Toro, *Riemann Solvers and Numerical Methods for Fluid
   Dynamics* (3rd ed., 2009), sections 10.4 to 10.6, with the tangential velocities as passive scalars.
-* Exact solutions: the isentropic vortex of section 2.5, a density wave, translated and rotated
+* Exact solutions: the isentropic vortex, a density wave, translated and rotated
   advection profiles, and the residual of the PDE at any point by autograd (to check that they are
   solutions before using them).
 * Runge-Kutta steps of my own: SSPRK3 in the Shu-Osher form, the classical RK4, a generic Butcher step.
@@ -55,7 +53,7 @@ GAMMA = 1.4
 def _find_dg():
     """(module, None), or (None, None) while the feature does not exist, or (None, error).
 
-    Section 4 puts the feature in ``tensormesh/dg/``. An ImportError of ``import tensormesh.dg`` while
+    The feature lives in ``tensormesh/dg/``. An ImportError of ``import tensormesh.dg`` while
     that directory does not exist means "not implemented yet"; with the directory present it is the
     feature's failure, kept to fail every test that asks for the feature. Any other exception
     propagates (a collection error)."""
@@ -80,7 +78,7 @@ def dg(name):
     if DG_ERROR is not None:
         pytest.fail("tensormesh/dg/ exists, but `import tensormesh.dg` fails: %r" % (DG_ERROR,))
     if not hasattr(DG_MODULE, name):
-        pytest.fail("tensormesh.dg does not export %r (section 2)" % name)
+        pytest.fail("tensormesh.dg does not export %r" % name)
     return getattr(DG_MODULE, name)
 
 
@@ -92,7 +90,7 @@ needs_ssprk3 = pytest.mark.skipif(not HAVE_SSPRK3,
 def ode(name):
     """``SSPRK3`` / ``RK4`` / ``ExplicitRungeKutta`` from tensormesh.ode; a missing one fails the test."""
     if not hasattr(tm_ode, name):
-        pytest.fail("tensormesh.ode does not export %r (section 2.4)" % name)
+        pytest.fail("tensormesh.ode does not export %r" % name)
     return getattr(tm_ode, name)
 
 
@@ -102,7 +100,7 @@ needs_example = pytest.mark.skipif(not EXAMPLE.exists(),
 
 
 # ======================================================================================
-# quadrature orders of section 2.2
+# quadrature orders
 # ======================================================================================
 def cell_element(D):
     return Triangle if D == 2 else Tetrahedron
@@ -114,7 +112,7 @@ def facet_element(D):
 
 def positive_order(element, q):
     """``P(q)``: the smallest order >= max(1, q) whose rule ``element.get_quadrature`` has only positive
-    weights (computed from the rules, section 9)."""
+    weights (computed from the rules)."""
     k = max(1, int(q))
     while True:
         w, _ = element.get_quadrature(k, DT)
@@ -124,7 +122,7 @@ def positive_order(element, q):
 
 
 def default_orders(D, p, m):
-    """The orders of section 2.2 / 9, item 9, for a space of degree p on a mesh of order m."""
+    """The default orders for a space of degree p on a mesh of order m."""
     cell = positive_order(cell_element(D), max(1, 2 * p, p - 1 + (D - 1) * (m - 1)))
     facet = positive_order(facet_element(D), max(2 * p + 1, p + (D - 1) * (m - 1)))
     mass = positive_order(cell_element(D), max(cell, 2 * p + D * (m - 1)))
@@ -212,7 +210,7 @@ def broadcast(value, shape, what="result"):
 
 
 def nodal_state(mesh, degree, cell_dofs, n_dofs, fn, points=None):
-    """DG DOFs [n_dofs, C] by the nodal property (section 3.3 of the foundation design): u[cell_dofs[K,
+    """DG DOFs [n_dofs, C] by the nodal property: u[cell_dofs[K,
     i]] = fn(F_K(node_i)) [C]; a polynomial of degree <= p in physical coordinates is reproduced
     exactly on straight cells."""
     D = mesh.entities.dim
@@ -247,7 +245,7 @@ def _scatter(out, dofs, local):
 
 
 def rusanov(flux, max_speed):
-    """The Rusanov flux of section 2.2 built from plain functions flux(u, x, t) [..., C, D] and
+    """The Rusanov flux built from plain functions flux(u, x, t) [..., C, D] and
     max_speed(u, n, x, t) [...] (broadcast)."""
     def numerical_flux(um, up, n, x, t):
         Fm = (flux(um, x, t) * n[..., None, :]).sum(-1)
@@ -260,7 +258,7 @@ def rusanov(flux, max_speed):
 
 def dense_residual(mesh, degree, cell_dofs, U, t, flux, numerical_flux, source=None, groups=(), orders=(2, 3),
                    points=None):
-    """The residual of section 3.1 with my own bases, geometry, matching points and normals, at the
+    """The residual with my own bases, geometry, matching points and normals, at the
     library's rules of the given orders (cell, facet), for a state U [..., n_dofs, C]:
 
         R[i, c] = sum_K int_K (F_c . grad phi_i + S_c phi_i) - sum_int int_f Fhat_c (phi_i^- - phi_i^+)
@@ -397,11 +395,11 @@ def own_error(mesh, degree, cell_dofs, U, fn, rule, points=None):
 
 
 # --------------------------------------------------------------------------------------
-# time step (section 2.2 and section 9, item 1)
+# time step
 # --------------------------------------------------------------------------------------
 def cell_sizes(mesh, mass_order, facet_order, points=None):
     """h_K = 2 D |K| / |dK|: |K| with the rule of mass_order, |dK| from the facet weights of the facet rule
-    of facet_order (section 9, item 8), [E]."""
+    of facet_order, [E]."""
     ent = mesh.entities
     D = ent.dim
     vol = R.tables(mesh, "DG", 0, library_rule(D, mass_order), points=points)["JxW"].sum(1)
@@ -415,7 +413,7 @@ def cell_sizes(mesh, mass_order, facet_order, points=None):
 
 
 def default_cell_speed(max_speed, D):
-    """sqrt(D) times the largest max_speed(u, e_d, x, t) over the coordinate directions (section 2.2)."""
+    """sqrt(D) times the largest max_speed(u, e_d, x, t) over the coordinate directions."""
     def cell_speed(u, x, t):
         out = None
         for d in range(D):
@@ -429,7 +427,7 @@ def default_cell_speed(max_speed, D):
 
 def time_step_reference(mesh, degree, cell_dofs, U, t, cfl, orders, max_speed=None, cell_speed=None, groups=(),
                         points=None, neighbours=True):
-    """cfl min_K h_K / ((p + 1)(p + D) lambda_K) of section 2.2 with the rules of section 9, item 1.
+    """cfl min_K h_K / ((p + 1)(p + D) lambda_K).
 
     ``orders`` = (cell, facet, mass); ``max_speed`` / ``cell_speed``: the user functions the class
     overrides (None if not; at least one), the default cell_speed derived from max_speed when only that
@@ -542,14 +540,14 @@ def euler_rusanov(UL, UR, n, gamma=GAMMA):
 
 
 def euler_wall_state(U, n):
-    """(rho, rho v - 2 (rho v . n) n, E): the normal momentum reflected (section 2.3)."""
+    """(rho, rho v - 2 (rho v . n) n, E): the normal momentum reflected."""
     m = U[..., 1:-1]
     m = m - 2 * (m * n).sum(-1, keepdim=True) * n
     return torch.cat([U[..., :1], m, U[..., -1:]], -1)
 
 
 def hllc_wave_speeds(UL, UR, n, gamma=GAMMA):
-    """(S_L, S*, S_R) of section 2.3 (Davis estimates)."""
+    """(S_L, S*, S_R) with the Davis estimates."""
     rL, vL, pL = euler_primitive(UL, gamma)
     rR, vR, pR = euler_primitive(UR, gamma)
     qL, qR = (vL * n).sum(-1), (vR * n).sum(-1)
@@ -561,7 +559,7 @@ def hllc_wave_speeds(UL, UR, n, gamma=GAMMA):
 
 
 def hllc_design(UL, UR, n, gamma=GAMMA):
-    """HLLC by the vector formulas of section 2.3 (L the minus state)."""
+    """HLLC in vector form along the normal (L the minus state)."""
     SL, Ss, SR = hllc_wave_speeds(UL, UR, n, gamma)
 
     def star(U, S):
@@ -595,7 +593,7 @@ def orthonormal_frame(n):
 def hllc_toro(UL, UR, n, gamma=GAMMA):
     """HLLC in the rotated frame (Toro 2009, eqs. 10.37 to 10.39 and 10.26): the momentum rotated into
     (normal, tangential) components, the one-dimensional HLLC flux with the tangential velocities as
-    passive scalars, the momentum flux rotated back. Wave speeds: the Davis estimates of the design."""
+    passive scalars, the momentum flux rotated back. Wave speeds: the Davis estimates."""
     frame = orthonormal_frame(n)                                           # [..., D, D]
     D = n.shape[-1]
 
@@ -670,7 +668,7 @@ def rotate_state(U, Q):
 # exact solutions
 # ======================================================================================
 def vortex(x, t, gamma=GAMMA, beta=5.0):
-    """The isentropic vortex of section 2.5: x' = x - t, y' = y - t, r^2 = x'^2 + y'^2,
+    """The isentropic vortex: x' = x - t, y' = y - t, r^2 = x'^2 + y'^2,
     v = (1, 1) + beta / (2 pi) e^{(1 - r^2) / 2} (-y', x'), T = 1 - (gamma - 1) beta^2 / (8 gamma pi^2)
     e^{1 - r^2}, rho = T^{1 / (gamma - 1)}, p = rho^gamma. x [..., 2], t broadcast; returns [..., 4]."""
     x = torch.as_tensor(x)

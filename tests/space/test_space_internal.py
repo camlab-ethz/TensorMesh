@@ -2,7 +2,7 @@
 
 * :func:`~tensormesh.space.tables.fold_sorted`: the sorted-frame tables with
   ``Dσ`` folded in, mapped with the mesh Jacobian ``J_K``, equal the raw
-  reference basis mapped with ``J̃ = J_K Dσ`` (design section 3.2), for every
+  reference basis mapped with ``J̃ = J_K Dσ``, for every
   permutation and for the identity, covariant and contravariant mappings;
   ``σ`` and its inverse map the reference vertices as specified.
 * The dual pull-backs that no shipped family uses, written here from their

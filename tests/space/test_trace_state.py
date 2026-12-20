@@ -1,18 +1,17 @@
 """TraceEvaluator state: cached geometry across in-place changes, casts and moves; the points
 buffer (contiguous, real, aliasing mesh.points until update_points or a cast / move that returns
-a new tensor); inference mode; precision round trips; partial basis requests; the sharing rule of
-3.1; memory proportional to the trace's own facets; dtypes and devices of u.
+a new tensor); inference mode; precision round trips; partial basis requests; the sharing rule;
+memory proportional to the trace's own facets; dtypes and devices of u.
 
-Specification: section 3.4 of the foundation design (as amended: the points buffer and its alias,
-no-op casts, non-contiguous mesh.points, the geometry caching rules and inference mode, the cost
-of building a trace) -- statements made "for both evaluators" -- and the sharing rule of section
-3.1; from section 6 the trace parts of 17 to 19. These are the state tests of
-test_evaluator_state.py / test_evaluator.py repeated for TraceEvaluator; the rulings that no
+The rules (the points buffer and its alias, no-op casts, non-contiguous mesh.points, the geometry
+caching rules and inference mode, the cost of building a trace) hold for both evaluators, as does
+the sharing rule. These are the state tests of
+test_evaluator_state.py / test_evaluator.py repeated for TraceEvaluator; the rules that no
 earlier test pins (the alias and its exceptions; inference mode with inference and with ordinary
 points; tensors created from ordinary points stay ordinary) are checked for both evaluators.
 Every expected value comes from ``_reference.py`` (my own facet geometry and mapped bases at the
 points the evaluator holds), so no test assumes either a copy of the points or sharing except the
-alias tests, which check the ruling itself.
+alias tests, which check the rule itself.
 
 Skipped as a whole while tensormesh.space does not exist; every test that needs the trace skips
 with "feature not implemented yet" while V.trace raises NotImplementedError; the CUDA tests also
@@ -119,7 +118,7 @@ def expected_x(kind, mesh, family, degree, facets, points):
 
 def warm_up(kind, V, facets, u):
     """Evaluate a throwaway evaluator outside inference mode, so that what the space itself caches
-    (its float64 tables, section 3.2) exists before an evaluator is used under inference mode: the
+    (its float64 tables) exists before an evaluator is used under inference mode: the
     tests that call this are about the tensors an evaluator creates from the points."""
     touch_any(kind, build(kind, V, facets), V, u)
 
@@ -131,7 +130,7 @@ CAST_CASES = [("small-tri6c", "N1curl", 1), ("small-tri6c", "Lagrange", 2), ("sm
               ("small-tet10c", "DG", 1), ("small-tet", "N1curl", 1)]
 
 
-# catches (3.4): a cast that converts cached geometry and working tables instead of dropping them
+# catches: a cast that converts cached geometry and working tables instead of dropping them
 # -- after the geometry, values, derivatives and bases were read (cached) and the points were
 # changed in place, .float() / .double() / .to(float32) / .to(complex128) / .to(complex64) must
 # give the x, FxW, normal, orientation, values, derivatives and bases of the new points (a
@@ -155,7 +154,7 @@ def test_trace_casts_drop_the_cached_geometry(name, family, degree, cast, target
     check_against_points(tr, V, mesh, family, degree, facets, u, "%s changed in place, then %s" % (target, cast))
 
 
-# catches (3.4): float32 geometry or tables cached and widened by .double() instead of being
+# catches: float32 geometry or tables cached and widened by .double() instead of being
 # recomputed -- with points exactly representable in float32 (dyadic) no update_points is needed:
 # x, FxW and the normals (which involve square roots) must be the float64 values, not widened
 # float32 ones, and everything must agree with a float64-only trace
@@ -190,7 +189,7 @@ PRECISION_CASES = [("small-tri6c", "N1curl", 1), ("small-tri6c", "RT", 1), ("sma
                    ("small-tet10c", "Lagrange", 1)]
 
 
-# catches (test 19 for the trace): reference tables kept as module buffers (or rebuilt from the
+# catches: reference tables kept as module buffers (or rebuilt from the
 # points dtype) that a float32 round trip truncates, float32 geometry cached and widened: after
 # tr.float() (everything read in float32: the results have the float32 dtype, the orientation
 # too), tr.double() and tr.update_points(points64) everything agrees with a float64-only trace
@@ -219,7 +218,7 @@ def test_trace_float_round_trip_keeps_float64_precision(name, family, degree):
             close(b[key], b64[key], what="basis %s, %s" % (key, side), **tight)
 
 
-# catches (test 19 for the trace, 3.4: _apply keeps geometry real): a complex cast that makes x,
+# catches (_apply keeps geometry real): a complex cast that makes x,
 # FxW, the normals or the orientation complex, or breaks the evaluation of complex u
 @pytest.mark.parametrize("name, family, degree", PRECISION_CASES)
 def test_trace_complex_cast_keeps_the_geometry_real(name, family, degree):
@@ -238,7 +237,7 @@ def test_trace_complex_cast_keeps_the_geometry_real(name, family, degree):
         close(deriv(tr, V, uc, side), deriv(tr64, V, uc, side), what="complex derivative after the cast, %s" % side)
 
 
-# catches (3.4): u of another dtype not promoted with the trace's (float32 u on a float64 trace
+# catches: u of another dtype not promoted with the trace's (float32 u on a float64 trace
 # truncating the result, complex64 u giving complex64, float64 u on a float32 trace giving float32)
 @pytest.mark.parametrize("name, family, degree", [("small-tri6c", "N1curl", 1), ("small-tet10c", "RT", 1),
                                                   ("small-tet10c", "Lagrange", 2)])
@@ -266,7 +265,7 @@ def test_trace_dtype_of_u_is_promoted(name, family, degree):
 # ======================================================================================
 # inference mode
 # ======================================================================================
-# catches (3.4): an in-place change of points that carry no version counter (inference tensors,
+# catches: an in-place change of points that carry no version counter (inference tensors,
 # created inside inference mode) not seen by the trace because its cache is keyed on the version
 # counter, or on the identity of the buffer: "inside", everything happens under inference mode;
 # "cached-outside", the inference points are installed and everything is read (and possibly
@@ -336,7 +335,7 @@ def _loss(kind, obj, V, u, facets):
     return total
 
 
-# catches (3.4 ruling: "under torch.inference_mode() nothing is written to the caches"): geometry or
+# catches (the rule "under torch.inference_mode() nothing is written to the caches"): geometry or
 # tables computed under inference mode and kept -- they are inference tensors, which autograd
 # cannot save, so a later backward through results that use them fails (or differs from a fresh
 # evaluator). Everything is read under inference mode (x, FxW / JxW, normal, orientation, values,
@@ -364,7 +363,7 @@ def test_nothing_is_cached_under_inference_mode(kind, name, family, degree):
 INFERENCE_CASES = [("small-tri6c", "N1curl", 1), ("small-tet10c", "RT", 1), ("small-tet", "Lagrange", 1)]
 
 
-# catches (3.4 rulings: "Inside torch.inference_mode() cached geometry is never served (in-place
+# catches (the rules "Inside torch.inference_mode() cached geometry is never served (in-place
 # changes of ordinary tensors are not tracked there)"; "Geometry cached outside inference mode is
 # not served for points that are then modified in place inside it: it is recomputed"): an
 # evaluator that keys its cache on the version counter of ordinary points and serves it inside
@@ -374,7 +373,7 @@ INFERENCE_CASES = [("small-tri6c", "N1curl", 1), ("small-tet10c", "RT", 1), ("sm
 # inside and then outside ("then-outside", the evaluator was accessed inside in between), must
 # belong to the changed points. Checked for both evaluators.
 # Control, asserted and reported as a warning: what the version counter of an ordinary tensor does
-# under an in-place change inside inference mode. The review claimed it is not incremented; run
+# under an in-place change inside inference mode. It might not be incremented; run
 # with torch 2.14.1 (CPU) it is (0 -> 1), so this torch tracks the change and a cache keyed on the
 # version counter sees it; the test still pins the rule for an implementation that serves its
 # cache inside inference mode without consulting the counter.
@@ -411,7 +410,7 @@ def test_ordinary_points_changed_in_place_inside_inference_mode(read, kind, name
                                  "torch %s" % (before, after, torch.__version__))
 
 
-# catches (3.4: "tensors the evaluator creates from ordinary points stay ordinary, so that the
+# catches (the rules "tensors the evaluator creates from ordinary points stay ordinary, so that the
 # evaluator works with autograd afterwards"; "If mesh.points is not contiguous, the buffer is a
 # contiguous copy"): an evaluator built inside torch.inference_mode() on non-contiguous ordinary
 # mesh.points whose contiguous copy (or anything else it creates and keeps) is an inference tensor
@@ -442,7 +441,7 @@ def test_built_inside_inference_mode_on_non_contiguous_points(kind, name, family
     check_any(kind, obj, V, mesh, family, degree, facets, u0, "built inside inference mode")
 
 
-# catches (3.4, as above): update_points inside torch.inference_mode() with ordinary points that
+# catches (as above): update_points inside torch.inference_mode() with ordinary points that
 # need a copy (non-contiguous) turning the copy into an inference tensor, so that backward
 # afterwards fails or differs from an evaluator updated outside. Checked for both evaluators.
 @pytest.mark.parametrize("kind", ["trace", "cell"])
@@ -476,7 +475,7 @@ def test_update_points_inside_inference_mode_with_non_contiguous_points(kind, na
 # ======================================================================================
 # the points buffer
 # ======================================================================================
-# catches (3.4): a points buffer made complex by a complex cast, or kept non-contiguous after
+# catches: a points buffer made complex by a complex cast, or kept non-contiguous after
 # update_points with a non-contiguous tensor (on a trace over interior and boundary facets mixed)
 @pytest.mark.parametrize("name, family, degree", [("small-tri6c", "N1curl", 1), ("small-tet10c", "RT", 1),
                                                   ("small-tet10c", "Lagrange", 2)])
@@ -503,7 +502,7 @@ def test_trace_points_buffer_stays_real_and_contiguous(name, family, degree):
     check_against_points(tr, V, mesh, family, degree, facets, u, "after update_points with a non-contiguous tensor")
 
 
-# catches (3.4 ruling: "the points buffer is initialised with the tensor mesh.points itself,
+# catches (the rule "the points buffer is initialised with the tensor mesh.points itself,
 # without a copy: until update_points, a cast or a move of either object, the two alias, and an
 # in-place change of one is seen by the other"): a copy of the points (an in-place change of
 # mesh.points not seen, or one of the buffer not seen by the mesh), update_points that writes
@@ -558,7 +557,7 @@ def test_the_points_buffer_aliases_mesh_points_until_update_points_or_a_cast(kin
     close(other.x, expected_x(old), rtol=2e-4, atol=2e-5, what="after .float() the evaluator no longer follows mesh.points")
 
 
-# catches (3.4 as amended: "a cast or move of either object that actually returns a new tensor (a
+# catches (the rule "a cast or move of either object that actually returns a new tensor (a
 # no-op cast keeps the alias)"): an evaluator whose no-op casts or moves -- .double() and
 # .to(float64) of a float64 evaluator, .to(its own device), and the same no-op casts of the mesh --
 # copy the points buffer: after each, the buffer still shares storage with mesh.points and in-place
@@ -591,7 +590,7 @@ def test_a_no_op_cast_keeps_the_alias(kind, name, family):
         assert torch.equal(mesh.points, R.points_buffer(obj, mesh)), "after %s, the mesh no longer sees the buffer" % what
 
 
-# catches (3.4 as amended: "If mesh.points is not contiguous, the buffer is a contiguous copy and
+# catches (the rule "If mesh.points is not contiguous, the buffer is a contiguous copy and
 # there is no alias"): a non-contiguous points buffer (kept as mesh.points itself), or a copy that
 # still follows mesh.points or writes into it. Checked for both evaluators.
 @pytest.mark.parametrize("kind", ["trace", "cell"])
@@ -622,7 +621,7 @@ def test_non_contiguous_mesh_points_give_a_contiguous_copy_without_alias(kind, n
 
 
 # ======================================================================================
-# partial basis requests, the sharing rule of 3.1
+# partial basis requests, the sharing rule
 # ======================================================================================
 # catches: tr.basis(side, index) on a fresh trace that caches the geometry or tables of the
 # selected positions as the trace's own -- later values, derivatives, x, FxW, normals and full
@@ -656,7 +655,7 @@ def test_trace_partial_basis_first_does_not_become_the_geometry(name, family, de
             close(tr.basis(side, sel)[key], tab[key][sel], what="basis(%r, %s) again" % (side, kind))
 
 
-# catches (3.1 sharing rule): a trace that registers the mesh or its MeshEntities as a submodule
+# catches: a trace that registers the mesh or its MeshEntities as a submodule
 # (moving or casting the trace would then move or cast them out from under the mesh), or whose
 # casts reach the mesh's entities or points (the points buffer aliases mesh.points)
 @pytest.mark.parametrize("name, family, degree", [("small-tri6c", "N1curl", 1), ("small-tet10c", "RT", 1),
@@ -727,7 +726,7 @@ def _memory_mesh(D, size):
     return _MEMORY_MESHES[D, size]
 
 
-# catches (3.4 as amended: "Building a trace costs time and memory proportional to its own facets,
+# catches (the rule "Building a trace costs time and memory proportional to its own facets,
 # not to the mesh"), loosely: a trace that keeps per-mesh copies (facet_cells, facet_embed or cell
 # DOFs of every facet / cell, the connectivity, the geometry of every cell). For 6 boundary facets
 # the memory of the tensors the trace holds -- buffers, parameters and tensor attributes, also in
@@ -764,7 +763,7 @@ def test_a_trace_holds_memory_proportional_to_its_facets(D, family):
 DEVICE_CASES = [("tri6c", "N1curl", 1), ("tet10c", "RT", 1), ("tet10c", "Lagrange", 2), ("tri", "DG", 1)]
 
 
-# catches (3.4): a trace on a GPU mesh whose results are not on the GPU or differ from the CPU
+# catches: a trace on a GPU mesh whose results are not on the GPU or differ from the CPU
 # trace, u on the CPU rejected instead of moved to the trace's device, a trace that breaks after
 # .cpu() and back
 @needs_cuda
@@ -798,7 +797,7 @@ def test_a_trace_on_a_gpu_mesh(name, family, degree):
     check_against_points(tr, V, mesh, family, degree, facets, u, "after .cpu() and .cuda()")
 
 
-# catches (3.4): facet ids given as a CUDA tensor (the entities of a GPU mesh live there) rejected
+# catches: facet ids given as a CUDA tensor (the entities of a GPU mesh live there) rejected
 # or misread; tr.basis(side, index) with a non-None index on the GPU (an index tensor on the CPU or
 # on the GPU, a slice) that fails or selects other rows; tr.cells / tr.cell_dofs not on the
 # evaluator's device or not those of the given facets
@@ -829,7 +828,7 @@ def test_cuda_facet_ids_and_indices(name, family, degree):
         assert torch.equal(cells.cpu(), expected) and torch.equal(cd.cpu(), V.cell_dofs[expected])
 
 
-# catches (3.4: "tensors the evaluator creates from ordinary points stay ordinary"): update_points
+# catches (the rule "tensors the evaluator creates from ordinary points stay ordinary"): update_points
 # inside torch.inference_mode() with ordinary points on another device (the CPU, for an evaluator
 # on the GPU) whose moved copy is an inference tensor -- backward afterwards fails or differs from
 # an evaluator updated outside; the moved points not on the evaluator's device. Reading: like u,
@@ -863,7 +862,7 @@ def test_update_points_from_another_device_inside_inference_mode(kind, name, fam
     check_any(kind, obj, V, mesh, family, degree, facets.cpu(), u0, "update_points from the CPU inside inference mode")
 
 
-# catches (3.4, 3.1): a trace with cached geometry that keeps it through .cuda() after its points
+# catches: a trace with cached geometry that keeps it through .cuda() after its points
 # were changed in place, the mesh's entities moved by the trace's moves, a trace built after the
 # mesh moved that does not work on the GPU
 @needs_cuda

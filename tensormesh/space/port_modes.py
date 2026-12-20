@@ -36,6 +36,7 @@ modes biorthogonal, ``x_kᵀ r_l = 0`` for ``k ≠ l``, also in lossy media.
 
 **Experimental:** the interface may still change.
 """
+import functools
 import math
 import numbers
 from collections.abc import Sequence
@@ -114,20 +115,91 @@ def _check_mesh(mesh) -> None:
                                   f"the cross-section of a curved port would need curved triangles")
 
 
-def _check_reverse_mode(mesh, k0, eps, mu) -> None:
-    """``NotImplementedError`` for forward-mode automatic differentiation: a tangent on ``k0``, the materials or the
-    points (a dual tensor of :mod:`torch.autograd.forward_ad`, or a primal of :func:`torch.func.jvp`)."""
-    named = (("k0", k0), ("eps", eps), ("mu", mu), ("mesh.points", mesh.points))
-    dual = [name for name, value in named
-            if isinstance(value, torch.Tensor) and fwAD.unpack_dual(value).tangent is not None]
-    if dual:
-        names = dual[0] if len(dual) == 1 else ", ".join(dual[:-1]) + " and " + dual[-1]
-        verb = "carries" if len(dual) == 1 else "carry"
-        raise NotImplementedError(f"port_modes does not support forward-mode automatic differentiation "
-                                  f"(torch.autograd.forward_ad, torch.func.jvp), but {names} {verb} a tangent: the "
-                                  f"eigenproblem is solved in NumPy and its eigenpairs have a reverse-mode backward "
-                                  f"only, so the tangents of the modes would be lost; differentiate in reverse mode "
-                                  f"(backward, torch.autograd.grad)")
+def _vmap_error() -> NotImplementedError:
+    return NotImplementedError("port_modes does not support torch.func.vmap (here k0, the materials or the points are "
+                               "batched): the eigenproblem of every cross-section is solved on its own, in NumPy, and "
+                               "its listed modes (their count, order and normalisation) are chosen from its values; "
+                               "call port_modes once per batch element instead")
+
+
+def _forward_nesting() -> Optional[int]:
+    """How many forward-mode transforms of :mod:`torch.func` (``jvp``, ``jacfwd``) are active, counted on the
+    interpreter stack of :mod:`torch.func`; ``None`` where this PyTorch does not expose it (private)."""
+    try:
+        stack = torch._C._functorch.get_interpreter_stack()
+        jvp = torch._C._functorch.TransformType.Jvp
+        return sum(1 for level in stack or () if level.key() == jvp)
+    except Exception:                                  # an API that moved: unknown, which refuses forward mode
+        return None
+
+
+def _nested_forward_error(nesting: Optional[int]) -> NotImplementedError:
+    seen = (f"{nesting} forward-mode transforms of torch.func are active" if nesting is not None else
+            "this PyTorch does not expose how many forward-mode transforms of torch.func are active")
+    return NotImplementedError(
+        f"port_modes does not support forward mode over forward mode ({seen}): PyTorch runs the forward-mode rule of "
+        "an autograd function with forward-mode AD switched off, so torch.func.jvp of jvp, jacfwd of jacfwd or jacfwd "
+        "of hessian would miss the outer tangent inside the rule and return a wrong derivative. Combine forward mode "
+        "with reverse mode instead: torch.func.hessian (jacfwd of jacrev), jacrev of jacfwd, jacrev of jacrev, jvp "
+        "of grad, torch.autograd.forward_ad over backward, or backward / torch.autograd.grad with create_graph=True")
+
+
+def _differentiated(*values) -> bool:
+    """Whether a derivative is asked of one of ``values``: a tensor that requires grad (reverse mode, also under
+    :func:`torch.func.grad`) or carries a forward-mode tangent (:mod:`torch.autograd.forward_ad`,
+    :func:`torch.func.jvp`)."""
+    return any(isinstance(value, torch.Tensor) and (value.requires_grad or fwAD.unpack_dual(value).tangent is not None)
+               for value in values)
+
+
+class _Sink:
+    """Carries the result of a :class:`_Bottom` call or the listed modes of a :class:`_ListedEigen` call out of their
+    forward (private; deliberately not a container, which :mod:`torch.func` would flatten and copy)."""
+
+    def __init__(self, **items):
+        self.__dict__.update(items)
+
+
+class _Bottom(torch.autograd.Function):
+    """Runs ``fn`` on the values of tensors, outside every transform of :mod:`torch.func` (private).
+
+    The forward of an autograd function runs on the plain tensors below the transforms of :func:`torch.func.grad`
+    and :func:`torch.func.jvp` (whose wrapped tensors have no storage that NumPy could read), so ``fn`` may read
+    them with NumPy and build tensors that stay plain; its result leaves through ``sink.value``. It carries no
+    derivative: ``fn`` computes what depends on the values only (the topology of the port, the listed modes'
+    kinds). Under :func:`torch.func.vmap` it raises :class:`NotImplementedError`.
+    """
+
+    @staticmethod
+    def forward(fn, sink, *tensors):
+        with torch.no_grad():
+            sink.value = fn(*(t.detach() for t in tensors))
+        return torch.zeros(())
+
+    @staticmethod
+    def setup_context(ctx, inputs, output):
+        ctx.mark_non_differentiable(output)
+        ctx.n_inputs = len(inputs)
+
+    @staticmethod
+    def backward(ctx, grad):
+        return (None,) * ctx.n_inputs
+
+    @staticmethod
+    def jvp(ctx, *tangents):
+        return None
+
+    @staticmethod
+    def vmap(info, in_dims, *args):
+        raise _vmap_error()
+
+
+def _bottom(fn, *tensors):
+    """``fn(*values)`` on the plain values of ``tensors`` (at least one tensor), below the transforms of
+    :mod:`torch.func`; :class:`NotImplementedError` under :func:`torch.func.vmap` (private)."""
+    sink = _Sink(value=None)
+    _Bottom.apply(fn, sink, *tensors)
+    return sink.value
 
 
 def _check_int(value, name: str, low: int, high: Optional[int] = None) -> int:
@@ -209,9 +281,13 @@ def _selection(mesh, selector, kind: str, what: str) -> np.ndarray:
 # the cross-section: frame, 2-D mesh, spaces, DOF maps, essential conditions
 # ---------------------------------------------------------------------------
 class _Section:
-    """Everything of the port's cross-section that depends on the topology and the detached points (private)."""
+    """Everything of the port's cross-section that depends on the topology and the detached points (private).
 
-    def __init__(self, mesh, ids: np.ndarray, degree: int, quadrature_order: int, pec, natural):
+    ``P`` ``[n_points, 3]``: the values of the mesh's points, float64 on the CPU (a plain tensor, see
+    :class:`_Bottom`).
+    """
+
+    def __init__(self, mesh, P: torch.Tensor, ids: np.ndarray, degree: int, quadrature_order: int, pec, natural):
         ent = mesh.entities
         self.ids = ids
         n_points = mesh.n_points
@@ -226,7 +302,7 @@ class _Section:
                 raise NotImplementedError("port_modes does not support ports with identified (periodic) vertices: "
                                           "the cross-section of such a port is itself periodic")
         self.verts = verts
-        P = mesh.points.detach().to(device=_CPU, dtype=torch.float64)
+        self.cells = torch.from_numpy(ent.facet_cells.detach().cpu().numpy()[ids, 0])   # the cell behind each facet
         X = P[torch.from_numpy(verts)]
         # the facet normals, oriented out of their cells, and the plane
         elements = mesh.elements().detach().cpu().numpy()[:, :4]
@@ -352,14 +428,14 @@ class _Section:
         self.dirichlet3[self.map3[dir_t]] = True
 
 
-def _trace_check(section: _Section, mesh) -> None:
+def _trace_check(section: _Section, P: torch.Tensor) -> None:
     """The 2-D N1curl field equals the tangential trace of the 3-D field (float64, a vector of distinct entries).
 
     To ``max(TRACE_RTOL, PLANARITY_FACTOR · δ)``, ``δ`` the relative planarity defect of the port: a vertex out of the
     plane by ``d`` tilts its facets by about ``d / h``, by which their tangential traces differ from the plane's.
+    ``P``: the values of the mesh's points, as for :class:`_Section`.
     """
     V3, Vt, q = section.space_3d, section.space_t, section.quadrature_order
-    P = mesh.points.detach().to(device=_CPU, dtype=torch.float64)
     with torch.inference_mode(False):
         trace = V3.trace(torch.from_numpy(section.ids), q).to(_CPU).double()
         trace.update_points(P)
@@ -571,8 +647,8 @@ class _Spectrum:
         """``"simple"`` (one mode), ``"real"`` or ``"complex"`` (a cluster).
 
         ``"real"``: every member is real (to ``REAL_RTOL``) and the materials are real, given in a real dtype (a
-        self-conjugate cluster of a real matrix) or in a complex one (§19.1: the cluster then takes a real basis of
-        ``span(Re U, Im U)``; simple modes of a complex dtype are not snapped, §18.4). Every other cluster is complex.
+        self-conjugate cluster of a real matrix) or in a complex one (the cluster then takes a real basis of
+        ``span(Re U, Im U)``; simple modes of a complex dtype are not snapped). Every other cluster is complex.
         """
         if len(unit) == 1:
             return "simple"
@@ -663,7 +739,7 @@ def _defective_error(m: int, what: str, values: np.ndarray) -> ValueError:
 
 
 def _real_span(V: np.ndarray, Xt: np.ndarray, T: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
-    """``(Q, Λ)``: a real orthonormal basis ``Q`` ``[n_t, m]`` of ``span(Re V, Im V)`` and ``Λ = Qᵀ X_t Q`` (§19.1).
+    """``(Q, Λ)``: a real orthonormal basis ``Q`` ``[n_t, m]`` of ``span(Re V, Im V)`` and ``Λ = Qᵀ X_t Q``.
 
     ``V`` ``[n_t, m]``: eigenvectors of a cluster of real modes of the real matrix ``X_t``, computed in complex
     arithmetic (lossless materials given in a complex dtype), each a real vector up to its phase and round-off;
@@ -819,59 +895,229 @@ def _check_modes(beta: torch.Tensor, X: torch.Tensor, R: torch.Tensor, H: torch.
 
 
 # ---------------------------------------------------------------------------
-# gradients of the listed simple eigenpairs
+# the listed modes and the derivatives of the listed simple eigenpairs
 # ---------------------------------------------------------------------------
-class _ListedEigen(torch.autograd.Function):
-    r"""The listed simple eigenpairs ``(λ_k, x_k)`` of ``X_t``, ``u_kᵀ x_k = 1`` with ``u_k = e_{i*}`` (private).
+def _listed_modes(job: _Sink, Xt: torch.Tensor, Xz: torch.Tensor, Att: torch.Tensor, Btt: torch.Tensor,
+                  Btz: torch.Tensor, Bzz: torch.Tensor, T: torch.Tensor) -> _Sink:
+    """The listed modes of the reduced matrix ``X_t`` (plain tensors, read with NumPy; private).
 
-    The forward returns the eigenpairs computed outside (``lam [K]``,
-    ``vec [n_t, K]``, normalised so that ``vec[i*_k, k] == 1``). The backward
-    solves, per mode, the bordered adjoint system ``[[X_tᵀ − λ_k I, u_k],
-    [−x_kᵀ, 0]] [ξ_k; α_k] = [x̄_k; λ̄_k]`` with the holomorphic adjoints
-    ``x̄_k = conj(grad_x_k)``, ``λ̄_k = conj(grad_λ_k)`` (PyTorch's conjugate
-    Wirtinger convention; a missing gradient is zero) and returns ``conj(X̄)``
-    for a complex ``X_t`` and ``Re X̄`` for a real one, ``X̄ = −Σ_k ξ_k
-    x_kᵀ``. It never divides by a difference of eigenvalues and never touches
-    the unlisted spectrum (whose degeneracies do not matter). It cannot be
-    differentiated twice: a backward with ``create_graph=True`` raises
-    :class:`RuntimeError`.
+    ``job`` carries ``n_modes``, ``k0`` (a float), ``lossless``, ``epsmu`` and ``derivative`` (whether a derivative
+    is asked, which a listed cluster refuses). Returns, per listed mode and unit by unit, the eigenvalue ``lam``,
+    the transverse vector ``x`` scaled so that its largest entry ``x[i*]`` is ``1``, the longitudinal vector ``y``
+    of a cluster's mode (``None`` for a simple mode, whose ``y = X_z x / λ`` is computed in the graph), whether it is
+    real, ``i*``, and the units (the indices of the modes of each simple mode or cluster).
+    """
+    k_value, k2 = job.k0, job.k0 * job.k0
+    lam_all, vec_all = torch.linalg.eig(Xt)
+    lam_np, vec_np = lam_all.numpy(), vec_all.numpy()
+    real_input = not Xt.is_complex()
+    Xz_np = Xz.numpy()
+    dense = (Btt.numpy(), Btz.numpy(), T.numpy())
+    # the listed span from the eigenvalues of X_t, then its Rayleigh–Ritz pairs on the symmetric pencil (A, B):
+    # inside the span of nearly degenerate modes the eigenvectors of X_t err by about eps ‖X_t‖ / (|λ| gap), which
+    # the small, well-conditioned projected pencil removes
+    listed = _Spectrum(lam_np, real_input, k2, job.n_modes, job.lossless)
+    cutoff = sorted(int(listed.position[i]) for i in listed.listed
+                    if abs(lam_np[i]) <= (CUTOFF_RTOL * k_value) ** 2 * job.epsmu)    # |β| <= 1e-12 k0 sqrt(εμ)
+    if cutoff:
+        raise _cutoff_error(cutoff, k_value)
+    lam_np, vec_np = _ritz(listed, lam_np, vec_np, Xz_np, Att.numpy(), dense[0], dense[1], Bzz.numpy())
+    spectrum = _Spectrum(lam_np, real_input, k2, lam_np.shape[0], job.lossless)
+    if job.derivative and any(len(unit) > 1 for unit in spectrum.units):
+        bad = [unit for unit in spectrum.units if len(unit) > 1]
+        values = ", ".join(f"{complex(-lam_np[unit[0]]):.6g} ({len(unit)} modes)" for unit in bad)
+        raise ValueError(f"derivatives are requested (k0, the materials or the points require grad or carry a "
+                         f"forward-mode tangent) but listed modes form degenerate clusters at β² = {values}: "
+                         f"port_modes differentiates simple eigenvalues only; compute these modes under "
+                         f"torch.no_grad(), or list another n_modes")
+
+    # the listed modes: (lam, x, y) per mode, unit by unit; y is None where y = X_z x / lam
+    lam_list, x_list, y_list, real_list, istar, units = [], [], [], [], [], []
+    done: Dict[int, Tuple[np.ndarray, Optional[np.ndarray], complex]] = {}
+    for index, unit in enumerate(spectrum.units):
+        kind = spectrum.kind(unit)
+        partner = spectrum.partner_unit(unit)
+        start = len(lam_list)
+        if partner is not None and partner in done:              # the conjugates of a processed unit
+            X, Y, lam = done[partner]
+            X, Y, lam = X.conj(), (None if Y is None else Y.conj()), complex(np.conj(lam))
+            real = False
+        elif kind == "simple":
+            i = unit[0]
+            real = bool(spectrum.real_input and spectrum.is_real[i])     # then lam_np[i] is exactly real
+            X = vec_np[:, [i]].real.astype(np.complex128) if real else vec_np[:, [i]].astype(np.complex128)
+            Y = None
+            lam = complex(lam_np[i].real) if real else complex(lam_np[i])
+        else:
+            if kind == "real" and not spectrum.real_input:
+                # lossless materials in a complex dtype: the computed eigenvectors are complex combinations of real
+                # modes, so the cluster takes a real basis of span(Re U, Im U)
+                U, lam_block = _real_span(vec_np[:, unit], Xt.numpy().real, dense[2].real)
+                lam = complex(-np.mean(spectrum.b2[unit].real))
+            elif kind == "real":
+                columns, blocks = [], []
+                for i in unit:
+                    if lam_np[i].imag == 0:
+                        columns.append(vec_np[:, i].real)
+                        blocks.append(np.array([[lam_np[i].real]]))
+                    elif lam_np[i].imag > 0:
+                        v = vec_np[:, i]
+                        a, b = lam_np[i].real, lam_np[i].imag
+                        columns += [v.real, v.imag]
+                        blocks.append(np.array([[a, b], [-b, a]]))
+                U = np.stack(columns, 1).astype(np.complex128)
+                lam_block = np.zeros((U.shape[1], U.shape[1]), dtype=np.complex128)
+                at = 0
+                for block in blocks:
+                    m = block.shape[0]
+                    lam_block[at:at + m, at:at + m] = block
+                    at += m
+                lam = complex(-np.mean(spectrum.b2[unit].real))
+            else:
+                U = vec_np[:, unit].astype(np.complex128)
+                lam_block = np.diag(lam_np[unit]).astype(np.complex128)
+                lam = complex(np.mean(lam_np[unit]))
+            X, Y = _diagonalise(kind, U, lam_block, Xz_np, *dense)
+            X, Y = X.astype(np.complex128), Y.astype(np.complex128)
+            real = kind == "real"
+        done[index] = (X, Y, lam)
+        for c in range(X.shape[1]):
+            x = X[:, c]
+            i_star = int(np.argmax(np.abs(x)))
+            scale = x[i_star]
+            x = x / scale
+            lam_list.append(lam)
+            x_list.append(x)
+            y_list.append(None if Y is None else Y[:, c] / scale)
+            real_list.append(real)
+            istar.append(i_star)
+        units.append(tuple(range(start, len(lam_list))))
+    return _Sink(lam=lam_list, x=x_list, y=y_list, real=real_list, istar=istar, units=units)
+
+
+def _bordered(block: torch.Tensor, column: torch.Tensor, row: torch.Tensor) -> torch.Tensor:
+    """``[[block, column], [rowᵀ, 0]]`` ``[n + 1, n + 1]`` (differentiable; private)."""
+    top = torch.cat([block, column[:, None]], 1)
+    bottom = torch.cat([row, torch.zeros(1, dtype=row.dtype)])[None, :]
+    return torch.cat([top, bottom], 0)
+
+
+def _unit_vector(n: int, i: int) -> torch.Tensor:
+    u = torch.zeros(n, dtype=torch.complex128)
+    u[i] = 1.0
+    return u
+
+
+def _eigen_jvp(Xt, lam, vec, istar, dXt) -> Tuple[torch.Tensor, torch.Tensor]:
+    """The tangents ``(λ̇ [K], ẋ [n_t, K])`` of the listed simple eigenpairs for the tangent ``Ẋ_t`` (private).
+
+    Per mode, the bordered tangent system ``[[X_t − λ_k I, −x_k], [u_kᵀ, 0]] [ẋ_k; λ̇_k] = [−Ẋ_t x_k; 0]``: the
+    derivative of ``X_t x_k = λ_k x_k`` with the normalisation ``u_kᵀ x_k = 1`` (``u_k = e_{i*}``) kept. Its matrix
+    is the transpose of that of the adjoint system of :func:`_eigen_vjp`, so the two rules are adjoint to each
+    other. Torch operations throughout: differentiable again.
+    """
+    n, K = vec.shape
+    c = torch.complex128
+    A, dA = Xt.to(c), dXt.to(c)
+    eye = torch.eye(n, dtype=c)
+    dlam, dvec = [], []
+    for k in range(K):
+        x = vec[:, k].to(c)
+        M = _bordered(A - lam[k].to(c) * eye, -x, _unit_vector(n, istar[k]))
+        rhs = torch.cat([-(dA @ x), torch.zeros(1, dtype=c)])
+        solution = torch.linalg.solve(M, rhs)
+        dvec.append(solution[:n])
+        dlam.append(solution[n])
+    return torch.stack(dlam), torch.stack(dvec, 1)
+
+
+def _vanishes(*tensors: torch.Tensor) -> bool:
+    """Whether every entry of ``tensors`` is zero, so that a mode's adjoint solve can be skipped; ``False`` where
+    that cannot be read, under :func:`torch.func.vmap` (the cotangents of :func:`torch.func.jacrev` and
+    :func:`torch.func.hessian`), which refuses data-dependent control flow (private)."""
+    try:
+        return not any(bool((t != 0).any()) for t in tensors)
+    except RuntimeError:
+        return False
+
+
+def _eigen_vjp(Xt, lam, vec, istar, grad_lam, grad_vec, real_input: bool) -> torch.Tensor:
+    """The gradient with respect to ``X_t`` of the listed simple eigenpairs, PyTorch's convention (private).
+
+    Per mode, the bordered adjoint system ``[[X_tᵀ − λ_k I, u_k], [−x_kᵀ, 0]] [ξ_k; α_k] = [x̄_k; λ̄_k]`` with the
+    holomorphic adjoints ``x̄_k = conj(grad_x_k)``, ``λ̄_k = conj(grad_λ_k)`` (PyTorch's conjugate Wirtinger
+    convention; a missing gradient is zero), and ``X̄ = −Σ_k ξ_k x_kᵀ``: ``conj(X̄)`` for a complex ``X_t``, ``Re X̄``
+    for a real one. Torch operations throughout: differentiable again (second derivatives).
+    """
+    n, K = vec.shape
+    c = torch.complex128
+    A = Xt.to(c)
+    eye = torch.eye(n, dtype=c)
+    out = torch.zeros(n, n, dtype=c)
+    for k in range(K):
+        xb = grad_vec[:, k].conj().to(c) if grad_vec is not None else torch.zeros(n, dtype=c)
+        lb = grad_lam[k].conj().to(c) if grad_lam is not None else torch.zeros((), dtype=c)
+        if _vanishes(xb, lb):
+            continue
+        x = vec[:, k].to(c)
+        M = _bordered(A.T - lam[k].to(c) * eye, _unit_vector(n, istar[k]), -x)
+        xi = torch.linalg.solve(M, torch.cat([xb, lb.reshape(1)]))[:n]
+        out = out - torch.outer(xi, x)
+    grad = out.real if real_input else out.conj()
+    return grad.to(Xt.dtype)
+
+
+class _ListedEigen(torch.autograd.Function):
+    r"""The listed modes of ``X_t``; derivatives of their simple eigenpairs ``(λ_k, x_k)``, ``u_kᵀ x_k = 1`` (private).
+
+    The forward runs :func:`_listed_modes` (on plain tensors, also under :mod:`torch.func`, see :class:`_Bottom`),
+    leaves its record in ``job.listed`` and returns ``lam [K]`` and ``vec [n_t, K]`` (complex, ``vec[i*_k, k] ==
+    1``). The derivatives are those of the eigenpairs of ``X_t`` (the other inputs enter the forward's
+    Rayleigh–Ritz refinement only): :func:`_eigen_vjp` in reverse mode, :func:`_eigen_jvp` in forward mode, both
+    bordered solves that never divide by a difference of eigenvalues and never touch the unlisted spectrum (whose
+    degeneracies do not matter), written in torch operations so that they are differentiable again. A listed
+    cluster refuses derivatives (``job.derivative``) in the forward. :func:`torch.func.vmap` raises
+    :class:`NotImplementedError`, and so does forward mode over forward mode (:func:`_nested_forward_error`).
     """
 
     @staticmethod
-    def forward(ctx, Xt, lam, vec, istar):
-        ctx.save_for_backward(Xt.detach(), lam, vec)
-        ctx.istar = list(istar)
+    def forward(Xt, Xz, Att, Btt, Btz, Bzz, T, job):
+        with torch.no_grad():
+            listed = _listed_modes(job, *(m.detach() for m in (Xt, Xz, Att, Btt, Btz, Bzz, T)))
+        job.listed = listed
+        lam = torch.tensor(listed.lam, dtype=torch.complex128)
+        vec = torch.from_numpy(np.stack(listed.x, 1).astype(np.complex128))
+        return lam, vec
+
+    @staticmethod
+    def setup_context(ctx, inputs, output):
+        Xt, job = inputs[0], inputs[-1]
+        lam, vec = output
+        ctx.istar = list(job.listed.istar)
         ctx.real_input = not Xt.is_complex()
-        return lam.clone(), vec.clone()
+        ctx.save_for_backward(Xt, lam, vec)
+        ctx.save_for_forward(Xt, lam, vec)
 
     @staticmethod
     def backward(ctx, grad_lam, grad_vec):
-        if torch.is_grad_enabled():
-            raise RuntimeError("the eigenpairs of port_modes are differentiable once: a backward with "
-                               "create_graph=True through them (a second derivative) is not supported")
         Xt, lam, vec = ctx.saved_tensors
-        n, K = vec.shape
-        A = Xt.to(torch.complex128)
-        eye = torch.eye(n, dtype=torch.complex128)
-        out = torch.zeros(n, n, dtype=torch.complex128)
-        for k in range(K):
-            xb = grad_vec[:, k].conj().to(torch.complex128) if grad_vec is not None else None
-            lb = grad_lam[k].conj().to(torch.complex128) if grad_lam is not None else None
-            if (xb is None or not bool((xb != 0).any())) and (lb is None or not bool(lb != 0)):
-                continue
-            M = torch.zeros(n + 1, n + 1, dtype=torch.complex128)
-            M[:n, :n] = A.T - lam[k].to(torch.complex128) * eye
-            M[ctx.istar[k], n] = 1.0
-            M[n, :n] = -vec[:, k].to(torch.complex128)
-            rhs = torch.zeros(n + 1, dtype=torch.complex128)
-            if xb is not None:
-                rhs[:n] = xb
-            if lb is not None:
-                rhs[n] = lb
-            xi = torch.linalg.solve(M, rhs)[:n]
-            out = out - torch.outer(xi, vec[:, k].to(torch.complex128))
-        grad = out.real if ctx.real_input else out.conj()
-        return grad.to(Xt.dtype), None, None, None
+        return (_eigen_vjp(Xt, lam, vec, ctx.istar, grad_lam, grad_vec, ctx.real_input),) + (None,) * 7
+
+    @staticmethod
+    def jvp(ctx, dXt, *tangents):
+        Xt, lam, vec = ctx.saved_tensors
+        if dXt is None:
+            return torch.zeros_like(lam), torch.zeros_like(vec)
+        # this rule runs with forward-mode AD switched off: under a second forward-mode transform its result would
+        # miss the outer tangents of Xt, lam, vec and dXt, so refuse rather than return a wrong derivative
+        nesting = _forward_nesting()
+        if nesting is None or nesting > 1:
+            raise _nested_forward_error(nesting)
+        return _eigen_jvp(Xt, lam, vec, ctx.istar, dXt)
+
+    @staticmethod
+    def vmap(info, in_dims, *args):
+        raise _vmap_error()
 
 
 # ---------------------------------------------------------------------------
@@ -1165,11 +1411,19 @@ class PortModes:
                 f"dtype={self._dtype}, device={self._device})")
 
 
-def _kinds(section: _Section, pencil: _Pencil, et2: torch.Tensor, ez2: torch.Tensor, beta: torch.Tensor,
-           k0: float, eps2: torch.Tensor, mu_inv2: torch.Tensor) -> Tuple[str, ...]:
-    """The kinds of the modes from the dimensionless ratios of the class notes (moduli of complex materials)."""
+def _kinds(section: _Section, k0: float, et2: torch.Tensor, ez2: torch.Tensor, beta: torch.Tensor,
+           eps2: torch.Tensor, mu_inv2: torch.Tensor) -> Tuple[str, ...]:
+    """The kinds of the modes from the dimensionless ratios of the class notes (moduli of complex materials).
+
+    On plain tensors (run through :func:`_bottom`), with evaluators of its own at the 2-D points of the section.
+    """
     with torch.no_grad():
-        ev_t, ev_z = pencil.ev_t, pencil.ev_z
+        q = section.quadrature_order
+        with torch.inference_mode(False):
+            ev_t, ev_z = section.space_t.evaluator(q), section.space_z.evaluator(q)
+        p2 = section.mesh2d.points.detach().to(torch.float64)
+        ev_t.update_points(p2)
+        ev_z.update_points(p2)
         w = ev_t.JxW.detach()
         et2, ez2 = et2.detach(), ez2.detach()
         values = ev_t.value(et2)                                                    # [K, F, Q, 2]
@@ -1274,16 +1528,16 @@ def port_modes(mesh, facets, k0, *, eps=None, mu=None, pec=None, natural=None, n
         μr|)``) or of vanishing norm (``|N_k| <= 1e-12 ‖x_k‖ ‖r_k‖``), a
         defective cluster, a singular biorthogonality matrix (the smallest
         singular value of the equilibrated ``sym(Xᵀ R)`` at most ``1e-12`` of
-        the largest), and when gradients are requested and a listed mode is
-        degenerate.
+        the largest), and when derivatives are requested (in reverse or
+        forward mode) and a listed mode is degenerate.
     KeyError
         For an unknown side set.
     NotImplementedError
         For curved tetrahedra (``"tetra10"``), ports with identified
         (periodic) vertices, more than ``max_dense`` free transverse unknowns,
-        and forward-mode automatic differentiation: ``k0``, ``eps``, ``mu``
-        or ``mesh.points`` with a tangent (a dual tensor of
-        :mod:`torch.autograd.forward_ad`, or under :func:`torch.func.jvp`).
+        under :func:`torch.func.vmap` (``k0``, ``eps``, ``mu`` or
+        ``mesh.points`` batched), and for forward mode over forward mode
+        (``jacfwd(jacfwd(f))``, ``jvp`` of ``jvp``; see *Derivatives*).
     RuntimeError
         If the 2-D DOFs are not the port's trace DOFs (an internal check).
 
@@ -1328,24 +1582,29 @@ def port_modes(mesh, facets, k0, *, eps=None, mu=None, pec=None, natural=None, n
     remaining defect, which :attr:`PortModes.biorthogonality` reports; only a
     singular ``H`` raises.
 
-    *Gradients.* The modes are differentiable in ``k0``, the materials and
-    the mesh points when every listed mode is simple: a custom backward on
-    the listed eigenpairs (a bordered adjoint solve per mode) that never
-    divides by a difference of eigenvalues, so degenerate *unlisted* modes
-    do not matter. That backward is reverse mode only: forward-mode
-    automatic differentiation (:mod:`torch.autograd.forward_ad`,
-    :func:`torch.func.jvp`) raises :class:`NotImplementedError`. For the
-    points, replace ``mesh.points`` by a tensor that requires grad; they act
-    through the 2-D points ``(x − origin) @ axes`` and, in
-    :meth:`PortModes.profile` and :meth:`PortModes.admittance_profile`,
-    through the ``axes`` that map the 2-D fields to 3-D, with the frame
-    computed from the live points (:attr:`PortModes.frame` is a detached
-    copy).
-    The gradients are exact for deformations that keep the port planar,
+    *Derivatives.* The modes are differentiable in ``k0``, the materials
+    and the mesh points when every listed mode is simple, in reverse and in
+    forward mode, and again (second and higher derivatives, in every
+    composition but forward over forward, see below). The listed
+    eigenpairs ``(λ_k, x_k)`` of ``X_t``, scaled so that ``x_k[i*] = 1``
+    (``u_kᵀ x_k = 1``, ``u_k = e_{i*}``), carry a bordered solve per mode:
+    the tangent system ``[[X_t − λ_k I, −x_k], [u_kᵀ, 0]] [ẋ_k; λ̇_k] =
+    [−Ẋ_t x_k; 0]`` in forward mode and its transpose, the adjoint system,
+    in reverse mode, so that the two modes agree; both are written in torch
+    operations (and differentiate again) and never divide by a difference
+    of eigenvalues, so degenerate *unlisted* modes do not matter. For the
+    points, replace ``mesh.points`` by a tensor that requires grad (or
+    carries a tangent); they act through the 2-D points ``(x − origin) @
+    axes`` and, in :meth:`PortModes.profile` and
+    :meth:`PortModes.admittance_profile`, through the ``axes`` that map the
+    2-D fields to 3-D, with the frame computed from the live points
+    (:attr:`PortModes.frame` is a detached copy).
+    The derivatives are exact for deformations that keep the port planar,
     rotations and tilts of the port plane included; a deformation that bends
     the port is seen through its projection onto the mean plane. A listed
-    degenerate cluster raises :class:`ValueError` when gradients are
-    requested (compute such modes under ``torch.no_grad()``). At a lossless
+    degenerate cluster raises :class:`ValueError` when derivatives are
+    requested, in either mode (compute such modes under
+    ``torch.no_grad()``). At a lossless
     point given in a complex dtype (``εr = 4 + 0j``) the derivative with
     respect to ``Im εr`` is one-sided, from the passive side (``Im εr <
     0``): on the active side the decay branch takes the other root of a
@@ -1355,8 +1614,49 @@ def port_modes(mesh, facets, k0, *, eps=None, mu=None, pec=None, natural=None, n
     mode changes by a factor of modulus 1 (a sign for a real mode), and so
     may the S-parameters between two different modes or ports, while ``β``,
     ``γ``, every ``|S|`` and the reflection of a mode into itself stay
-    continuous (see :class:`PortModes`). The backward cannot be
-    differentiated again.
+    continuous (see :class:`PortModes`).
+
+    =======================================================  ======================================
+    Derivative                                               Support
+    =======================================================  ======================================
+    reverse mode: ``backward``, ``torch.autograd.grad``      yes
+    second and higher derivatives (``create_graph=True``)    yes
+    forward mode: :mod:`torch.autograd.forward_ad`           yes
+    :mod:`torch.func` (``grad``, ``jvp``, ``hessian``, ...)  yes, of the outputs of ``port_modes``
+                                                             (see below)
+    forward over forward (``jacfwd(jacfwd)``, ``jvp(jvp)``)  :class:`NotImplementedError`
+                                                             (see below)
+    :func:`torch.func.vmap`                                  :class:`NotImplementedError`
+    a listed degenerate cluster                              :class:`ValueError`, in every mode
+    =======================================================  ======================================
+
+    ``port_modes`` reads its eigenproblem with NumPy below the transforms of
+    :mod:`torch.func` (in the forward of an autograd function), so they apply
+    to ``β``, ``γ``, the vectors, functionals, norms and profiles of the
+    modes. :class:`~tensormesh.space.MultiModeWavePort`,
+    :class:`~tensormesh.space.PortSystem` and the volume assemblers do not
+    run under these transforms: differentiate the S-parameters with
+    ``backward`` or :func:`torch.autograd.grad` (also twice) or with
+    :mod:`torch.autograd.forward_ad`. :func:`torch.func.vmap` would batch
+    eigenproblems whose listed modes (their count, order and normalisation)
+    are chosen from their values: call ``port_modes`` per batch element.
+
+    *Forward over forward.* A forward-mode transform over another
+    (``torch.func.jvp`` of ``jvp``, ``jacfwd(jacfwd(f))``,
+    ``jacfwd(hessian(f))``) raises :class:`NotImplementedError`: PyTorch
+    runs the forward-mode rule of an autograd function with forward-mode AD
+    switched off, so the outer transform would miss how the tangents of the
+    eigenpairs depend on it, and the derivative would be wrong without
+    notice. Every composition with reverse mode gives second and higher
+    derivatives: ``create_graph=True``, :func:`torch.func.hessian`
+    (``jacfwd`` over ``jacrev``), ``jacrev(jacfwd(f))``,
+    ``jacrev(jacrev(f))``, ``jvp`` of ``grad``, and
+    :mod:`torch.autograd.forward_ad` over ``backward``. The check counts the
+    forward-mode transforms of :mod:`torch.func` that are active when the
+    forward-mode rule runs, so it also refuses a nest whose outer transform
+    does not reach ``port_modes``; where a PyTorch version does not expose
+    that count, every forward-mode derivative through ``port_modes`` raises
+    rather than risk a wrong one.
 
     *Sweeps.* :meth:`~tensormesh.space.MultiModeWavePort.set_modes` replaces
     the modes of a port for another ``k0`` with the same count; when a
@@ -1374,143 +1674,80 @@ def port_modes(mesh, facets, k0, *, eps=None, mu=None, pec=None, natural=None, n
         port = MultiModeWavePort(vol, "port1", modes)
     """
     _check_mesh(mesh)
-    _check_reverse_mode(mesh, k0, eps, mu)
     n_modes = _check_int(n_modes, "n_modes", 1)
     degree = _check_int(degree, "degree", 1, 4)
     max_dense = _check_int(max_dense, "max_dense", 1)
     quadrature_order = 2 * degree if quadrature_order is None else _check_int(quadrature_order, "quadrature_order", 1)
+    points = mesh.points
+    inputs = [value for value in (points, k0, eps, mu) if isinstance(value, torch.Tensor)]
+    _bottom(lambda *values: None, *inputs)                     # torch.func.vmap: NotImplementedError, before any check
     k_value, k0_t, k0_eps = _check_k0(k0)
     n_cell = int(mesh.elements().shape[0])
     eps_t, eps_complex = _material(eps, "eps", n_cell)
     mu_t, mu_complex = _material(mu, "mu", n_cell)
     complex_ = eps_complex or mu_complex
-    with torch.inference_mode(False):
-        ids = _select_facets(mesh, facets, "boundary").numpy()
-    if ids.size == 0:
-        raise ValueError("the port selects no facets")
-    ids = np.sort(ids).astype(np.int64)
-    section = _Section(mesh, ids, degree, quadrature_order, pec, natural)
-    if section.free_t.size == 0:
-        raise ValueError("no transverse DOF of the port is free: every edge of its cross-section is PEC")
-    if section.free_t.size > max_dense:
-        raise NotImplementedError(f"the cross-section has {section.free_t.size} free transverse unknowns, more than "
-                                  f"max_dense = {max_dense} of the dense eigenproblem: coarsen the port's mesh or "
-                                  f"raise max_dense")
-    if n_modes > section.free_t.size:
-        raise ValueError(f"n_modes = {n_modes} exceeds the {section.free_t.size} free transverse unknowns")
-    _trace_check(section, mesh)
+
+    selectors = [facets, pec, natural]
+    given = [i for i, selector in enumerate(selectors) if isinstance(selector, torch.Tensor)]
+
+    def static(values: torch.Tensor, *plain: torch.Tensor) -> _Section:
+        # what depends on the topology and the values of the points only, on plain tensors (the selectors given as
+        # tensors among them): the port's facets, its cross-section (frame, 2-D mesh, spaces, DOF maps, essential
+        # conditions) and the check of its trace DOFs
+        chosen = list(selectors)
+        for i, selector in zip(given, plain):
+            chosen[i] = selector
+        P = values.to(device=_CPU, dtype=torch.float64)
+        with torch.inference_mode(False):
+            ids = _select_facets(mesh, chosen[0], "boundary").numpy()
+        if ids.size == 0:
+            raise ValueError("the port selects no facets")
+        ids = np.sort(ids).astype(np.int64)
+        section = _Section(mesh, P, ids, degree, quadrature_order, chosen[1], chosen[2])
+        if section.free_t.size == 0:
+            raise ValueError("no transverse DOF of the port is free: every edge of its cross-section is PEC")
+        if section.free_t.size > max_dense:
+            raise NotImplementedError(f"the cross-section has {section.free_t.size} free transverse unknowns, more "
+                                      f"than max_dense = {max_dense} of the dense eigenproblem: coarsen the port's mesh "
+                                      f"or raise max_dense")
+        if n_modes > section.free_t.size:
+            raise ValueError(f"n_modes = {n_modes} exceeds the {section.free_t.size} free transverse unknowns")
+        _trace_check(section, P)
+        with torch.inference_mode(False):                  # the tables of both 2-D spaces, cached on them as plain
+            section.space_t.evaluator(quadrature_order)    # tensors before the pencil uses them
+            section.space_z.evaluator(quadrature_order)
+        return section
+
+    section = _bottom(static, points, *(selectors[i] for i in given))
 
     # the live 2-D points, in the frame of the live points (differentiable in them), and the materials of the cells
     # behind the facets
-    points = mesh.points
     p3 = points[torch.from_numpy(section.verts).to(points.device)].to(device=_CPU, dtype=torch.float64)
     origin, axes, _ = section.frame_of(p3)
     p2 = (p3 - origin) @ axes
-    cells = torch.from_numpy(mesh.entities.facet_cells.detach().cpu().numpy()[ids, 0])
+    cells = section.cells
     eps2 = eps_t if eps_t.dim() == 0 else eps_t[cells]
     mu2 = mu_t if mu_t.dim() == 0 else mu_t[cells]
     mu_inv2 = 1.0 / mu2
-    # lossless: real materials, also when given in a complex dtype (§19.1, §19.4)
+    # lossless: real materials, also when given in a complex dtype (then a cluster of real modes takes a real basis,
+    # and a propagating mode needs a real β² > 0: the complex modes of a lossless guide carry no net power)
     lossless = not any(bool((t.detach().imag != 0).any()) for t in (eps2, mu2) if t.is_complex())
     epsmu = (eps2.detach() * mu2.detach()).abs()
     epsmu = float(epsmu.max()) if epsmu.dim() else float(epsmu)
     pencil = _Pencil(section, p2, k0_t, eps2, mu_inv2, complex_)
     Xt, Xz = pencil.reduced()
     k2 = k_value * k_value
-    with torch.no_grad():
-        lam_all, vec_all = torch.linalg.eig(Xt.detach())
-    lam_np, vec_np = lam_all.numpy(), vec_all.numpy()
+
+    # the listed modes (in NumPy, below the transforms of torch.func), and their eigenpairs as tensors with the
+    # derivatives of the simple ones (reverse and forward mode)
+    job = _Sink(n_modes=n_modes, k0=k_value, lossless=lossless, epsmu=epsmu, derivative=_differentiated(Xt))
+    lam, X = _ListedEigen.apply(Xt, Xz, pencil.Att, pencil.Btt, pencil.Btz, pencil.Bzz, pencil.T, job)
+    listed = job.listed
+    y_list, real_list, units = listed.y, listed.real, listed.units
     real_input = not Xt.is_complex()
-    Xz_np = Xz.detach().numpy()
-    dense = (pencil.Btt.detach().numpy(), pencil.Btz.detach().numpy(), pencil.T.detach().numpy())
-    # the listed span from the eigenvalues of X_t, then its Rayleigh–Ritz pairs on the symmetric pencil (A, B):
-    # inside the span of nearly degenerate modes the eigenvectors of X_t err by about eps ‖X_t‖ / (|λ| gap), which
-    # the small, well-conditioned projected pencil removes
-    listed = _Spectrum(lam_np, real_input, k2, n_modes, lossless)
-    cutoff = sorted(int(listed.position[i]) for i in listed.listed
-                    if abs(lam_np[i]) <= (CUTOFF_RTOL * k_value) ** 2 * epsmu)        # |β| <= 1e-12 k0 sqrt(εμ)
-    if cutoff:
-        raise _cutoff_error(cutoff, k_value)
-    lam_np, vec_np = _ritz(listed, lam_np, vec_np, Xz_np, pencil.Att.detach().numpy(), dense[0], dense[1],
-                           pencil.Bzz.detach().numpy())
-    spectrum = _Spectrum(lam_np, real_input, k2, lam_np.shape[0], lossless)
-    grad = Xt.requires_grad
-    if grad and any(len(unit) > 1 for unit in spectrum.units):
-        bad = [unit for unit in spectrum.units if len(unit) > 1]
-        values = ", ".join(f"{complex(-lam_np[unit[0]]):.6g} ({len(unit)} modes)" for unit in bad)
-        raise ValueError(f"gradients are requested (k0, the materials or the points require grad) but listed modes "
-                         f"form degenerate clusters at β² = {values}: 8b differentiates simple eigenvalues only; "
-                         f"compute these modes under torch.no_grad(), or list another n_modes")
+    K = len(y_list)
 
-    # the listed modes: (lam, x, y) per mode, unit by unit; y is None where y = X_z x / lam
-    lam_list, x_list, y_list, real_list, istar, units = [], [], [], [], [], []
-    done: Dict[int, Tuple[np.ndarray, Optional[np.ndarray], complex]] = {}
-    for index, unit in enumerate(spectrum.units):
-        kind = spectrum.kind(unit)
-        partner = spectrum.partner_unit(unit)
-        start = len(lam_list)
-        if partner is not None and partner in done:              # the conjugates of a processed unit
-            X, Y, lam = done[partner]
-            X, Y, lam = X.conj(), (None if Y is None else Y.conj()), complex(np.conj(lam))
-            real = False
-        elif kind == "simple":
-            i = unit[0]
-            real = bool(spectrum.real_input and spectrum.is_real[i])     # then lam_np[i] is exactly real
-            X = vec_np[:, [i]].real.astype(np.complex128) if real else vec_np[:, [i]].astype(np.complex128)
-            Y = None
-            lam = complex(lam_np[i].real) if real else complex(lam_np[i])
-        else:
-            if kind == "real" and not spectrum.real_input:       # lossless materials in a complex dtype (§19.1)
-                U, lam_block = _real_span(vec_np[:, unit], Xt.detach().numpy().real, dense[2].real)
-                lam = complex(-np.mean(spectrum.b2[unit].real))
-            elif kind == "real":
-                columns, blocks = [], []
-                for i in unit:
-                    if lam_np[i].imag == 0:
-                        columns.append(vec_np[:, i].real)
-                        blocks.append(np.array([[lam_np[i].real]]))
-                    elif lam_np[i].imag > 0:
-                        v = vec_np[:, i]
-                        a, b = lam_np[i].real, lam_np[i].imag
-                        columns += [v.real, v.imag]
-                        blocks.append(np.array([[a, b], [-b, a]]))
-                U = np.stack(columns, 1).astype(np.complex128)
-                lam_block = np.zeros((U.shape[1], U.shape[1]), dtype=np.complex128)
-                at = 0
-                for block in blocks:
-                    m = block.shape[0]
-                    lam_block[at:at + m, at:at + m] = block
-                    at += m
-                lam = complex(-np.mean(spectrum.b2[unit].real))
-            else:
-                U = vec_np[:, unit].astype(np.complex128)
-                lam_block = np.diag(lam_np[unit]).astype(np.complex128)
-                lam = complex(np.mean(lam_np[unit]))
-            X, Y = _diagonalise(kind, U, lam_block, Xz_np, *dense)
-            X, Y = X.astype(np.complex128), Y.astype(np.complex128)
-            real = kind == "real"
-        done[index] = (X, Y, lam)
-        for c in range(X.shape[1]):
-            x = X[:, c]
-            i_star = int(np.argmax(np.abs(x)))
-            scale = x[i_star]
-            x = x / scale
-            lam_list.append(lam)
-            x_list.append(x)
-            y_list.append(None if Y is None else Y[:, c] / scale)
-            real_list.append(real)
-            istar.append(i_star)
-        units.append(tuple(range(start, len(lam_list))))
-    K = len(lam_list)
-
-    # the eigenpairs as tensors (through the custom backward when gradients are requested)
     cdtype = torch.complex128
-    lam_det = torch.tensor(lam_list, dtype=cdtype)
-    vec_det = torch.from_numpy(np.stack(x_list, 1).astype(np.complex128))
-    if grad:
-        lam, X = _ListedEigen.apply(Xt, lam_det, vec_det, istar)
-    else:
-        lam, X = lam_det, vec_det
     Xz_c = Xz.to(cdtype)
     Y_simple = (Xz_c @ X) / lam[None, :]
     Y = torch.stack([Y_simple[:, k] if y_list[k] is None else torch.from_numpy(y_list[k]) for k in range(K)], 1)
@@ -1532,7 +1769,7 @@ def port_modes(mesh, facets, k0, *, eps=None, mu=None, pec=None, natural=None, n
     beta, R, N = beta * sign, R * sign[None, :], N * sign
     Ez = (1j * beta)[None, :] * Y                                        # the DOFs of e_z = iβ y, [n_z, K]
 
-    # the biorthogonality matrix H = sym(Xᵀ R) (§18.1: the port uses it whole), and the checks
+    # the biorthogonality matrix H = sym(Xᵀ R) (the port uses it whole), and the checks
     H = (X.T @ R + R.T @ X) / 2
     _check_modes(beta, X, R, H, k_value, epsmu)
     biorthogonality = _off_diagonal(H)
@@ -1547,7 +1784,7 @@ def port_modes(mesh, facets, k0, *, eps=None, mu=None, pec=None, natural=None, n
     gamma = torch.where(undefined, torch.full_like(N, complex(math.nan, math.nan)), N / torch.where(
         undefined, torch.ones_like(rayleigh), rayleigh))
     with torch.no_grad():
-        # §19.4: Re β² > 0, and for real materials also real (the complex modes of a lossless guide carry no net
+        # Re β² > 0, and for real materials also real (the complex modes of a lossless guide carry no net
         # power); for lossy materials Re β² > 0 alone, a classification only
         b2d = b2.detach()
         propagating = b2d.real > 0
@@ -1556,7 +1793,7 @@ def port_modes(mesh, facets, k0, *, eps=None, mu=None, pec=None, natural=None, n
     free_t, free_z = torch.from_numpy(section.free_t), torch.from_numpy(section.free_z)
     et2 = torch.zeros(K, section.space_t.n_dofs, dtype=cdtype).index_copy(1, free_t, X.T)
     ez2 = torch.zeros(K, section.space_z.n_dofs, dtype=cdtype).index_copy(1, free_z, Ez.T)
-    kinds = _kinds(section, pencil, et2, ez2, beta, k_value, eps2, mu_inv2)
+    kinds = _bottom(functools.partial(_kinds, section, k_value), et2, ez2, beta, eps2, mu_inv2)
 
     # a copy of the coordinates of the port's vertices, which the ports compare their own points with: the modes hold
     # at these points, also after an in-place change of mesh.points (which `points` is)
