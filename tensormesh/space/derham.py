@@ -88,8 +88,9 @@ only for ``u`` the rule integrates exactly.
 The matrices are what the auxiliary-space preconditioners of Hiptmair and Xu
 (2007) and of Kolev and Vassilevski (2009, 2012) take as the discrete
 gradient and curl; their other ingredient, the interpolation of vector
-``"Lagrange"`` fields into ``"N1curl"`` and ``"RT"``, would apply the same
-target functionals to the values of the source basis.
+``"Lagrange"`` fields into ``"N1curl"`` and ``"RT"``, is
+:func:`nodal_interpolation`, which applies the same target functionals to the
+values of the source basis.
 
 **Experimental:** the interface may still change.
 """
@@ -105,7 +106,8 @@ from .space import FunctionSpace
 from .tables import (FLOAT64, adjugate, embed, fold_sorted, geometry_tables, jacobian, matvec, perms,
                      tabulate_family, to_sorted)
 
-__all__ = ["discrete_derivative", "discrete_gradient", "discrete_curl", "discrete_rot", "discrete_divergence"]
+__all__ = ["discrete_derivative", "discrete_gradient", "discrete_curl", "discrete_rot", "discrete_divergence",
+           "nodal_interpolation"]
 
 #: an entry of a reference block at most this times the largest entry of the block is a structural zero: at
 #: degrees 1 to 4 the kept entries are above 1e-3 of the largest and the round-off of the zeros below 1e-12
@@ -326,6 +328,34 @@ def _essential(essential) -> Tuple[bool, object]:
     return True, essential
 
 
+def _free_dofs(space, selector, device, copies: int = 1) -> Tuple[torch.Tensor, torch.Tensor]:
+    """``(free, new)``: the mask of the DOFs of ``space`` off the closure of the selected facets, each repeated
+    ``copies`` times (the components of a node-major vector field), and their indices among the free ones."""
+    free = ~space.boundary_dofs(selector)
+    if copies > 1:
+        free = free.repeat_interleave(copies)
+    free = free.to(device)
+    return free, torch.cumsum(free.long(), 0) - 1
+
+
+def _sorted_matrix(rows, cols, values, shape, dtype: torch.dtype, device) -> SparseMatrix:
+    """The matrix of the parts (distinct pairs), the entries sorted by row and column."""
+    n_rows, n_cols = shape
+    row, col, val = _cat(rows, torch.long, device), _cat(cols, torch.long, device), _cat(values, dtype, device)
+    # The indices are read back from the sorted keys, which keeps the peak memory of the sort at about twice that
+    # of the result.
+    stride = max(n_cols, 1)
+    key = row * stride + col
+    del row, col
+    key, order = torch.sort(key)
+    val = val[order]
+    del order
+    row = torch.div(key, stride, rounding_mode="floor")
+    col = key - row * stride
+    del key
+    return SparseMatrix(val, row, col, shape=(n_rows, n_cols))
+
+
 def _cat(parts, dtype: torch.dtype, device) -> torch.Tensor:
     """Concatenate and release the parts (one copy of the entries at a time)."""
     out = torch.cat(parts) if parts else torch.zeros(0, dtype=dtype, device=device)
@@ -439,9 +469,8 @@ def discrete_derivative(source, target, *, essential=None, dtype: Optional[torch
     restricted, selector = _essential(essential)
     n_rows, n_cols = target.n_dofs, source.n_dofs
     if restricted:
-        free_rows = (~target.boundary_dofs(selector)).to(device)
-        free_cols = (~source.boundary_dofs(selector)).to(device)
-        new_rows, new_cols = torch.cumsum(free_rows.long(), 0) - 1, torch.cumsum(free_cols.long(), 0) - 1
+        (free_rows, new_rows), (free_cols, new_cols) = _free_dofs(target, selector, device), \
+            _free_dofs(source, selector, device)
         n_rows, n_cols = int(free_rows.sum()), int(free_cols.sum())
 
     cell_dofs = source.cell_dofs.to(device)
@@ -499,19 +528,7 @@ def discrete_derivative(source, target, *, essential=None, dtype: Optional[torch
             f"the {op} overflows in {dtype}: its entries, reference values over det J (down to "
             f"{float(det.detach().abs().min()):.1e} in absolute value), exceed the range of {dtype}; use a wider "
             f"dtype or rescale the mesh")
-    row, col, val = _cat(rows, torch.long, device), _cat(cols, torch.long, device), _cat(values, dtype, device)
-    # Sort by row and column (the pairs are distinct). The indices are read back from the sorted keys, which
-    # keeps the peak memory of the sort at about twice that of the result.
-    stride = max(n_cols, 1)
-    key = row * stride + col
-    del row, col
-    key, order = torch.sort(key)
-    val = val[order]
-    del order
-    row = torch.div(key, stride, rounding_mode="floor")
-    col = key - row * stride
-    del key
-    return SparseMatrix(val, row, col, shape=(n_rows, n_cols))
+    return _sorted_matrix(rows, cols, values, (n_rows, n_cols), dtype, device)
 
 
 def _named(name: str, expected: Tuple[str, ...]):
@@ -569,3 +586,152 @@ def discrete_divergence(source, target, **kwargs) -> SparseMatrix:
     ``mesh.points``.
     """
     return _named("discrete_divergence", ("div",))(source, target, **kwargs)
+
+
+def nodal_interpolation(source, target, *, essential=None, dtype: Optional[torch.dtype] = None,
+                        device=None) -> SparseMatrix:
+    r"""The matrix Π of the interpolation of vector ``"Lagrange"`` fields into ``"N1curl"`` or ``"RT"`` (experimental).
+
+    For a vector field ``v`` of ``D`` copies of the scalar ``"Lagrange"``
+    space ``source``, ``Π @ v`` is the DOF vector of the interpolant of ``v``
+    in ``target``: the target functionals (the moments of the tangential
+    components on edges, faces and cells for ``"N1curl"``, of the flux through
+    facets and of the field on cells for ``"RT"``) applied to ``v``, each in
+    the cell in which :meth:`FunctionSpace.interpolate` evaluates it, so
+    that ``Π @ v`` equals ``target.interpolate(v)`` for the function ``v``
+    (``v`` is continuous, so every cell around an entity gives the same
+    value). This is the transfer from the nodal auxiliary space of the
+    preconditioners of Hiptmair and Xu (2007) and of Kolev and Vassilevski
+    (2009, 2012); :class:`~tensormesh.space.AMS` and
+    :class:`~tensormesh.space.ADS` build it.
+
+    Parameters
+    ----------
+    source : FunctionSpace
+        A ``"Lagrange"`` space of any degree; the vector field has ``D =
+        mesh dimension`` components.
+    target : FunctionSpace
+        An ``"N1curl"`` or ``"RT"`` space on the same mesh (the same object).
+    essential : None, bool, str or torch.Tensor, optional
+        As for :func:`discrete_derivative`: ``True`` or a selector of
+        :meth:`FunctionSpace.boundary_dofs` leaves out the rows of the target
+        DOFs and the columns of all ``D`` components of the source DOFs on
+        the closure of the selected facets, the others keeping their order.
+    dtype : torch.dtype, optional
+        A real floating or a complex dtype (real values); default the dtype
+        of ``mesh.points``. The geometry is evaluated in the precision of the
+        points promoted with the requested one.
+    device : torch.device or str, optional
+        Default the device of ``mesh.points``.
+
+    Returns
+    -------
+    SparseMatrix
+        ``[target.n_dofs, D * source.n_dofs]`` (fewer rows and columns with
+        ``essential``), the entries sorted by row and column. The columns are
+        node-major, column ``D * j + c`` the component ``c`` at DOF ``j`` of
+        ``source``, the order of a vector field of :class:`SpaceField` with
+        ``components = D``; ``Π[:, c::D]`` is the interpolation of the
+        component ``c``. The entries depend on the geometry (the tangents and
+        normals of the entities) and are differentiable in ``mesh.points``;
+        an entry that vanishes on the reference cell is left out, so the
+        pattern does not depend on the geometry (entries that vanish for one
+        geometry, such as those of an edge parallel to an axis, are kept as
+        zeros).
+
+    Raises
+    ------
+    TypeError
+        If a space is not a :class:`FunctionSpace`, or ``dtype`` is not a
+        real floating or a complex dtype.
+    ValueError
+        If the spaces live on different meshes, ``source`` is not a
+        ``"Lagrange"`` space or ``target`` is not an ``"N1curl"`` or
+        ``"RT"`` space.
+
+    Notes
+    -----
+    On a mesh of order 1 at degree 1 the entry of an edge ``e = (a, b)``
+    (vertices in ascending global id) and of the component ``c`` at a vertex
+    of the edge is ``(x_b - x_a)_c / 2``: Π maps the nodal vector field to the
+    tangential moments of its linear interpolant on the edges, which is the
+    interpolation matrix of the lowest-order AMS (Kolev and Vassilevski,
+    2009). A vector field ``v = grad φ`` of a linear ``φ`` is reproduced
+    exactly, ``Π @ (∇φ at the nodes) = G @ φ`` with ``G`` the discrete
+    gradient.
+
+    Examples
+    --------
+    .. code-block:: python
+
+        V, W = FunctionSpace(mesh, "Lagrange", 1), FunctionSpace(mesh, "N1curl", 1)
+        Pi = nodal_interpolation(V, W)
+        v = torch.stack([f(x) for f in (fx, fy, fz)], dim=-1)       # [n_nodes, 3] at the DOF points of V
+        E = Pi @ v.reshape(-1)                                       # the N1curl interpolant of v
+    """
+    for what, space in (("source", source), ("target", target)):
+        if not isinstance(space, FunctionSpace):
+            raise TypeError(f"{what} must be a FunctionSpace, got {type(space).__name__}")
+    if source.mesh is not target.mesh:
+        raise ValueError("source and target must be spaces on the same mesh (the same Mesh object)")
+    if _family_name(source) != "Lagrange" or _family_name(target) not in ("N1curl", "RT"):
+        raise ValueError(f"nodal_interpolation maps vector 'Lagrange' fields into 'N1curl' or 'RT', got "
+                         f"{source.family.name!r} -> {target.family.name!r}")
+    mesh = source.mesh
+    points = mesh.points
+    dtype = points.dtype if dtype is None else dtype
+    if not isinstance(dtype, torch.dtype) or not (dtype.is_floating_point or dtype in _COMPLEX):
+        raise TypeError(f"dtype must be a real floating or a complex dtype, got {dtype!r}")
+    device = points.device if device is None else torch.device(device)
+    dim, cell = source.dim, source.cell
+    # the geometry in the precision of the points promoted with the requested one
+    work = torch.promote_types(points.dtype, _COMPLEX.get(dtype, dtype))
+    pdevice = points.device
+    coords_all = points.to(work)
+    elements = mesh.elements().to(pdevice)
+    restricted, selector = _essential(essential)
+    n_rows, n_cols = target.n_dofs, dim * source.n_dofs
+    if restricted:
+        (free_rows, new_rows), (free_cols, new_cols) = _free_dofs(target, selector, device), \
+            _free_dofs(source, selector, device, copies=dim)
+        n_rows, n_cols = int(free_rows.sum()), int(free_cols.sum())
+    cell_dofs = source.cell_dofs.to(device)
+    components = torch.arange(dim, device=device)
+    eye = torch.eye(dim, dtype=work, device=pdevice)
+    rows, cols, values = [], [], []
+    dual = target._dual()
+    for d in range(dim + 1):
+        k = target.dofs_per_entity[d]
+        if k == 0:
+            continue
+        r, weights = dual[d]
+        w = weights.reshape(k, weights.shape[1], -1)                                  # [k, Q, S]
+        for ids, cells, loc in target._embedding_groups(d):
+            xi, jac = embed(cell, loc, r)                       # mesh-frame points [Q, D], ∂ξ/∂r [D, d]
+            with torch.inference_mode(False):
+                phi, _ = tabulate_family(source, xi)                                   # [Q, nb]
+                scalar = torch.einsum("iqs,qj->ijqs", w.to(phi.dtype), phi)           # [k, nb, Q, S]
+                size = scalar.abs().sum(dim=(2, 3))
+                i, j = torch.nonzero(size > ZERO_TOLERANCE * size.max(), as_tuple=True)
+                scalar = scalar[i, j]                                                  # [p, Q, S]
+            _, grads = geometry_tables(cell, source.mesh_order, xi)
+            coords = coords_all[elements[cells.to(pdevice)]]                           # [n, n_geom, D]
+            Jt = jacobian(coords, grads.to(dtype=work, device=pdevice))                # [n, Q, D, D]
+            n, n_q = coords.shape[0], xi.shape[0]
+            jac = jac.to(dtype=work, device=pdevice)
+            # the target pull-backs of the unit vectors: [n, Q, S, D]
+            ghat = torch.stack([target._pull_back(d, eye[c].expand(n, n_q, dim), Jt, jac).reshape(n, n_q, -1)
+                                for c in range(dim)], dim=-1)
+            entries = torch.einsum("pqs,nqsc->npc", scalar.to(dtype=work, device=pdevice), ghat)
+            i, j = i.to(device), j.to(device)
+            target_dofs = target._offsets[d] + ids.to(device)[:, None] * k                # [n, 1]
+            row = (target_dofs + i[None, :])[:, :, None].expand(-1, -1, dim).reshape(-1)
+            col = (cell_dofs[cells.to(device)][:, j][:, :, None] * dim + components).reshape(-1)
+            val = entries.to(device=device).to(dtype).reshape(-1)
+            if restricted:                        # restrict each part, before the parts are concatenated
+                keep = free_rows[row] & free_cols[col]
+                row, col, val = new_rows[row[keep]], new_cols[col[keep]], val[keep]
+            rows.append(row)
+            cols.append(col)
+            values.append(val)
+    return _sorted_matrix(rows, cols, values, (n_rows, n_cols), dtype, device)

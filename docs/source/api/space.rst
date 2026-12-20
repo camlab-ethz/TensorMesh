@@ -100,6 +100,8 @@ the divergence need affine cells.
 
 .. autofunction:: tensormesh.space.discrete_divergence
 
+.. autofunction:: tensormesh.space.nodal_interpolation
+
 
 Electromagnetic forms
 ---------------------
