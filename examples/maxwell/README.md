@@ -496,3 +496,52 @@ at degree 2 on \(10^6\) tetrahedra (6.4 million DOFs, 2.8e8 non-zeros) it
 takes 13.4 s and 0.37 s, 15 GB and 39 GB. These degree-2 figures were
 measured with the order-4 rule (\(Q = 11\)), the default before the
 order-5 rule, whose 15 points scale the values a chunk holds by 15/11.
+
+# Discrete de Rham Complex
+
+`derham_complex.py` and `derham_timing.py` check and time the matrices of the
+discrete derivatives of `tensormesh.space.derham`: the gradient \(G\)
+(`"Lagrange"` \(k\) → `"N1curl"` \(k\)), the curl \(C\) (`"N1curl"` \(k\) →
+`"RT"` \(k\) in 3-D, → `"DG"` \(k-1\) in 2-D), the rotated gradient \(R\)
+(2-D, `"Lagrange"` \(k\) → `"RT"` \(k\)) and the divergence \(D\) (`"RT"` \(k\)
+→ `"DG"` \(k-1\)), for \(k = 1, \dots, 4\). These are the discrete gradient
+and curl that auxiliary-space preconditioners for H(curl) and H(div) problems
+take (Hiptmair and Xu, SIAM J. Numer. Anal. 45, 2007; Kolev and Vassilevski,
+J. Comput. Math. 27, 2009).
+
+## What is checked
+
+* **complex**: \(\|CG\|_2 / (\|C\|_2 \|G\|_2)\) and \(\|DC\|_2 / (\|D\|_2
+  \|C\|_2)\) (2-D: \(CG\) and \(DR\)) on unstructured meshes of the unit cube
+  and square, without and with essential conditions on the boundary;
+* **exact**: the derivative of a random discrete function against the function
+  of the mapped DOFs at the quadrature points;
+* **betti**: the dimensions of the cohomology, \(\dim\ker d_i -
+  \operatorname{rank} d_{i-1}\), on a cube, a cube with a through-hole and a
+  cube with a cavity (a square and a square with a hole in 2-D), without and
+  with essential conditions on the whole boundary, which must be the Betti
+  numbers of the domain and those of the domain relative to its boundary;
+* **commuting**: \(\|d\,I u - I\,du\|_{L^2} / \|du\|_{L^2}\) for smooth
+  fields on uniform refinements. Between the Nédélec and Raviart–Thomas
+  moments the interpolants commute, so the curl (3-D) and the divergence
+  against the \(L^2\) projection onto `"DG"` agree up to the quadrature error
+  of the moments; the nodal `"Lagrange"` and `"DG"` interpolants commute only
+  with polynomials of their degree, so the gradient (\(k \ge 2\)), the 2-D
+  curl and the divergence against the nodal interpolant differ by an
+  interpolation error;
+* **weak**: \(\max|B - MA| / \max|B|\) for the weak derivatives \(B\)
+  assembled from forms (\(\int w\cdot\nabla u\), \(\int q\cdot\nabla\times
+  w\), \(\int v\,\nabla\cdot q\), …) and the mass matrices \(M\) of the
+  targets.
+
+## Run
+
+```bash
+python derham_complex.py                                  # all checks, k = 1..4
+python derham_complex.py --checks complex betti --degrees 1 2
+python derham_timing.py --n 8 16 32 --degrees 1 2 3 4     # CPU
+python derham_timing.py --device cuda --n 8 16 32 --json timing.json
+```
+
+The Betti numbers at \(k = 4\) on the 3-D domains need dense singular value
+decompositions of matrices with up to about 8,600 rows (about a minute each).
