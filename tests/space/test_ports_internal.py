@@ -258,6 +258,41 @@ def test_port_does_not_follow_its_assembler(setup):
     assert ports_module.ORTHOGONALITY_RTOL == 1e-6
 
 
+def test_in_place_change_of_the_points_needs_update_points():
+    # catches: vector, norm and profile_norm (and source, amplitude) kept their values after an in-place change of the
+    # points the port aliases (mesh.points), while port.x and the operator followed it: norm stayed 2.1777e-1 for
+    # 2.3881e-1 on a WR-90 guide scaled by 1.1. They raise until update_points() recomputes them; a change that leaves
+    # the port's facets where they were (a node of the volume behind them) is accepted
+    mesh = _guide(2)
+    mode, _ = rectangular_te(1, 0, (0, 0, 0), (A, 0, 0), (0, B, 0))
+
+    def build():
+        return WavePort(TimeHarmonicMaxwell.from_spaces({"E": FunctionSpace(mesh, "N1curl", 1)}), "port1", mode,
+                        dirichlet="pec")
+
+    port = build()
+    assert port._asm._evaluators[0].points is mesh.points
+    norm = port.norm.clone()
+    behind = int(torch.nonzero((mesh.points[:, 2] == L) & (mesh.points[:, 0] == A / 2))[0])   # a vertex at z = L
+    with torch.no_grad():
+        mesh.points[behind, 0] += 0.1 * A
+    assert torch.equal(port.norm, norm)
+    _close(build().norm, norm, 1e-13)                                   # the port's facets did not move
+    with torch.no_grad():
+        mesh.points.mul_(1.1)
+    E = torch.zeros(port.n_dofs, dtype=DT)
+    for read in (lambda: port.vector, lambda: port.norm, lambda: port.profile_norm, lambda: port.source(1j),
+                 lambda: port.amplitude(E)):
+        with pytest.raises(ValueError, match="changed in place.*update_points"):
+            read()
+    port.update_points()
+    fresh = build()
+    assert abs(float(fresh.norm) - float(norm)) > 1e-2 * float(norm)
+    _close(port.norm, fresh.norm, 1e-13)
+    _close(port.vector, fresh.vector, 1e-13)
+    _close(port.profile_norm, fresh.profile_norm, 1e-13)
+
+
 def test_edge_vectors_reach_float64_unrounded():
     # Python sequences and NumPy arrays: exactly the float64 values (torch.as_tensor would give float32 first)
     for value in ((0.02, 0.1, 0.3), [0.02, 0.1, 0.3], np.array([0.02, 0.1, 0.3])):
