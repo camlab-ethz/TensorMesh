@@ -15,8 +15,11 @@
 * a degenerate cluster is matched as a subspace and stays unaligned; a mode without a counterpart warns; the checks
   of the reference.
 """
+import itertools
+import math
 import warnings
 
+import numpy as np
 import pytest
 import torch
 import torch.autograd.forward_ad as fwAD
@@ -24,11 +27,12 @@ import torch.autograd.forward_ad as fwAD
 from tensormesh.mesh import structured_box
 from tensormesh.space import (CurlCurl, FunctionSpace, MultiModeWavePort, PortModes, PortSystem, TimeHarmonicMaxwell,
                               VectorMass, port_modes)
+from tensormesh.space.port_modes import _match, _span_affinity
 
 from . import _port_modes_cases as C
 from . import _port_modes_reference as PM
 
-DT = torch.float64
+DT, C128 = torch.float64, torch.complex128
 WALLS = ["xmin", "xmax", "ymin", "ymax"]
 GUIDE = structured_box((0, 0, 0), (2, 1, 0.5), cells=(4, 2, 2))
 _CENTROIDS = GUIDE.points[GUIDE.elements()].mean(1)
@@ -249,3 +253,109 @@ def test_the_checks_of_the_reference():
     with pytest.raises(ValueError, match="lists 3 modes, these modes 4"):
         port_modes(GUIDE, "zmin", K0, eps=eps, n_modes=4, reference=zmin)
     assert isinstance(port_modes(GUIDE, "zmin", K0, eps=eps, n_modes=3, reference=zmin), PortModes)
+
+
+# --------------------------------------------------------------------------------------------------------------------
+# the matching (_match on given vectors, every mode propagating: N = i)
+# --------------------------------------------------------------------------------------------------------------------
+def _matched(reference_clusters, Xr, units, Xn, T=None):
+    """``(order, aligned, lost)`` of the listed vectors ``Xn`` (``units``: their simple modes and clusters) matched to
+    the reference's vectors ``Xr`` (with ``reference_clusters``)."""
+    K = Xr.shape[1]
+    T = torch.eye(Xr.shape[0], dtype=DT) if T is None else T
+    N = torch.full((K,), 1j, dtype=C128)
+    order, matched, _, lost = _match(reference_clusters, units, Xn.to(C128), N, T, Xr.to(C128), N)
+    return order, matched, lost
+
+
+def _rotation(angle):
+    c, s = math.cos(angle), math.sin(angle)
+    return torch.tensor([[c, -s, 0.0], [s, c, 0.0], [0.0, 0.0, 1.0]], dtype=DT)
+
+
+def test_matching_through_a_partial_overlap_of_clusters():
+    # catches: the affinity of a reference cluster and a cluster here overwritten column by column (it depended on the
+    # basis of the cluster here), and the places of a cluster here read before those of a reference cluster were
+    # sorted, which moved the reference's simple mode e2 onto e1, orthogonal to it. The reference: a cluster
+    # span(e0, e1) and e2; here: a cluster span(e0, e2), listed first, and e1. The best assignment (total affinity 2.5)
+    # puts e2 into the cluster here and e1 into the reference cluster's places
+    eye = torch.eye(3, dtype=DT)
+    s2 = 1 / math.sqrt(2)
+    here = torch.tensor([[s2, s2, 0.0], [0.0, 0.0, 1.0], [s2, -s2, 0.0]], dtype=DT)
+    for angle in (0.0, 0.3, 1.1):                         # other bases of the cluster here, or of the reference's
+        for Xr, Xn in ((eye, here @ _rotation(angle)), (eye @ _rotation(angle), here)):
+            assert _matched(((0, 1),), Xr, [(0, 1), (2,)], Xn) == ([0, 2, 1], [False, False, False], [])
+
+
+def test_matching_a_cluster_that_splits_or_forms():
+    # catches: the modes of a cluster that splits into simple modes (or simple modes that form a cluster) matched to
+    # anything but the places of their span, or aligned: the reference cluster span(e0, e1) and e2; here e2 listed
+    # first, then two simple modes of the span in another basis; and the reverse
+    e = torch.eye(3, dtype=DT)
+    c, s = math.cos(0.4), math.sin(0.4)
+    here = torch.stack([e[:, 2], c * e[:, 0] + s * e[:, 1], -s * e[:, 0] + c * e[:, 1]], 1)
+    assert _matched(((0, 1),), e, [(0,), (1,), (2,)], here) == ([1, 2, 0], [False, False, True], [])   # it splits
+    assert _matched((), e, [(0,), (1, 2)], here) == ([1, 2, 0], [False, False, True], [])               # it forms
+
+
+def test_matching_is_optimal_and_independent_of_the_bases_of_clusters():
+    # catches: a matching that is not the assignment of largest total affinity, or that changes with the (arbitrary)
+    # basis of a degenerate cluster on either side: random vectors in a random inner product, mixed a little or a lot
+    # and shuffled, random clusters on both sides, against all permutations
+    rng = np.random.default_rng(7)
+
+    def units_of(K):
+        units, k = [], 0
+        while k < K:
+            size = min(int(rng.choice([1, 1, 2, 3])), K - k)
+            units.append(tuple(range(k, k + size)))
+            k += size
+        return units
+
+    def other_bases(X, units):
+        X = X.copy()
+        for u in units:
+            if len(u) > 1:
+                q, _ = np.linalg.qr(rng.normal(size=(len(u), len(u))) + 1j * rng.normal(size=(len(u), len(u))))
+                X[:, list(u)] = X[:, list(u)] @ q
+        return X
+    for _ in range(150):
+        K = int(rng.integers(3, 6))
+        n = K + int(rng.integers(0, 4))
+        M = rng.normal(size=(n, n))
+        T = M @ M.T + n * np.eye(n)
+        Xr = rng.normal(size=(n, K)) + 1j * rng.normal(size=(n, K))
+        mixing = np.eye(K) + float(rng.choice([0.05, 0.3, 1.0])) * (rng.normal(size=(K, K)) + 1j * rng.normal(size=(K,
+                                                                                                                      K)))
+        Xn = (Xr @ mixing)[:, rng.permutation(K)]
+        old, new = units_of(K), units_of(K)
+        clusters = tuple(u for u in old if len(u) > 1)
+        A = np.empty((K, K))
+        for g in old:
+            for h in new:
+                A[np.ix_(g, h)] = _span_affinity(Xr[:, list(g)], T @ Xr[:, list(g)], Xn[:, list(h)], T @ Xn[:, list(h)])
+        best = max(sum(A[j, p[j]] for j in range(K)) for p in itertools.permutations(range(K)))
+        order = _matched(clusters, torch.from_numpy(Xr), new, torch.from_numpy(Xn), torch.from_numpy(T))[0]
+        assert sum(A[j, order[j]] for j in range(K)) >= best - 1e-9
+        assert _matched(clusters, torch.from_numpy(other_bases(Xr, old)), new, torch.from_numpy(other_bases(Xn, new)),
+                        torch.from_numpy(T))[0] == order
+
+
+def test_a_cluster_that_splits_and_forms_again_along_a_sweep():
+    # catches: the same on the modes of a port: the TE10 / TE01 cluster of a C4v-symmetric square splits where a
+    # dielectric in its left half breaks the symmetry, and forms again where it is removed; the cluster's modes take
+    # its places unaligned, without a warning, the third mode stays aligned, and simple modes align again after
+    mesh = C.crisscross_square(4)
+    k0 = PM.k0_of(12e9)
+    left = mesh.points[mesh.elements()].mean(1)[:, 0] < 0.01
+    eps = torch.where(left, 1.05, 1.0).to(DT)
+    symmetric = port_modes(mesh, "port1", k0, n_modes=3)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        split = port_modes(mesh, "port1", k0, eps=eps, n_modes=3, reference=symmetric)
+        formed = port_modes(mesh, "port1", k0, n_modes=3, reference=split)
+        again = port_modes(mesh, "port1", k0, eps=eps, n_modes=3, reference=split)
+    assert symmetric.clusters == ((0, 1),) and split.clusters == () and formed.clusters == ((0, 1),)
+    assert split.aligned.tolist() == [False, False, True] and formed.aligned.tolist() == [False, False, True]
+    assert again.aligned.tolist() == [True, True, True] and torch.equal(again.beta, split.beta)
+    assert float((again.norms - 1j).abs().max()) <= 1e-12

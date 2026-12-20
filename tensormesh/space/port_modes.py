@@ -1482,61 +1482,75 @@ def _check_reference(reference, section: _Section, degree: int) -> None:
                          f"{section.free3.size} and {degree} here (the same facets, PEC DOFs and degree are needed)")
 
 
-def _span_cosines(Q: np.ndarray, TQ: np.ndarray, TV: np.ndarray, hermitian: np.ndarray) -> np.ndarray:
-    """``cos²`` of the angles between the columns of ``V`` and the span of the columns of ``Q`` in the inner product
-    of ``T`` (``TQ = T Q``, ``TV = T V``, ``hermitian = diag(Vᴴ T V)``; private)."""
-    gram = Q.conj().T @ TQ
-    c = Q.conj().T @ TV
-    return np.einsum("ij,ij->j", c.conj(), np.linalg.solve(gram, c)).real / hermitian
+def _span_affinity(Q: np.ndarray, TQ: np.ndarray, V: np.ndarray, TV: np.ndarray) -> float:
+    """The mean ``cos²`` of the principal angles between the spans of the columns of ``Q`` and of ``V`` in the inner
+    product of ``T`` (``TQ = T Q``, ``TV = T V``): ``trace(G_Q⁻¹ C G_V⁻¹ Cᴴ) / min(dim)``, ``G_Q = Qᴴ T Q``,
+    ``G_V = Vᴴ T V``, ``C = Qᴴ T V``. It depends on the two spans only, not on their bases; for one vector on a side
+    it is ``cos²`` of the angle between the vector and the other span (private)."""
+    C = Q.conj().T @ TV
+    total = np.trace(np.linalg.solve(Q.conj().T @ TQ, C) @ np.linalg.solve(V.conj().T @ TV, C.conj().T)).real
+    return float(total) / min(Q.shape[1], V.shape[1])
 
 
-def _match(reference, units, X: torch.Tensor, N: torch.Tensor, T: torch.Tensor):
-    """The listed modes matched to the modes of ``reference`` (plain tensors, see :class:`_Bottom`; private).
+def _match(clusters, units, X: torch.Tensor, N: torch.Tensor, T: torch.Tensor, Xr: torch.Tensor, Nr: torch.Tensor):
+    """The listed modes matched to the modes of a reference (plain tensors, see :class:`_Bottom`; private).
 
-    The affinity of reference mode ``j`` and listed mode ``k`` is ``cos²`` of the angle between ``x_j`` and ``x_k``
-    in the inner product of ``T`` (``|x_jᴴ T x_k|² / (x_jᴴ T x_j · x_kᴴ T x_k)``), or between one of them and the
-    span of the degenerate cluster the other belongs to; the assignment of largest total affinity matches them, and
-    a place is aligned when its match has at least :data:`MATCH_MIN`, both modes are simple and their phases agree
-    up to a sign. Returns ``order`` (``order[j]``: the listed mode in place of the reference's mode ``j``), whether
-    each place is aligned and its sign ``s_j``: that of ``Re ê_jᴴ T ê_k``, ``ê = x / sqrt(N)`` the vectors that the
-    S-parameters use, and the simple modes of the reference without a clear counterpart (a description of each).
+    ``clusters``, ``Xr`` and ``Nr``: the degenerate clusters, vectors and norms of the reference; ``units``: the
+    simple modes and the degenerate clusters of the listed modes ``X``, ``N``. Every pair of a reference mode ``j``
+    and a listed mode ``k`` takes the affinity of their units, :func:`_span_affinity`: ``cos²`` of the angle between
+    ``x_j`` and ``x_k`` in the inner product of ``T`` (``|x_jᴴ T x_k|² / (x_jᴴ T x_j · x_kᴴ T x_k)``) for two simple
+    modes, between one of them and the span of the other's cluster, or the mean ``cos²`` of the principal angles
+    between the spans of two clusters, which does not depend on their bases. The assignment of largest total
+    affinity matches them; inside the places of a reference cluster, and among the modes of a cluster here, any
+    assignment is as good, and the listed order is kept. A place is aligned when its match has at least
+    :data:`MATCH_MIN`, both modes are simple and their phases agree up to a sign. Returns ``order`` (``order[j]``:
+    the listed mode in place of the reference's mode ``j``), whether each place is aligned and its sign ``s_j``: that
+    of ``Re ê_jᴴ T ê_k``, ``ê = x / sqrt(N)`` the vectors that the S-parameters use, and the simple modes of the
+    reference without a clear counterpart (a description of each).
     """
     import scipy.optimize
 
     Xn, Nn, Tm = X.numpy(), N.numpy(), T.numpy()
-    Xr = reference._X.detach().to(device=_CPU, dtype=torch.complex128).numpy()
-    Nr = reference._N.detach().to(device=_CPU, dtype=torch.complex128).numpy()
+    Xr = Xr.to(device=_CPU, dtype=torch.complex128).numpy()
+    Nr = Nr.to(device=_CPU, dtype=torch.complex128).numpy()
     K, Kr = Xn.shape[1], Xr.shape[1]
     if Kr != K:
         raise ValueError(f"the reference lists {Kr} modes, these modes {K}: a crossing of modes at the truncation "
                          f"boundary changed the count (degenerate clusters and conjugate pairs are never cut); align "
                          f"to modes with the same count, or list another n_modes")
     TXn, TXr = Tm @ Xn, Tm @ Xr
-    hn = np.einsum("ij,ij->j", Xn.conj(), TXn).real
-    hr = np.einsum("ij,ij->j", Xr.conj(), TXr).real
-    affinity = np.abs(Xr.conj().T @ TXn) ** 2 / np.outer(hr, hn)              # [Kr, K]
-    new_clusters = [list(unit) for unit in units if len(unit) > 1]
-    old_clusters = [list(cluster) for cluster in reference.clusters]
-    for h in new_clusters:
-        affinity[:, h] = _span_cosines(Xn[:, h], TXn[:, h], TXr, hr)[:, None]
-    for g in old_clusters:
-        affinity[g, :] = _span_cosines(Xr[:, g], TXr[:, g], TXn, hn)[None, :]
+    old_clusters = [sorted(cluster) for cluster in clusters]
+    new_clusters = [sorted(unit) for unit in units if len(unit) > 1]
+    clustered_old = {j for g in old_clusters for j in g}
+    clustered_new = {k for h in new_clusters for k in h}
+    old_units = old_clusters + [[j] for j in range(K) if j not in clustered_old]
+    new_units = new_clusters + [[k] for k in range(K) if k not in clustered_new]
+    affinity = np.empty((K, K))                                                   # [Kr, K]
+    for g in old_units:
+        for h in new_units:
+            affinity[np.ix_(g, h)] = _span_affinity(Xr[:, g], TXr[:, g], Xn[:, h], TXn[:, h])
     _, order = scipy.optimize.linear_sum_assignment(affinity, maximize=True)
     order = [int(k) for k in order]
-    # inside the places of a reference cluster, and among the modes of a cluster here, the affinities tie: keep the
-    # listed order there (any assignment inside is as good)
-    groups = old_clusters + [[j for j in range(K) if order[j] in h] for h in new_clusters]
-    for places in groups:
-        places = sorted(places)
-        for j, k in zip(places, sorted(order[j] for j in places)):
-            order[j] = k
-    clustered_new = {k for h in new_clusters for k in h}
-    clustered_old = {j for g in old_clusters for j in g}
+    # the affinities tie inside the places of a reference cluster and among the modes of a cluster here: keep the
+    # listed order in both (any assignment there is as good), sorting each in turn, with the places of a cluster here
+    # read from the current order, until both hold; a sorting never adds an inversion to `order` and removes one when
+    # it changes it, so this ends
+    while True:
+        before = list(order)
+        for g in old_clusters:
+            for j, k in zip(g, sorted(order[j] for j in g)):
+                order[j] = k
+        for h in new_clusters:
+            places = [j for j in range(K) if order[j] in h]
+            for j, k in zip(places, sorted(order[j] for j in places)):
+                order[j] = k
+        if order == before:
+            break
     matched, signs, lost = [], [], []
     for j, k in enumerate(order):
         simple = j not in clustered_old and k not in clustered_new
         overlap = complex((Xr[:, j] / np.sqrt(Nr[j] + 0j)).conj() @ (TXn[:, k] / np.sqrt(Nn[k] + 0j)))
-        clear = affinity[j, k] >= MATCH_MIN and abs(overlap.real) >= 0.5 * abs(overlap)
+        clear = bool(affinity[j, k] >= MATCH_MIN and abs(overlap.real) >= 0.5 * abs(overlap))
         if simple and not clear:
             lost.append(f"{j} (cos² {float(affinity[j, k]):.3f})")
         matched.append(simple and clear)
@@ -1608,8 +1622,10 @@ def port_modes(mesh, facets, k0, *, eps=None, mu=None, pec=None, natural=None, n
         their overlaps, and every simple mode matched to a simple mode is
         scaled to ``|N_k| = 1`` with the sign that follows the reference, so
         that the S-parameters are continuous along the sweep (see *Phase
-        reference*). Default ``None``: the modes in the order of ``Re β²``,
-        each with its largest transverse DOF ``1``.
+        reference*). The reference is a constant: it chooses the order and
+        the signs, and no derivative flows into it. Default ``None``: the
+        modes in the order of ``Re β²``, each with its largest transverse DOF
+        ``1``.
 
     Returns
     -------
@@ -1777,23 +1793,30 @@ def port_modes(mesh, facets, k0, *, eps=None, mu=None, pec=None, natural=None, n
     ``reference=`` follows one. The listed modes are matched to the
     reference's by ``cos²`` of the angle between them in the inner product
     of the port operator ``T``, ``|x_jᴴ T x_k|² / (x_jᴴ T x_j · x_kᴴ T
-    x_k)``, in the assignment of largest total (each match at least
+    x_k)``, in the assignment of largest total (a clear match has at least
     ``1/2``), and take the reference's order, so that modes that cross in
     ``Re β²`` keep their places. A simple mode matched to a simple mode is
     scaled to ``|N_k| = 1``: ``N_k = 1`` for a complex mode, while a real
-    mode stays real (``N_k = ±i`` when propagating, ``±1`` when
-    evanescent), with the sign that makes ``Re ê_jᴴ T ê_k > 0``, ``ê = x /
-    sqrt(N)`` the vectors of the S-parameters. Passing each step's modes on
-    as the next step's reference, the S-parameters of these modes are
-    continuous along the sweep, also through ties and where a lossy norm
-    crosses the negative real axis, and differentiable; their moduli and the
-    symmetry of a reciprocal structure are those of the default modes (the
-    two differ by signs and the order only). The modes of a degenerate
-    cluster, in the reference or here, have no identity of their own: they
-    are matched as a subspace (``cos²`` of the angle to the cluster's span),
-    take the places of their counterparts and keep the default
-    normalisation, ``False`` in :attr:`PortModes.aligned`; across such a
-    step only invariants of the cluster (its summed power) compare. A simple
+    mode stays real (``N_k = i`` when propagating, where the branch of
+    forward power makes ``Im N_k > 0``, and ``±1`` when evanescent), with
+    the sign that makes ``Re ê_jᴴ T ê_k > 0``, ``ê = x / sqrt(N)`` the
+    vectors of the S-parameters. The reference is a constant: it chooses
+    the order and the signs, its values are read without their graph, and
+    no derivative flows into it, while the scaling to ``|N_k| = 1`` is
+    differentiated with the modes. Passing each step's modes on as the next
+    step's reference, the S-parameters of these modes are continuous along
+    the sweep, also through ties and where a lossy norm crosses the negative
+    real axis, and differentiable; their moduli and the symmetry of a
+    reciprocal structure are those of the default modes (the two differ by
+    signs and the order only). The modes of a degenerate cluster, in the
+    reference or here, have no identity of their own: they are matched as a
+    subspace (``cos²`` of the angle between a mode and the cluster's span,
+    and between two clusters the mean ``cos²`` of the principal angles
+    between their spans, which depend on the spans only, not on their
+    bases), take the places of their counterparts in the listed order and
+    keep the default normalisation, ``False`` in
+    :attr:`PortModes.aligned`; across such a step only invariants of the
+    cluster (its summed power) compare. A simple
     mode of the reference without a clear counterpart (``cos²`` below
     ``1/2``, or a phase that does not follow by a sign: a step too large,
     nearly degenerate modes that mix, a crossing at the truncation boundary)
@@ -1921,7 +1944,8 @@ def port_modes(mesh, facets, k0, *, eps=None, mu=None, pec=None, natural=None, n
     if reference is not None:
         # the reference's order, and the simple modes matched to simple ones scaled to |N_k| = 1 with the sign that
         # follows the reference (see the notes): the matching on the values, the scaling in the graph
-        order, matched, signs, lost = _bottom(functools.partial(_match, reference, units), X, N, pencil.T)
+        order, matched, signs, lost = _bottom(functools.partial(_match, reference.clusters, units), X, N, pencil.T,
+                                              reference._X, reference._N)
         if lost:
             warnings.warn(f"port_modes: modes {', '.join(lost)} of the reference have no clear counterpart among the "
                           f"listed modes (cos² of the angle in the inner product of T below {MATCH_MIN}, or a phase "
