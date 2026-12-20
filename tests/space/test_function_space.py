@@ -290,13 +290,17 @@ def test_constructor_errors():
             FS(quad, family=family, degree=1)
 
 
-# catches: Lagrange of degree >= 3 accepted on tetrahedra (a non-goal that must raise
-# whatever the mesh order: linear, tetra10, tetra20)
+# catches: Lagrange of degree >= 5 accepted on tetrahedra, whose reference nodes
+# (Tetrahedron.get_basis) exist up to degree 4, whatever the mesh order (linear, tetra10,
+# tetra20); degrees 3 and 4 work on all of them (tests/space/test_lagrange_tetrahedra.py)
 @pytest.mark.parametrize("name", ["tet", "tet10c", "tet20"])
-@pytest.mark.parametrize("degree", [3, 4])
-def test_lagrange_degree_three_or_more_raises_in_3d(name, degree):
-    with pytest.raises(NotImplementedError):
-        api("FunctionSpace")(R.fixture(name), family="Lagrange", degree=degree)
+def test_lagrange_degree_five_or_more_raises_in_3d(name):
+    for degree in (3, 4):
+        V = api("FunctionSpace")(R.fixture(name), family="Lagrange", degree=degree)
+        assert V.nb == math.comb(degree + 3, 3)
+    for degree in (5, 6):
+        with pytest.raises(NotImplementedError):
+            api("FunctionSpace")(R.fixture(name), family="Lagrange", degree=degree)
 
 
 # catches: "DG" of degree >= 5 accepted on tetrahedra, whose DOFs would be the reference nodes of
@@ -803,21 +807,26 @@ def test_boundary_dofs_of_an_empty_selection(name, family, degree):
 # zero-cell meshes
 # ======================================================================================
 EMPTY_CASES = [(D, family, degree) for D in (2, 3)
-               for family, degree in (("Lagrange", 1), ("DG", 0), ("DG", 1), ("N1curl", 1), ("RT", 1))]
+               for family, degree in (("Lagrange", 1), ("Lagrange", 2), ("Lagrange", 3), ("Lagrange", 4),
+                                      ("DG", 0), ("DG", 1), ("N1curl", 1), ("RT", 1))]
 
 
 def _empty_expectations(mesh, family, degree):
     """(n_dofs, nb, DOFs per entity) of a space on a mesh without cells: Lagrange of the mesh
-    order keeps the mesh-node numbering (every point a DOF), the others have no DOF."""
+    order keeps the mesh-node numbering (every point a DOF), the others, Lagrange of a higher
+    degree included, have no DOF."""
     D = mesh.dim
-    nb = {"Lagrange": D + 1, "DG": math.comb(degree + D, D), "N1curl": len(R.local_edges(D)),
-          "RT": D + 1}[family]
-    k = {"Lagrange": [1] + [0] * D, "DG": [0] * D + [nb], "N1curl": [0, 1] + [0] * (D - 1),
-         "RT": [0] * (D - 1) + [1, 0]}[family]
-    return (mesh.n_points if family == "Lagrange" else 0), nb, k
+    nb = {"Lagrange": math.comb(degree + D, D), "DG": math.comb(degree + D, D),
+          "N1curl": len(R.local_edges(D)), "RT": D + 1}[family]
+    k = {"DG": [0] * D + [nb], "N1curl": [0, 1] + [0] * (D - 1), "RT": [0] * (D - 1) + [1, 0]}.get(family)
+    if family == "Lagrange":                                    # the interior lattice points
+        k = [math.comb(degree - 1, d) for d in range(D + 1)]
+    nodes = family == "Lagrange" and degree == 1                     # the meshes are linear
+    return (mesh.n_points if nodes else 0), nb, k
 
 
-# catches: spaces that fail on a mesh without cells (empty reshapes, max of empty tensors) or
+# catches: spaces that fail on a mesh without cells (empty reshapes such as reshape(0, -1) in
+# the entity numbering of Lagrange of degree >= 2, max of empty tensors) or
 # give the wrong shapes: cell_dofs [0, nb], entity_dofs [0, k], an all-False boundary mask;
 # interpolate whose result dtype does not follow fn when there is nothing to evaluate (fn
 # must still be asked, on [0, D] points), tabulate of shape [0, P, nb, ...]

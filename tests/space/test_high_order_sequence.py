@@ -1,7 +1,9 @@
-"""The discrete sequence of "Lagrange" / "N1curl" / "RT" / "DG" at k = 2, 3.
+"""The discrete de Rham sequence of "Lagrange" / "N1curl" / "RT" / "DG" of degree k >= 2 (Nedelec 1980, 1986;
+Raviart and Thomas 1977; Arnold, Falk and Winther, Acta Numer. 15, 2006): k = 2, 3, and k = 4 for the gradients of
+continuous Lagrange functions on tetrahedra.
 
-* grad P_k in R_k: gradients of continuous Lagrange functions of degree k (where the space exists: k = 2, 3 in 2-D,
-  k = 2 in 3-D) and of exact polynomials of P_k are reproduced by N1curl interpolation, with zero curl;
+* grad P_k in R_k: gradients of continuous Lagrange functions of degree k (k = 2, 3 in 2-D, k = 2, 3, 4 in 3-D)
+  and of exact polynomials of P_k are reproduced by N1curl interpolation, with zero curl;
 * rot P_k in D_k in 2-D (rot p = (d_2 p, -d_1 p)), for polynomials and continuous Lagrange functions;
 * Pi_RT(curl u) = curl(Pi_N1 u) in 3-D for smooth u, straight and curved, exact for polynomial u whose integrands the
   named rules integrate exactly, up to the quadrature of the functionals for a smooth u;
@@ -10,7 +12,7 @@
 * the number of zero eigenvalues of curl-curl with tangential boundary conditions (SpaceAssembler) equals the dimension
   of the gradient space counted from mesh.entities, straight and curved, 2^3 cubes in 3-D.
 
-Values are measured with my own mapped tables, point location and entity counts (``_reference.py``). Skipped with
+Values are measured with independent mapped tables, point location and entity counts (``_reference.py``). Skipped with
 "feature not implemented yet" while ``get_family("N1curl").supports(Triangle, 2)`` is false.
 """
 import math
@@ -36,7 +38,7 @@ def gen(seed):
 
 
 def my_field(mesh, family, k, V, u, rule, key="value"):
-    """The field of the DOF vector u at the points of ``rule`` with my own mapped tables, and those points."""
+    """The field of the DOF vector u at the points of ``rule`` with the independent mapped tables, and those points."""
     t = R.tables(mesh, family, k, rule)
     return R.field_tables(t["value" if key == "value" else "der"], u, V.cell_dofs), t["x"]
 
@@ -51,8 +53,10 @@ def relative(a, b):
 # catches: N1curl that does not contain the gradients of P_k -- edge functionals not reproducing
 # the differences of the vertex values for k >= 2 (a test basis of the wrong degree on edges), face or cell
 # functionals of the wrong degree: the interpolant of the gradient of a random continuous Lagrange function of degree k
-# (my own point location and nodal basis) equals that gradient at my quadrature points, and its curl vanishes
-@pytest.mark.parametrize("name, k", [("ho-tri", 2), ("ho-tri", 3), ("ho-tet", 2), ("ho-tet-small", 2)])
+# (independent point location and nodal basis) equals that gradient at the reference quadrature points, and its
+# curl vanishes
+@pytest.mark.parametrize("name, k", [("ho-tri", 2), ("ho-tri", 3), ("ho-tet", 2), ("ho-tet-small", 2),
+                                     ("ho-tet", 3), ("ho-tet-small", 4)])
 def test_gradients_of_lagrange_functions_are_reproduced(name, k):
     mesh = R.fixture(name)
     D = mesh.entities.dim
@@ -88,7 +92,7 @@ def rot(grad):
 
 # catches: 2-D RT that does not contain rot P_k (the facet functionals of the wrong degree or with
 # the wrong normal, cell functionals of the wrong degree): the interpolant of rot p, p in P_k, and of rot u_h, u_h a
-# random continuous Lagrange function of degree k, equals it at my quadrature points, with zero divergence
+# random continuous Lagrange function of degree k, equals it at the reference quadrature points, with zero divergence
 @pytest.mark.parametrize("k", [2, 3])
 def test_rot_of_polynomials_and_lagrange_functions_in_rt(k):
     name = "ho-tri"
@@ -139,8 +143,8 @@ def test_commuting_curl(name, k):
 # ======================================================================================
 def cell_moments(mesh, family, k, V, uh, exact_der, n=None):
     """Per cell, I[K, s] = int_K (D Pi u - D u) q_s and the scale int_K |D u| |q_s|, D = div (RT) or the 2-D curl
-    (N1curl), q_s(x) = q^_s(eta(x)) my test basis of P_{k-1} on the sorted reference cell (on straight cells a basis
-    of P_{k-1}(K)), by my own rule in the sorted frame (exact for polynomial u)."""
+    (N1curl), q_s(x) = q^_s(eta(x)) a test basis of P_{k-1} on the sorted reference cell (on straight cells a basis
+    of P_{k-1}(K)), by an independent rule in the sorted frame (exact for polynomial u)."""
     D = mesh.entities.dim
     eta, w = R.own_rule(D, n or (k + 5))
     geom = R.Geometry(mesh)

@@ -1078,7 +1078,7 @@ AFFINE = {
         @ np.diag([0.8, 0.7, 0.9]), np.array([0.2, -0.3, 0.1])),
 }
 ELEMENT_TYPE = {(2, 1): "triangle", (2, 2): "triangle6", (2, 3): "triangle10",
-                (3, 1): "tetra", (3, 2): "tetra10", (3, 3): "tetra20"}
+                (3, 1): "tetra", (3, 2): "tetra10", (3, 3): "tetra20", (3, 4): "tetra35"}
 
 
 def _grid_topology(D, n):
@@ -1180,8 +1180,9 @@ def grid_mesh(D, order, seed, n=None, curved=False, eps=None, orphan=False, affi
     elif D == 2:
         n_nodes = (order - 1) * len(edge_set) + n_interior * len(cells)
     else:
-        assert order <= 3 and n_interior in (0, 4)
-        n_nodes = (order - 1) * len(edge_set) + (n_interior // 4) * len(face_set)
+        assert order <= 4
+        n_nodes = ((order - 1) * len(edge_set) + math.comb(order - 1, 2) * len(face_set)
+                   + math.comb(order - 1, 3) * len(cells))
     n_total = V + n_nodes + (1 if orphan else 0)
     final = rng.permutation(n_total)
     points = np.zeros((n_total, D))
@@ -1226,9 +1227,15 @@ def grid_mesh(D, order, seed, n=None, curved=False, eps=None, orphan=False, affi
                     k = j if ga < gb else order - j
                     row.append(node(("edge", min(ga, gb), max(ga, gb), k), position))
                 elif D == 3:
-                    (opposite,) = [i for i in range(4) if abs(lam[i]) < 1e-12]
-                    face = tuple(sorted(c[i] for i in range(4) if i != opposite))
-                    row.append(node(("face",) + face, position))
+                    zero = [i for i in range(4) if abs(lam[i]) < 1e-12]
+                    if not zero:                           # a cell node (order 4)
+                        row.append(node(("cell", K, slot), position))
+                        continue
+                    # a face node, keyed by its face and its lattice coordinates there in ascending vertex id
+                    (opposite,) = zero
+                    on_face = sorted((c[i], round(float(lam[i]) * order)) for i in range(4) if i != opposite)
+                    row.append(node(("face",) + tuple(v for v, _ in on_face) + tuple(m for _, m in on_face),
+                                    position))
                 else:
                     row.append(node(("cell", K, slot), position))
             rows.append(row)
@@ -1363,6 +1370,7 @@ BUILDERS = {
     "tet": (lambda: grid_mesh(3, 1, seed=201), (3, 1, False)),
     "tet10c": (lambda: grid_mesh(3, 2, seed=202, curved=True), (3, 2, True)),
     "tet20": (lambda: grid_mesh(3, 3, seed=203, n=(1,)), (3, 3, False)),
+    "tet35": (lambda: grid_mesh(3, 4, seed=204, n=(1,)), (3, 4, False)),
     "gen-tri": (lambda: from_generator(Mesh.gen_rectangle(chara_length=0.4, element_type="tri"), seed=301),
                 (2, 1, False)),
     "gen-tri6c": (lambda: from_generator(Mesh.gen_circle(chara_length=0.6, order=2), seed=302, curved=True),
