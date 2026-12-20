@@ -110,8 +110,9 @@ class FunctionSpace:
     degree : int, optional
         As in Basix / DOLFINx: ``"N1curl"`` (Nédélec, first kind) and
         ``"RT"`` exist for degrees 1 to 4, degree 1 being the lowest order;
-        ``"DG"`` of degree ``k >= 0`` is the full ``P_k``; ``"Lagrange"`` has
-        degree >= 1 (at most 2 on tetrahedra). Default 1.
+        ``"DG"`` of degree ``k >= 0`` (at most 4 on tetrahedra) is the full
+        ``P_k``; ``"Lagrange"`` has degree >= 1 (at most 2 on tetrahedra).
+        Default 1.
 
     Attributes
     ----------
@@ -153,10 +154,10 @@ class FunctionSpace:
         malformed.
     NotImplementedError
         The family does not support the cell and degree (``"Lagrange"`` of
-        degree >= 3 on tetrahedra, ``"N1curl"`` / ``"RT"`` of degree 0 or
-        above 4, …), the mesh is not a single-type triangle or
-        tetrahedron mesh, or ``"Lagrange"`` on a mesh with a point
-        identification (checked before ``mesh.entities`` is built).
+        degree >= 3 and ``"DG"`` of degree >= 5 on tetrahedra, ``"N1curl"`` /
+        ``"RT"`` of degree 0 or above 4, …), the mesh is not a single-type
+        triangle or tetrahedron mesh, or ``"Lagrange"`` on a mesh with a
+        point identification (checked before ``mesh.entities`` is built).
 
     Notes
     -----
@@ -202,19 +203,21 @@ class FunctionSpace:
     point, so a function that is not periodic is interpolated as seen from
     there. ``"Lagrange"`` is not supported on such meshes.
 
-    *Degrees above 1.* :meth:`evaluator` and :meth:`trace` default to
-    ``quadrature_order = 2``, which under-integrates products of ``"N1curl"``
-    or ``"RT"`` functions (and of ``"Lagrange"`` / ``"DG"`` ones) of degree
-    ``k >= 2``: pass ``quadrature_order = 2 k`` or more. The assemblers and
-    ``WavePort`` default to ``max(1, 2 · max degree)``, exact for
-    constant-coefficient mass and stiffness products on straight cells; on
-    tetrahedra at ``k = 2`` that is the order-4 rule, which has one negative
-    weight, so pass a higher ``quadrature_order`` for curved cells or strongly
-    varying coefficients. The memory of an assembly grows with ``Q · nb²`` per
-    cell (``nb = 20, 45, 84`` for ``"N1curl"`` on a tetrahedron at ``k = 2,
-    3, 4``, about 35 kB, 390 kB and 7 MB per tetrahedron in double precision
-    with the default rule): on tetrahedra pass ``batch_size`` at ``k >= 2``
-    beyond small meshes.
+    *Degrees above 1.* The default quadrature orders follow the degree:
+    ``max(2, 2 k)`` for :meth:`evaluator` and :meth:`trace` and ``max(1, 2 ·
+    max degree)`` for the assemblers and ``WavePort``, exact for
+    constant-coefficient mass and stiffness products on straight cells. A
+    default whose rule has a negative weight (orders 3 and 4 on tetrahedra, 3
+    and 7 on triangles) is raised to the lowest higher order whose rule has
+    only positive weights, so that a mass matrix with a positive coefficient
+    stays positive definite: at ``k = 2`` on tetrahedra the cell rule is that
+    of order 5 (15 points), not of order 4 (11 points, one negative weight).
+    Curved cells and varying coefficients may need a higher
+    ``quadrature_order``. The memory of an assembly grows with ``Q · nb²``
+    per cell (``nb = 20, 45, 84`` for ``"N1curl"`` on a tetrahedron at ``k =
+    2, 3, 4``, about 48 kB, 390 kB and 7 MB per tetrahedron in double
+    precision with the default rule): on tetrahedra pass ``batch_size`` at
+    ``k >= 2`` beyond small meshes.
 
     Examples
     --------
@@ -809,21 +812,25 @@ class FunctionSpace:
                 self.derivative: push_derivative(self.derivative, deriv, geo, self.dim,
                                                  extra=1 + self._grad_extra)}
 
-    def evaluator(self, quadrature_order: int = 2) -> SpaceEvaluator:
+    def evaluator(self, quadrature_order: Optional[int] = None) -> SpaceEvaluator:
         """A :class:`SpaceEvaluator` at the quadrature points of ``quadrature_order``.
 
-        The default 2 integrates products of degree-1 functions on straight
-        cells exactly; at degree ``k >= 2`` pass ``2 k`` or more.
+        The default follows the degree ``k``: ``max(2, 2 k)``, or the lowest
+        higher order whose rule has only positive weights where that rule has
+        a negative one (``k = 2`` on tetrahedra: 5), which integrates products
+        of two functions of the space on straight cells exactly.
         """
         return SpaceEvaluator(self, quadrature_order)
 
-    def trace(self, facets, quadrature_order: int = 2) -> TraceEvaluator:
+    def trace(self, facets, quadrature_order: Optional[int] = None) -> TraceEvaluator:
         """A :class:`TraceEvaluator` on ``facets`` at the facet quadrature points of ``quadrature_order``.
 
         ``facets`` is a long tensor of facet ids (``mesh.entities.facets``),
         interior and boundary ones mixed, in any order, repeats allowed. The
-        default order 2 suits degree 1; at degree ``k >= 2`` pass ``2 k`` or
-        more.
+        default order follows the degree ``k``: ``max(2, 2 k)`` (raised to the
+        lowest higher order whose facet rule has only positive weights,
+        should that rule have a negative one), which integrates products of
+        two traces of the space on straight facets exactly.
         """
         return TraceEvaluator(self, facets, quadrature_order)
 

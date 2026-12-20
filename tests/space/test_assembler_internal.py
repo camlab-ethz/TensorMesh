@@ -22,9 +22,13 @@
   all-fields evaluation is compared with exactly the executed pairs (a field
   without a trial argument does not occur), its results come back in one
   transfer, its tolerance follows the lowest precision, and its verdicts are
-  kept per code object (or callable), form, dtype and ``complex_basis``,
-  except for callables that cannot be keyed and for rejected integrands;
-  pickling and ``deepcopy`` drop them.
+  kept per code object with the values its closure captures and the object
+  of a bound method (or the callable), form, dtype and ``complex_basis``,
+  except for callables that cannot be keyed, for rejected integrands, for
+  calls with a data argument that is zero at a probed point and with
+  ``always_probe``; at most ``PROBE_CACHE_SIZE`` of them; pickling and
+  ``deepcopy`` drop them. With ``complex_basis`` the draws and the
+  coefficients are complex, so conjugating a basis value is rejected.
 * ``select_cells`` builds only the positions a slice selects.
 * After ``load_state_dict`` every evaluator shares the loaded points with its
   cached geometry dropped, for copied and assigned points, also when casts
@@ -441,6 +445,254 @@ def test_probe_verdict_cache(monkeypatch):
     assert len(probes) == 13
     key = asm._probe_key(mass, False)
     assert key in asm._probed and asm._probe_key(mass, True) not in asm._probed
+
+
+class _Weighted(SpaceAssembler):
+    """Bilinear only where ``c`` vanishes."""
+
+    fields = [SpaceField(trial="u", test="v")]
+
+    def forward(self, u, v, c):
+        return u * v + c * u * u * v
+
+
+def _lagrange(cls, dim=2, seed=15):
+    return cls.from_spaces({"u": FunctionSpace(_mesh(dim, seed=seed), "Lagrange", 1)})
+
+
+def _counting(monkeypatch, cls=SpaceAssembler):
+    probes = []
+    original = cls._probe
+
+    def count(self, plan, data):
+        probes.append(plan.fn)
+        return original(self, plan, data)
+
+    monkeypatch.setattr(cls, "_probe", count)
+    return probes
+
+
+# catches: a verdict kept from a call whose data hide a nonlinear term -- u v + c u u v passes the probe
+# at c = 0 and must still be rejected at c = 1 on the same assembler, in every data channel (before the
+# fix the second call returned a wrong matrix, max entry error 0.0764)
+@pytest.mark.parametrize("channel", ["python", "scalar", "element", "quadrature", "point", "field"])
+def test_a_verdict_obtained_with_zero_data_is_not_kept(channel):
+    asm = _lagrange(_Weighted)
+    E, Q, n = asm._n_items, asm.n_quadrature, asm.mesh.n_points
+    W = asm.layout.space("u")
+
+    def data(value):
+        if channel == "python":
+            return {"scalar_data": {"c": value}}
+        if channel == "scalar":
+            return {"scalar_data": {"c": torch.tensor(value, dtype=DT)}}
+        if channel == "element":
+            return {"element_data": {"c": torch.full((E,), value, dtype=DT)}}
+        if channel == "quadrature":
+            return {"quadrature_data": {"c": torch.full((E, Q), value, dtype=DT)}}
+        if channel == "point":
+            return {"point_data": {"c": torch.full((n,), value, dtype=DT)}}
+        return {"field_data": {"c": ("u", torch.full((W.n_dofs,), value, dtype=DT))}}
+
+    reference = _lagrange(_Weighted)
+    for _ in range(2):
+        K0 = asm(**data(0.0))                                       # bilinear at c = 0: accepted, every time
+    assert torch.equal(_dense(K0), _dense(reference(func=lambda u, v: u * v)))
+    with pytest.raises(ValueError, match="not linear in the trial arguments"):
+        asm(**data(1.0))
+    with pytest.raises(ValueError, match="not linear in the trial arguments"):
+        reference(**data(1.0))                                      # as on a fresh assembler
+
+
+def test_zero_data_probe_again_and_non_zero_data_keep_the_verdict(monkeypatch):
+    probes = _counting(monkeypatch)
+    asm = _lagrange(_Weighted)
+
+    def form(u, v, c):
+        return c * u * v
+
+    for _ in range(3):
+        asm(func=form, scalar_data={"c": 0.0})
+    assert len(probes) == 3                                         # zero data: probed on every call
+    for c in (2.0, 3.0, 0.5):
+        asm(func=form, scalar_data={"c": c})
+    assert len(probes) == 4                                         # kept once the data were non-zero
+    asm(func=form, scalar_data={"c": 0.0})
+    assert len(probes) == 4                                         # a kept verdict is not revisited
+
+    def directional(gradu, gradv, c):
+        return (c @ gradu) * (c @ gradv)
+
+    for _ in range(2):                                              # zero only when every entry is
+        asm(func=directional, scalar_data={"c": torch.tensor([1.0, 0.0], dtype=DT)})
+    assert len(probes) == 5
+    asm(func=directional, scalar_data={"c": torch.zeros(2, dtype=DT)}, batch_size=3)
+    assert len(probes) == 5
+
+
+# catches: the verdict of one closure shared by another closure of the same factory (one code object):
+# make(1) then make(2) returned a matrix for the nonlinear make(2) (Astra's VectorMass example, value
+# norm 0.10304); closures with equal captured values share a verdict, a bound method is keyed by its object
+def test_closures_and_bound_methods_are_keyed_by_what_they_capture(monkeypatch):
+    from tensormesh.space import VectorMass
+    tet = Mesh(meshio.Mesh(points=np.vstack([np.zeros((1, 3)), np.eye(3)]),
+                           cells=[("tetra", np.array([[0, 1, 2, 3]]))]))
+    V = FunctionSpace(tet, "N1curl", 1)
+
+    def make(p):
+        def integrand(E, F):
+            return (E.pow(p) * F).sum()
+        return integrand
+
+    for sequence in ([2], [1, 2]):
+        asm = VectorMass.from_spaces({"E": V})
+        for p in sequence[:-1]:
+            asm(func=make(p))
+        with pytest.raises(ValueError, match="not linear in the trial arguments"):
+            asm(func=make(sequence[-1]))
+    probes = _counting(monkeypatch)
+    asm = _lagrange(_Weighted)
+    asm(func=lambda u, v: u * v)
+    scale = 2.0
+
+    def scaled(u, v):
+        return scale * u * v
+
+    asm(func=scaled)
+    asm(func=scaled)
+    assert len(probes) == 2
+    scale = 3.0                                                     # a rebound cell: another key
+    asm(func=scaled)
+    assert len(probes) == 3
+    factor = [2.0]
+
+    def listed(u, v):
+        return factor[0] * u * v
+
+    asm(func=listed)
+    factor[0] = 5.0                                                 # changed in place: not seen
+    asm(func=listed)
+    assert len(probes) == 4
+    tensor = torch.tensor(2.0, dtype=DT)
+    for t in (tensor, tensor, tensor.clone()):                      # tensors by identity
+        asm(func=lambda u, v: t * u * v)
+    assert len(probes) == 6
+
+    class Holder:
+        def __init__(self, p):
+            self.p = p
+
+        def form(self, u, v):
+            return u.pow(self.p) * v
+
+    one, two = Holder(1), Holder(2)
+    asm(func=one.form)
+    asm(func=one.form)
+    assert len(probes) == 7
+    with pytest.raises(ValueError):
+        asm(func=two.form)                                          # another object: probed, and rejected
+    # the key: code object, captured values (by value or by identity) and the bound object
+    key = asm._probe_key(scaled, False)[0]
+    assert key[0] is scaled.__code__ and key[1] == (3.0,) and key[2] is None
+    assert asm._probe_key(one.form, False)[0][2] == assembler_module._Same(one)
+    assert asm._probe_key(one.form, False) != asm._probe_key(two.form, False)
+
+
+# catches: with complex_basis, real draws cast to complex and real coefficients, which let a conjugated
+# basis value through (u * v.conj() is additive and real-homogeneous); C-bilinear forms still pass
+@pytest.mark.parametrize("facets", [False, True])
+def test_complex_basis_probes_with_complex_values(facets):
+    from tensormesh.space import SpaceFacetAssembler
+    base = SpaceFacetAssembler if facets else SpaceAssembler
+
+    class Complex(base):
+        fields = [SpaceField(trial="u", test="v")]
+        complex_basis = True
+
+        def forward(self, u, v, c):
+            return c * u * v
+
+    mesh = _mesh(2, seed=16)
+    asm = Complex.from_spaces({"u": FunctionSpace(mesh, "Lagrange", 1)})
+    c = {"scalar_data": {"c": 1.0 + 2.0j}}
+    K = asm(**c)
+    assert K.values.dtype == torch.complex128
+    asm(func=lambda u, v, c: c * (u * v).sum() + 3.0 * u * v, **c)
+    asm.assemble_vector(func=lambda v, c: c * v, **c)
+    for func in (lambda u, v, c: c * u * v.conj(), lambda u, v, c: c * u.conj() * v,
+                 lambda u, v, c: c * u.real * v, lambda u, v, c: c * u * v.imag,
+                 lambda u, v, c: c * u.abs() * v):
+        with pytest.raises(ValueError, match="complex_basis"):
+            asm(func=func, **c)
+    with pytest.raises(ValueError, match="complex_basis"):
+        asm.assemble_vector(func=lambda v, c: c * v.conj(), **c)
+    # without complex_basis the draws stay real: the basis values the integrand receives are real
+    asm.complex_basis = False
+    asm(func=lambda u, v, c: c * u * v.conj(), **c)
+
+
+def test_complex_draws_extend_the_real_ones(monkeypatch):
+    asm = _lagrange(_Weighted)
+    seen = []
+    original = SpaceAssembler._call
+
+    def record(self, plan, values):
+        seen.append(values["u"].clone())
+        return original(self, plan, values)
+
+    monkeypatch.setattr(SpaceAssembler, "_call", record)
+    data = asm._normalize(None, None, None, None, None)
+    plan = asm._plan(lambda u, v: u * v, data, False)
+    asm._probe(plan, data)
+    real = list(seen)
+    seen.clear()
+    asm.complex_basis = True
+    asm._probe(plan, data)
+    assert len(seen) == len(real) == 5 * 3                          # f(t1, s1), f(a t1 + b t2, s1), f(t2, s1),
+    for k, (z, r) in enumerate(zip(seen, real)):                    # f(t1, a s1 + b s2), f(t1, s2) per cell
+        assert z.dtype == torch.complex128
+        if k % 5 != 1:                                              # t1 or t2: the real parts are the real draws
+            assert torch.equal(z.real, r)
+    t1, mixed, t2 = seen[:3]
+    assert bool((t1.imag != 0).all()) and bool((torch.sign(t1.imag) == -torch.sign(t2.imag)).all())
+    a, b = assembler_module.PROBE_A_COMPLEX, assembler_module.PROBE_B_COMPLEX
+    assert torch.allclose(mixed, a * t1 + b * t2)
+    assert a.imag != 0 and b.imag != 0
+
+
+def test_always_probe(monkeypatch):
+    probes = _counting(monkeypatch)
+    assert SpaceAssembler.always_probe is False
+    asm = _darcy(seed=17)[1]
+    for _ in range(2):
+        asm()
+    assert len(probes) == 1
+    asm.always_probe = True
+    for _ in range(2):
+        asm()
+        asm.assemble_vector(scalar_data={"f": 1.0})
+    assert len(probes) == 5
+    asm.always_probe = False
+    asm()
+    assert len(probes) == 5                                         # the verdict kept before is still there
+
+
+def test_the_verdicts_are_bounded(monkeypatch):
+    probes = _counting(monkeypatch)
+    asm = _lagrange(_Weighted)
+    n = assembler_module.PROBE_CACHE_SIZE
+    assert n == 64
+    k = 0
+
+    def form(u, v):
+        return (k + 1.0) * u * v                                    # one key per value of k
+
+    for k in range(n + 5):
+        asm(func=form)
+        assert 1 <= len(asm._probed) <= n
+    assert len(probes) == n + 5
+    asm(func=form)                                                  # the last one is kept
+    assert len(probes) == n + 5
 
 
 # ----------------------------------------------------------------------------

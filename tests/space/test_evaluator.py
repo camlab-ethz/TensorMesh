@@ -47,7 +47,8 @@ def quadrature(D, order):
 # catches: evaluator points / weights that are not F_K(xi_q) and w_q |det J_K| of
 # Element.get_quadrature(order) -- straight-chord geometry on curved cells, quadrature taken
 # in float32, a sorted-frame family evaluated at sigma(xi_q) instead of xi_q, a default
-# quadrature order other than 2
+# quadrature order other than max(2, 2 k), raised past rules with a negative weight (5 for k = 2 on
+# tetrahedra)
 @pytest.mark.parametrize("name, family, degree", EVAL_CASES)
 def test_evaluator_points_and_weights_are_the_mesh_geometry(name, family, degree):
     mesh = R.fixture(name)
@@ -62,7 +63,11 @@ def test_evaluator_points_and_weights_are_the_mesh_geometry(name, family, degree
         close(ev.x, x, what="ev.x, order %d" % order)
         close(ev.JxW, w * torch.linalg.det(J).abs(), what="ev.JxW, order %d" % order)
     ev = V.evaluator()
-    close(ev.x, geom.map(quadrature(D, 2)[1])[0], what="default quadrature order")
+    order = R.default_order(D, degree)
+    assert ev.quadrature_order == order and order == (5 if (D, degree) == (3, 2) else max(2, 2 * degree))
+    w, q = quadrature(D, order)
+    assert bool((w > 0).all())
+    close(ev.x, geom.map(q)[0], what="default quadrature order")
 
 
 # catches: tables at the wrong reference point (sigma(xi) or xi instead of

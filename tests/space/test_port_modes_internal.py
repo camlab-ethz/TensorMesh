@@ -980,6 +980,57 @@ def test_set_modes_follows_new_mesh_points():
         mesh.points = p0
 
 
+def test_modes_computed_before_an_in_place_change_are_refused():
+    # catches: PortModes kept mesh.points by reference, and the port compared its points with that same tensor, so
+    # after mesh.points[:, 0] *= 1.25 (in place) a port took the old modes (beta 1.9558 for 2.1642 at the new points)
+    # and returned gamma = 1.5791i for 2.1642i
+    mesh = structured_box((0, 0, 0), (2, 1, 0.5), cells=(4, 2, 1))
+    old = port_modes(mesh, "zmin", 2.5, n_modes=1)
+    with torch.no_grad():
+        mesh.points[:, 0] *= 1.25
+    vol = TimeHarmonicMaxwell.from_spaces({"E": FunctionSpace(mesh, "N1curl", 1)})
+    with pytest.raises(ValueError, match="changed in place after port_modes.*compute the modes again"):
+        MultiModeWavePort(vol, "zmin", old)
+    new = port_modes(mesh, "zmin", 2.5, n_modes=1)
+    assert float(old.beta[0].real) == pytest.approx(1.9558340842, rel=1e-9)
+    assert float(new.beta[0].real) == pytest.approx(2.1642327816, rel=1e-9)
+    port = MultiModeWavePort(vol, "zmin", new)
+    assert complex(port.gamma(2.5)[0]) == pytest.approx(1j * complex(new.beta[0]), rel=1e-12)
+
+
+def test_numerical_port_after_an_in_place_change_of_its_points():
+    # catches: set_modes did not compare points at all (it adopted modes computed before an in-place change of their
+    # points: gamma 1.6811i for 2.2790i), and a port whose points (mesh.points) were changed in place kept serving
+    # the modes of the old points; a change that leaves the port's vertices where they were is accepted
+    mesh = structured_box((0, 0, 0), (2, 1, 0.5), cells=(4, 2, 1))
+    vol, S, M, pec = volume(mesh)
+    port = MultiModeWavePort(vol, "zmin", port_modes(mesh, "zmin", 2.5, n_modes=1))
+    assert port._asm._evaluators[0].points is mesh.points
+    system = PortSystem(S, [port])
+    gamma = port.gamma(2.5)
+    behind = int(torch.nonzero((mesh.points[:, 2] == 0.5) & (mesh.points[:, 0] == 1.0) & (mesh.points[:, 1] == 0.5))[0])
+    with torch.no_grad():
+        mesh.points[behind, 0] += 0.1                                     # a vertex of the zmax side, not of zmin
+    assert torch.equal(port.gamma(2.5), gamma)
+    other, modes = port_modes(mesh, "zmin", 2.6, n_modes=1), port.modes
+    with torch.no_grad():
+        mesh.points[:, 0] *= 1.25
+    with pytest.raises(ValueError, match="changed in place after port_modes"):
+        port.set_modes(other)
+    assert port.modes is modes
+    E = torch.zeros(port.n_dofs, dtype=torch.complex128)
+    for read in (lambda: port.gamma(2.5), lambda: port.propagating(2.5), lambda: port.columns, lambda: port.gram,
+                 lambda: port.source(2.5), lambda: port.amplitudes(E), lambda: port.apply(E, 2.5),
+                 lambda: system.matrix(S - 2.5 ** 2 * M, 2.5)):
+        with pytest.raises(ValueError, match="changed in place after its modes.*set_modes"):
+            read()
+    port.set_modes(port_modes(mesh, "zmin", 2.6, n_modes=1))
+    fresh = MultiModeWavePort(volume(mesh)[0], "zmin", port_modes(mesh, "zmin", 2.6, n_modes=1))
+    assert complex(port.gamma(2.6)[0]) == pytest.approx(2.2790137194j, rel=1e-9)
+    assert torch.allclose(port.gamma(2.6), fresh.gamma(2.6), rtol=1e-12, atol=0)
+    assert torch.allclose(port.gram, fresh.gram, rtol=1e-12, atol=0)
+
+
 def test_numerical_port_on_a_field_at_an_offset():
     from tensormesh.space import SpaceAssembler, SpaceField
 

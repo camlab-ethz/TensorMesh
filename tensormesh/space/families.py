@@ -36,6 +36,10 @@ __all__ = ["ElementFamily", "register_family", "get_family",
 
 _SIMPLICES = (Triangle, Tetrahedron)
 
+#: the highest degree of ``"DG"`` on tetrahedra: its DOFs are the reference nodes of
+#: ``Tetrahedron.get_basis``, which exist for degrees 1 to 4
+MAX_DG_TETRAHEDRON_DEGREE = 4
+
 #: exactness degree of the Gauss rules of the edge and face moments of the
 #: lowest-order N1curl and RT families. The functionals are exact integrals;
 #: the rule only matters for fields outside the space and on curved cells,
@@ -236,11 +240,14 @@ class LagrangeFamily(ElementFamily):
 class DGFamily(ElementFamily):
     r"""Discontinuous nodal elements, the full ``P_k`` per cell (``"DG"``, experimental).
 
-    Degree ``k >= 0``. The basis is the nodal Lagrange basis on the
-    reference nodes of ``cell.get_basis(k)`` and the functionals are point
-    evaluations at those nodes; for ``k = 0`` the basis is the constant 1
-    and the functional the value at the reference barycentre. All DOFs
-    belong to the cell (mesh frame).
+    Degree ``k >= 0`` on triangles, ``0 <= k <= 4`` on tetrahedra. The basis
+    is the nodal Lagrange basis on the reference nodes of
+    ``cell.get_basis(k)`` and the functionals are point evaluations at those
+    nodes; for ``k = 0`` the basis is the constant 1 and the functional the
+    value at the reference barycentre. All DOFs belong to the cell (mesh
+    frame). ``Tetrahedron.get_basis`` has reference nodes up to degree 4
+    only, so :meth:`supports` is ``False`` above (``FunctionSpace`` raises
+    ``NotImplementedError``).
     """
 
     name = "DG"
@@ -250,7 +257,7 @@ class DGFamily(ElementFamily):
     derivative = "grad"
 
     def supports(self, cell, degree: int) -> bool:
-        return cell in _SIMPLICES and degree >= 0
+        return cell in _SIMPLICES and degree >= 0 and (cell.dim == 2 or degree <= MAX_DG_TETRAHEDRON_DEGREE)
 
     @staticmethod
     def _nb(cell, degree: int) -> int:
@@ -316,20 +323,20 @@ class N1curlFamily(ElementFamily):
     Notes
     -----
     *Quadrature above degree 1.* :meth:`FunctionSpace.evaluator` and
-    :meth:`FunctionSpace.trace` keep their default ``quadrature_order = 2``,
-    which under-integrates products of these functions at ``k >= 2``: pass
-    ``quadrature_order = 2 k`` or more. The assemblers (``SpaceAssembler``,
-    ``SpaceFacetAssembler``) and ``WavePort`` default to ``max(1, 2 · max
-    degree)``, exact for constant-coefficient mass and curl-curl products on
-    straight cells. On tetrahedra at ``k = 2`` that is the order-4 rule,
-    which has one negative weight: exact on straight cells with constant
-    coefficients; pass a higher ``quadrature_order`` for curved cells or
-    strongly varying coefficients.
+    :meth:`FunctionSpace.trace` default to ``quadrature_order = 2 k``, the
+    assemblers (``SpaceAssembler``, ``SpaceFacetAssembler``) and ``WavePort``
+    to ``2 · max degree``, exact for constant-coefficient mass and curl-curl
+    products on straight cells. A rule with a negative weight is skipped for
+    the next one with positive weights: on tetrahedra at ``k = 2`` the
+    default cell rule is that of order 5 (15 points), not the order-4 rule,
+    whose negative weight can make the mass matrix of a positive but varying
+    coefficient indefinite. Pass a higher ``quadrature_order`` for curved
+    cells or strongly varying coefficients.
 
     *Memory of the assemblers.* A chunk of cells holds the integrand values
     ``[E', Q, nb, nb]`` of every executed pair, so memory grows with ``Q ·
     nb²`` per cell: on a tetrahedron ``nb = 20, 45, 84`` at ``k = 2, 3, 4``,
-    about 35 kB, 390 kB and 7 MB per tetrahedron in double precision with the
+    about 48 kB, 390 kB and 7 MB per tetrahedron in double precision with the
     default rule. On tetrahedra pass ``batch_size`` at ``k >= 2`` beyond small
     meshes.
     """
@@ -409,14 +416,15 @@ class RTFamily(ElementFamily):
     Notes
     -----
     *Quadrature above degree 1.* :meth:`FunctionSpace.evaluator` and
-    :meth:`FunctionSpace.trace` keep their default ``quadrature_order = 2``,
-    which under-integrates products of these functions at ``k >= 2``: pass
-    ``quadrature_order = 2 k`` or more. The assemblers (``SpaceAssembler``,
-    ``SpaceFacetAssembler``) default to ``max(1, 2 · max degree)``, exact for
-    constant-coefficient mass and div-div products on straight cells. On
-    tetrahedra at ``k = 2`` that is the order-4 rule, which has one negative
-    weight: exact on straight cells with constant coefficients; pass a higher
-    ``quadrature_order`` for curved cells or strongly varying coefficients.
+    :meth:`FunctionSpace.trace` default to ``quadrature_order = 2 k``, the
+    assemblers (``SpaceAssembler``, ``SpaceFacetAssembler``) to ``2 · max
+    degree``, exact for constant-coefficient mass and div-div products on
+    straight cells. A rule with a negative weight is skipped for the next one
+    with positive weights: on tetrahedra at ``k = 2`` the default cell rule
+    is that of order 5 (15 points), not the order-4 rule, whose negative
+    weight can make the mass matrix of a positive but varying coefficient
+    indefinite. Pass a higher ``quadrature_order`` for curved cells or
+    strongly varying coefficients.
 
     *Memory of the assemblers.* A chunk of cells holds the integrand values
     ``[E', Q, nb, nb]`` of every executed pair, so memory grows with ``Q ·

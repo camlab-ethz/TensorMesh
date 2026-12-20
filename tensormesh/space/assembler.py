@@ -50,8 +50,8 @@ Conventions
 * The integrand must be bilinear (linear in the trial and in the test
   arguments). A (test, trial) pair of fields is *executed*, and its block
   stored, whenever the integrand takes an argument of both; nothing is pruned
-  by value. Each call probes bilinearity at three points (see
-  :meth:`SpaceAssembler.__call__`).
+  by value. Bilinearity is probed at three points, and the verdict is kept
+  per integrand (see :meth:`SpaceAssembler.__call__`).
 * Basis values reach the integrand real (``complex_basis = True`` makes them
   complex). PyTorch promotes real and complex operands in elementwise
   operations but not in ``@`` or :func:`torch.einsum`, so with complex data
@@ -81,6 +81,7 @@ from ..assemble.topology import build_edges
 from ..sparse import SparseMatrix
 from ..vmap import vmap
 from .space import FunctionSpace
+from .tables import positive_order
 
 __all__ = ["SpaceField", "SpaceLayout", "SpaceAssembler"]
 
@@ -89,8 +90,13 @@ DERIVATIVE_PREFIXES = ("grad", "curl", "div")
 
 #: the two coefficients, the seed and the relative tolerances of the bilinearity probe
 PROBE_A, PROBE_B = 0.7, -1.3
+#: the coefficients with ``complex_basis``: complex, so that a conjugate, a real or an imaginary part of
+#: a basis value (additive, but not linear over the complex numbers) fails the probe
+PROBE_A_COMPLEX, PROBE_B_COMPLEX = 0.7 + 0.4j, -1.3 + 0.9j
 PROBE_SEED = 20261130
 PROBE_RTOL_DOUBLE, PROBE_RTOL_SINGLE, PROBE_RTOL_HALF = 1e-6, 1e-3, 1e-1
+#: verdicts of the probe kept per assembler; the cache is emptied when it is full
+PROBE_CACHE_SIZE = 64
 
 # vmap axes of one pass, outermost first: cell, quadrature point, test basis
 # function, trial basis function, test component, trial component
@@ -137,6 +143,65 @@ def _python_number(value):
     if isinstance(value, numbers.Complex):
         return complex(value)
     return None
+
+
+class _Same:
+    """An object in the key of a probe verdict, compared by identity; the key keeps it alive, so its id is not reused."""
+
+    __slots__ = ("obj",)
+
+    def __init__(self, obj):
+        self.obj = obj
+
+    def __hash__(self):
+        return id(self.obj)
+
+    def __eq__(self, other):
+        return isinstance(other, _Same) and other.obj is self.obj
+
+
+_EMPTY_CELL = object()
+
+
+def _captured(value):
+    """A value captured by a closure, in the key of a probe verdict: by value if plain, else by identity.
+
+    Numbers (Python and NumPy), strings, bytes, ``None`` and tuples of them
+    compare by value; any other object (a tensor, an array, a list, a
+    function, a module) by identity, so that its ``==`` is never called.
+    """
+    if value is None or isinstance(value, (str, bytes)):
+        return value
+    number = _python_number(value)
+    if number is not None:
+        return number
+    if type(value) is tuple:
+        return tuple(_captured(v) for v in value)
+    return _Same(value)
+
+
+def _integrand_key(fn):
+    r"""What decides an integrand besides its arguments, as far as the key of a probe verdict can tell.
+
+    A Python function (also a bound method): its code object, the values its
+    closure captures (:func:`_captured`) and, for a bound method, the object
+    it is bound to (by identity). Two closures of one factory with different
+    captured values get different keys, two with equal values the same key.
+    Any other callable (an object with ``__call__``, a
+    :func:`functools.partial`): the callable itself.
+    """
+    func = getattr(fn, "__func__", fn)
+    code = getattr(func, "__code__", None)
+    if code is None:
+        return fn
+    captured = []
+    for cell in getattr(func, "__closure__", None) or ():
+        try:
+            captured.append(_captured(cell.cell_contents))
+        except ValueError:                           # a cell whose variable is not assigned yet
+            captured.append(_Same(_EMPTY_CELL))
+    bound = getattr(fn, "__self__", None) if func is not fn else None
+    return code, tuple(captured), None if bound is None else _Same(bound)
 
 
 # ---------------------------------------------------------------------------
@@ -740,6 +805,7 @@ class _SpaceFormAssembler(nn.Module):
 
     fields: List[SpaceField] = []
     complex_basis: bool = False
+    always_probe: bool = False
 
     #: the items in messages, as in "first quadrature point of cell 3"
     _ITEM = "cell"
@@ -762,8 +828,10 @@ class _SpaceFormAssembler(nn.Module):
     def _declare(self, spaces, quadrature_order) -> Tuple[Tuple[SpaceField, ...], SpaceLayout, int]:
         r"""The checked declaration of the class, its layout on ``spaces`` and the quadrature order.
 
-        ``quadrature_order`` defaults to ``max(1, 2 * max degree)`` over the
-        spaces.
+        ``quadrature_order`` defaults to ``P(max(1, 2 * max degree))`` over
+        the spaces, ``P(q)`` the lowest order ``>= q`` whose rule on
+        :meth:`_rule_cell` has only positive weights
+        (:func:`~tensormesh.space.tables.positive_order`).
 
         Raises
         ------
@@ -777,10 +845,17 @@ class _SpaceFormAssembler(nn.Module):
         self._check_declaration(fields)
         layout = SpaceLayout(fields, spaces)
         if quadrature_order is None:
-            quadrature_order = max(1, 2 * max(layout.space(f.trial).degree for f in fields))
+            degree = max(layout.space(f.trial).degree for f in fields)
+            quadrature_order = positive_order(self._rule_cell(layout.space(fields[0].trial).cell),
+                                              max(1, 2 * degree))
         if not _is_int(quadrature_order) or quadrature_order < 1:
             raise ValueError(f"quadrature_order must be an integer >= 1, got {quadrature_order!r}")
         return fields, layout, int(quadrature_order)
+
+    @staticmethod
+    def _rule_cell(cell):
+        """The reference cell of the quadrature rule for spaces on ``cell``: the cell itself."""
+        return cell
 
     def _check_declaration(self, fields: Tuple[SpaceField, ...]) -> None:
         """Checks of the declaration that a subclass adds (none here)."""
@@ -978,8 +1053,10 @@ class _SpaceFormAssembler(nn.Module):
             return self._empty(plan, data, like)
         key = self._probe_key(fn, linear)
         if key is None or key not in self._probed:
-            self._probe(plan, data)                  # raises for a form that is not (bi)linear
-            if key is not None:
+            kept = self._probe(plan, data)           # raises for a form that is not (bi)linear
+            if key is not None and kept:
+                if len(self._probed) >= PROBE_CACHE_SIZE:
+                    self._probed.clear()
                 self._probed.add(key)
         E = self._n_items
         if batch is None:
@@ -998,13 +1075,14 @@ class _SpaceFormAssembler(nn.Module):
         return self._assemble_matrix(plan, data, chunks, hoisted, zeros, eyes, like)
 
     def _probe_key(self, fn, linear: bool):
-        """Key of the probe's verdict: the integrand's code object (or the callable), the form, dtype, basis.
+        """Key of the probe's verdict: the integrand (:func:`_integrand_key`), the form, dtype, basis.
 
-        ``None`` (always probe) for a callable without code object that is not
-        hashable.
+        ``None`` (always probe) with ``always_probe`` and for a callable
+        without code object that is not hashable.
         """
-        code = getattr(fn, "__code__", None)
-        key = (fn if code is None else code, bool(linear), self.dtype, bool(self.complex_basis))
+        if self.always_probe:
+            return None
+        key = (_integrand_key(fn), bool(linear), self.dtype, bool(self.complex_basis))
         try:
             hash(key)
         except TypeError:
@@ -1590,7 +1668,7 @@ class _SpaceFormAssembler(nn.Module):
     # ------------------------------------------------------------------ #
     # the bilinearity probe
     # ------------------------------------------------------------------ #
-    def _probe(self, plan: _Plan, data: _Data) -> None:
+    def _probe(self, plan: _Plan, data: _Data) -> bool:
         r"""Check that the integrand is bilinear (linear for a vector form) at three points.
 
         At the first quadrature point of the first, a middle and the last
@@ -1608,6 +1686,14 @@ class _SpaceFormAssembler(nn.Module):
         The draws are made on the CPU with a private generator, ``t2`` of the
         opposite sign of ``t1`` entry by entry, and reach the device in one
         transfer; the results come back in one transfer (:func:`_to_host`).
+        With ``complex_basis`` the draws are complex (real and imaginary parts
+        drawn alike, the real parts those of a real basis) and so are ``a``
+        and ``b`` (:data:`PROBE_A_COMPLEX`, :data:`PROBE_B_COMPLEX`).
+
+        Returns whether the verdict may be kept: ``False`` if an argument
+        that is not a field (data, ``x``, ``n``) is zero at a probed point,
+        since a zero coefficient hides a term it multiplies (``c * u * u *
+        v`` passes at ``c = 0``). That test travels in the same transfer.
         """
         E = self._n_items
         cells = sorted({0, E // 2, E - 1})
@@ -1616,13 +1702,25 @@ class _SpaceFormAssembler(nn.Module):
         shapes = [self._arg_shape(a.index, a.what) for a in field_args]
         sizes = [math.prod(shape) for shape in shapes]
         generator = torch.Generator(device="cpu").manual_seed(PROBE_SEED)
-        first = torch.randn(len(cells), sum(sizes), generator=generator, dtype=torch.float64)
-        second = -torch.sign(first) * torch.randn(len(cells), sum(sizes), generator=generator,
-                                                  dtype=torch.float64).abs()
+
+        def draw():
+            first = torch.randn(len(cells), sum(sizes), generator=generator, dtype=torch.float64)
+            second = -torch.sign(first) * torch.randn(len(cells), sum(sizes), generator=generator,
+                                                      dtype=torch.float64).abs()
+            return first, second
+
+        first, second = draw()
+        coefficients = (PROBE_A, PROBE_B)
+        if self.complex_basis:
+            first_imag, second_imag = draw()
+            first, second = torch.complex(first, first_imag), torch.complex(second, second_imag)
+            coefficients = (PROBE_A_COMPLEX, PROBE_B_COMPLEX)
+        a_, b_ = coefficients
         trial_fields = {alpha for _, alpha in plan.passes if alpha is not None}
         test_fields = {beta for beta, _ in plan.passes}
         checks: List[Tuple[str, Optional[int], Optional[int], int, int]] = []    # kind, beta, alpha, cell, size
         values: List[torch.Tensor] = []
+        zero = []                                    # per probed point and argument that is not a field
         with torch.no_grad():
             draws = torch.stack([first, second], 1).to(dtype=dtype, device=device)      # [cells, 2, sum(sizes)]
             zeros = {a.name: torch.zeros(shape, dtype=dtype, device=device) for a, shape in zip(field_args, shapes)}
@@ -1636,6 +1734,7 @@ class _SpaceFormAssembler(nn.Module):
                     elif a.kind != "field":
                         t, axes = args[a.name]
                         point[a.name] = t[position, 0] if _Q in axes else t[position]
+                zero += [(t == 0).all() for t in point.values()]
                 drawn = []
                 for k in (0, 1):
                     row, offset, values_k = draws[position, k], 0, {}
@@ -1644,7 +1743,7 @@ class _SpaceFormAssembler(nn.Module):
                         offset += size
                     drawn.append(values_k)
                 d1, d2 = drawn
-                mixed = {name: PROBE_A * d1[name] + PROBE_B * d2[name] for name in d1}
+                mixed = {name: a_ * d1[name] + b_ * d2[name] for name in d1}
 
                 def f(trial, test, trial_values, test_values, where):
                     arguments = dict(point)
@@ -1673,12 +1772,21 @@ class _SpaceFormAssembler(nn.Module):
                     values.append(f(trial_fields, test_fields, d1, d1, where))
                     values += blocks
                     checks.append(("cross", None, None, cell, 1 + len(blocks)))
-        self._verdicts(plan, checks, values)
+            rest = [torch.stack(zero).any()] if zero else []
+        rest = self._verdicts(plan, checks, values, coefficients, rest)
+        return not (rest and rest[0] != 0)
 
-    def _verdicts(self, plan: _Plan, checks, values: List[torch.Tensor]) -> None:
-        """Raise ``ValueError`` for the first failed check of :meth:`_probe` (one transfer of all values)."""
+    def _verdicts(self, plan: _Plan, checks, values: List[torch.Tensor], coefficients=(PROBE_A, PROBE_B),
+                  rest: Optional[List[torch.Tensor]] = None) -> List[complex]:
+        """Raise ``ValueError`` for the first failed check of :meth:`_probe` (one transfer of all values).
+
+        ``coefficients`` are the probe's ``a`` and ``b``. ``rest`` (0-d
+        tensors) travels in the same transfer and is returned on the host.
+        """
+        rest = [] if rest is None else list(rest)
         rtol = _probe_rtol({v.dtype for v in values} | {self.dtype})
-        host = _to_host(values)
+        host = _to_host(values + rest)
+        a_, b_ = coefficients
         position = 0
         for kind, beta, alpha, cell, size in checks:
             numbers_ = host[position:position + size]
@@ -1699,18 +1807,25 @@ class _SpaceFormAssembler(nn.Module):
                     )
                 continue
             combined, f1, f2 = numbers_
-            expected = PROBE_A * f1 + PROBE_B * f2
+            expected = a_ * f1 + b_ * f2
             residual = abs(combined - expected)
-            scale = abs(PROBE_A * f1) + abs(PROBE_B * f2) + abs(combined)
+            scale = abs(a_ * f1) + abs(b_ * f2) + abs(combined)
             if not residual <= rtol * scale:
                 field = alpha if kind == "trial" else beta
                 names = [a.name for a in plan.args if a.kind == "field" and a.side == kind and a.index == field]
+                complex_note = ""
+                if isinstance(a_, complex):
+                    complex_note = ("; with complex_basis the values and a, b are complex, so a conjugate, a real or "
+                                    "an imaginary part of a basis value (v.conj(), v.real, v.imag) is not linear "
+                                    "either: the assembled forms are bilinear, never conjugated (the basis "
+                                    "functions are real)")
                 raise ValueError(
                     f"the integrand is not linear in the {kind} arguments {names} ({where}): with random values "
-                    f"t1, t2 and a = {PROBE_A}, b = {PROBE_B}, f(a t1 + b t2) = {combined:.6g} but "
+                    f"t1, t2 and a = {a_}, b = {b_}, f(a t1 + b t2) = {combined:.6g} but "
                     f"a f(t1) + b f(t2) = {expected:.6g}. The form must be linear in the trial and in the test "
-                    f"arguments (terms such as u * u * v, abs(u) * v or u * v + v are not)"
+                    f"arguments (terms such as u * u * v, abs(u) * v or u * v + v are not){complex_note}"
                 )
+        return host[position:]
 
     def _where(self, plan: _Plan, beta: Optional[int], alpha: Optional[int], cell: int) -> str:
         if beta is None:
@@ -1775,7 +1890,13 @@ class SpaceAssembler(_SpaceFormAssembler):
         the zeros of inactive fields and the identity rows of fields with
         components reach the integrand real, in the assembler's precision.
         ``True``: in its complex dtype, so that ``F @ (eps @ E)`` works with a
-        complex ``eps``.
+        complex ``eps``; the bilinearity probe then draws complex values, so
+        an integrand that conjugates a basis value is rejected.
+    always_probe : bool
+        Class attribute, also settable on an assembler. ``False`` (default):
+        the verdict of the bilinearity probe is kept (see :meth:`__call__`).
+        ``True``: every call probes, for debugging an integrand whose
+        linearity depends on state the verdict cannot see.
     quadrature_order : int
         Exactness degree of the cell rule.
     n_quadrature : int
@@ -1853,6 +1974,7 @@ class SpaceAssembler(_SpaceFormAssembler):
 
     fields: List[SpaceField] = []
     complex_basis: bool = False
+    always_probe: bool = False
 
     __autodoc__ = ["__call__", "assemble_vector", "forward", "forward_vector", "__post_init__", "from_spaces",
                    "update_points", "layout"]
@@ -1875,10 +1997,15 @@ class SpaceAssembler(_SpaceFormAssembler):
             all on the same mesh object.
         quadrature_order : int, optional
             Exactness degree of the cell rule (``Element.get_quadrature``).
-            Default ``max(1, 2 * max degree)`` over the spaces, enough for
+            Default: the lowest order ``>= max(1, 2 * max degree)`` over the
+            spaces whose rule has only positive weights, enough for
             constant-coefficient mass and stiffness products on straight
             cells; coefficients, nonlinear data and curved cells may need
-            more.
+            more. The rules of orders 3 and 4 on tetrahedra and of orders 3
+            and 7 on triangles have a negative weight, with which the mass
+            matrix of a positive but varying coefficient can be indefinite;
+            the default skips them (degree 2 on tetrahedra: order 5 with 15
+            points, not 4 with 11). A given order is used as given.
         *args, **kwargs
             Passed to :meth:`__post_init__`.
 
@@ -1989,20 +2116,41 @@ class SpaceAssembler(_SpaceFormAssembler):
         -----
         Bilinearity is probed without autograd and with a random generator of
         its own, at the first quadrature point of the first, a middle and the
-        last cell. For every executed pair, random real values ``t1, t2`` of
-        the trial arguments and ``s1, s2`` of the test arguments (in the dtype
-        the integrand receives, ``t2`` of the opposite sign of ``t1`` entry by
+        last cell. For every executed pair, random values ``t1, t2`` of the
+        trial arguments and ``s1, s2`` of the test arguments (in the dtype the
+        integrand receives, ``t2`` of the opposite sign of ``t1`` entry by
         entry) must give ``f(a t1 + b t2, s1) = a f(t1, s1) + b f(t2, s1)``
         and the same in the test arguments, with ``a = 0.7``, ``b = -1.3``;
         and with all fields non-zero at once the integrand must equal the sum
-        of its executed blocks. The tolerance is ``1e-6`` of the terms
-        (``1e-3`` in single, ``1e-1`` in half precision), a residual of exactly
-        zero always passing. The probe catches ``u * u * v``, ``abs(u) * v``,
-        ``u * v + v`` or a product of two trial fields ``u * p * v``; it does
-        not prove bilinearity everywhere. The verdict is kept: an integrand
-        (its code object, or the callable itself if it has none) that passed
-        is not probed again for the same kind of form, ``asm.dtype`` and
-        ``complex_basis``; one that failed fails again on every call.
+        of its executed blocks. With ``complex_basis`` the values are complex
+        (real and imaginary parts drawn alike) and so are ``a = 0.7 + 0.4i``
+        and ``b = -1.3 + 0.9i``, so that ``u * v.conj()``, ``u.real * v`` or
+        ``abs(u) * v`` fail: the forms are bilinear, never conjugated. The
+        tolerance is ``1e-6`` of the terms (``1e-3`` in single, ``1e-1`` in
+        half precision), a residual of exactly zero always passing. The probe
+        catches ``u * u * v``, ``abs(u) * v``, ``u * v + v`` or a product of
+        two trial fields ``u * p * v``; it does not prove bilinearity
+        everywhere, and it sees the data at the probed points only.
+
+        The verdict is kept, so that later calls skip the probe and its
+        device synchronisation: an integrand that passed is not probed again
+        for the same kind of form, ``asm.dtype`` and ``complex_basis``. The
+        integrand is identified by its code object, the values its closure
+        captures (numbers, strings and tuples of them by value, any other
+        object by identity) and, for a bound method, the object it is bound
+        to; a callable without code object by itself. Two closures of one
+        factory with different captured values are therefore probed each. A
+        verdict is not kept when an argument that is not a field (data,
+        ``x``) is zero at a probed point, since a zero coefficient hides the
+        term it multiplies (``u * v + c * u * u * v`` passes at ``c = 0``):
+        later calls probe again until one passes with non-zero values. An
+        integrand that failed fails again on every call. The verdict does not
+        see a non-zero value at which a form happens to be bilinear (an
+        exponent of 1, a blend weight of 1), attributes of the bound object,
+        globals, nor objects captured by identity and changed in place: set
+        ``always_probe = True`` to probe on every call while debugging such an
+        integrand. At most :data:`PROBE_CACHE_SIZE` (64) verdicts are kept;
+        the cache is emptied when it is full.
         """
         return self._assemble(False, points, func, scalar_data, element_data, quadrature_data, point_data,
                               field_data, batch_size)
