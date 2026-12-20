@@ -1,7 +1,6 @@
 """Tests of ``LinearAdvection``: its user functions, parameters, inflow and convergence.
 
-Specification: section 2.3 of the DG design (draft 3) with section 9, items 4 and 11, and tests 7 and 11
-of section 5 and the parameter tests of section 9, item 13. ``LinearAdvection.from_space(V, velocity,
+``LinearAdvection.from_space(V, velocity,
 inflow=None, ...)``: ``flux = a u``, ``max_speed = |a . n|``, ``cell_speed = |a|``, the exterior state
 ``inflow`` on every boundary group (a number, a tensor of shape () or [1], or a callable g(x, t) -> [...]
 or [..., 1]; zero by default), the default (Rusanov) numerical flux, which is the upwind flux here.
@@ -52,7 +51,7 @@ def advection_reference(V, U, t, velocity, inflow, orders, points=None):
 # ======================================================================================
 # user functions and forms of the parameters
 # ======================================================================================
-# catches (2.3): a flux other than a u (or of the wrong shape), max_speed without the absolute value or
+# catches: a flux other than a u (or of the wrong shape), max_speed without the absolute value or
 # with |a| instead of |a . n|, cell_speed not |a|, an exterior state other than the inflow, a default inflow
 # other than zero, a numerical flux that is not the upwind flux
 @pytest.mark.parametrize("D", [2, 3])
@@ -60,7 +59,7 @@ def test_user_functions(D):
     V = L.space("hand2" if D == 2 else "hand3", 1)
     a = torch.tensor([0.8, -0.5, 0.3][:D], dtype=DT)
     law = Advection().from_space(V, a)
-    assert law.inflow is None, "section 10, item 6: law.inflow is None when no inflow was given"
+    assert law.inflow is None, "law.inflow is None when no inflow was given"
     g = gen(1)
     u = torch.randn(2, 5, 3, 1, generator=g, dtype=DT)
     x = torch.randn(5, 3, D, generator=g, dtype=DT)
@@ -78,7 +77,7 @@ def test_user_functions(D):
     close(law.numerical_flux(u, up, n, x, t), torch.where(an > 0, an * u, an * up), what="upwind flux")
 
 
-# catches (2.3, 9 items 4 and 11): inflow forms not accepted or not broadcast (a number, a 0-d tensor, a
+# catches: inflow forms not accepted or not broadcast (a number, a 0-d tensor, a
 # tensor [1], a callable returning [...] or [..., 1] or a 0-d value of t only), a constant inflow of another
 # shape or a constant velocity of a shape other than [D] accepted; a callable velocity not called with the
 # quadrature points and t: the residuals equal my dense computation
@@ -112,7 +111,7 @@ def test_velocity_and_inflow_forms():
             Advection().from_space(V, a, inflow=bad)
 
 
-# catches (2.3, 9 item 13): the parameter rule -- a velocity given as numbers not a buffer in the law's
+# catches: the parameter rule -- a velocity given as numbers not a buffer in the law's
 # precision (not moved by casts, missing from the state_dict), an nn.Parameter not registered, a plain tensor
 # copied into a buffer (then it does not receive gradients and casts touch it) or accepted in another
 # precision, assignment through law.velocity / law.inflow not using the rule; gradients with respect to a
@@ -192,13 +191,12 @@ def _translation_error(D, k, p, T):
 
 
 #: (D, p, levels k, T, rate interval): the asymptotic order p + 1 with margins; the levels are where the
-#: verifier's mock showed the asymptotic range (measured rates 0.96, 1.98, 3.04, 3.95 and 1.81 in 3-D; see
-#: the report)
+#: verifier's mock showed the asymptotic range (measured rates 0.96, 1.98, 3.04, 3.95 and 1.81 in 3-D)
 TRANSLATION = [(2, 0, (16, 32), 0.15, (0.75, 1.3)), (2, 1, (8, 16), 0.15, (1.7, 2.5)),
                (2, 2, (8, 16), 0.15, (2.6, 3.6)), (2, 3, (4, 8), 0.15, (3.4, 4.8)), (3, 1, (4, 8), 0.1, (1.5, 2.5))]
 
 
-# catches (test 7): a scheme of lower order -- a wrong facet term, an inexact mass or projection, the inflow
+# catches: a scheme of lower order -- a wrong facet term, an inexact mass or projection, the inflow
 # not reaching the boundary (or frozen at t = 0) -- translation of a smooth profile with the exact solution
 # as time-dependent inflow converges in L2 at the rate p + 1 (p = 0 to 3 in 2-D, p = 1 in 3-D)
 @pytest.mark.parametrize("D, p, levels, T, interval", TRANSLATION)
@@ -209,7 +207,7 @@ def test_translation_convergence(D, p, levels, T, interval):
     assert interval[0] < r < interval[1], (e, r)
 
 
-# catches (test 7, 2.3): a callable velocity evaluated at the wrong points or without t, a rotating field
+# catches: a callable velocity evaluated at the wrong points or without t, a rotating field
 # whose inflow boundary changes along the boundary: a Gaussian bump rotated about a point of the domain, with
 # the exact solution as inflow, converges at the rate p + 1
 @pytest.mark.parametrize("p, interval", [(1, (1.6, 2.4)), (2, (2.5, 3.5))])
@@ -242,7 +240,7 @@ def test_rotating_velocity_convergence(p, interval):
     assert interval[0] < r < interval[1], (errors, r)
 
 
-# catches (test 7, 2.4): a time-dependent inflow that does not reach the intermediate stages (the law
+# catches: a time-dependent inflow that does not reach the intermediate stages (the law
 # evaluates it at t = 0, or SSPRK3 passes the wrong stage times): one SSPRK3 step of law.rhs equals my
 # Shu-Osher step of my reference rhs (dense residual, exact mass), for an inflow of x and t and for one of
 # t only (a 0-d result)

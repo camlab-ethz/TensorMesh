@@ -1,4 +1,4 @@
-"""Tests of unit 8b, part 3: gradients through ``port_modes`` at simple listed eigenvalues (16.5, 17.1, 17.8),
+"""Tests of numerical port modes, part 3: gradients through ``port_modes`` at simple listed eigenvalues,
 against central finite differences of the feature itself and, where it exists, an analytic derivative.
 
 * simple listed modes of the loaded guide, real eps (d beta / d eps), lossy eps (Re and Im directions, PyTorch's
@@ -54,7 +54,7 @@ def _fd(fun, p, h):
 
 @needs_8b
 def test_gradient_of_simple_modes_wrt_a_real_permittivity():
-    # catches (16.5, 17.1): a wrong bordered adjoint (w_k in the bottom row scales d lambda), a missing term
+    # catches: a wrong bordered adjoint (w_k in the bottom row scales d lambda), a missing term
     mesh, _ = C.loaded_layer(2)
 
     def L(p, grad=False):
@@ -71,7 +71,7 @@ def test_gradient_of_simple_modes_wrt_a_real_permittivity():
 @needs_8b
 @pytest.mark.parametrize("eps0", [4.0 - 0.4j, 4.0 + 0.0j])
 def test_gradient_wrt_a_complex_permittivity(eps0):
-    # catches (17.1, 17.8): missing Wirtinger conjugations in the bordered adjoint (wrong sign of the Re or Im part),
+    # catches: missing Wirtinger conjugations in the bordered adjoint (wrong sign of the Re or Im part),
     # snapping to real when eps has a complex dtype (the Im direction lost at eps = 4 + 0j). At the lossless point the
     # loss is differentiable from the passive side only (on the active side Im eps > 0 the branch Im beta <= 0 flips
     # beta), so the Im difference there is one-sided towards Im eps < 0 (second order)
@@ -104,7 +104,7 @@ def test_gradient_wrt_a_complex_permittivity(eps0):
 
 @needs_8b
 def test_gradient_of_scale_dependent_outputs():
-    # catches (17.1): w_k (or anything else) in place of u_k = e_{i*} in the right column of the bordered adjoint,
+    # catches: w_k (or anything else) in place of u_k = e_{i*} in the right column of the bordered adjoint,
     # which changes the gauge of d x_k: invisible in beta and S, visible in the columns and the source
     mesh, _ = C.loaded_layer(2)
     V = C.FS(mesh, "N1curl", 1)
@@ -141,7 +141,7 @@ def _septa_guide():
 
 @needs_8b
 def test_gradient_with_degenerate_unlisted_modes():
-    # catches (16.5, 17.1): a backward that divides by lambda_i - lambda_j over the whole spectrum (torch.linalg.eig's:
+    # catches: a backward that divides by lambda_i - lambda_j over the whole spectrum (torch.linalg.eig's:
     # NaN for exactly degenerate unlisted modes); the derivative of the simple fundamental against the analytic
     # k0^2 / (2 beta) of a homogeneous medium (beta^2 = eps k0^2 - kc^2 exactly, also discretely)
     mesh, septa = _septa_guide()
@@ -166,7 +166,7 @@ def test_gradient_with_degenerate_unlisted_modes():
 
 @needs_8b
 def test_a_listed_cluster_refuses_gradients():
-    # catches (16.5, 17.1): gradients through a listed cluster (undefined at a degeneracy) silently returned
+    # catches: gradients through a listed cluster (undefined at a degeneracy) silently returned
     mesh = C.crisscross_square(4)
     E = mesh.entities.n_cell
     p = torch.tensor(1.5, dtype=DT, requires_grad=True)
@@ -186,7 +186,7 @@ def _fresh_loaded(n, points=None):
 
 @needs_8b
 def test_gradient_wrt_the_points():
-    # catches (16.5): point gradients that miss the geometry of the 2-D forms, a frame (o, Q) that does not move with a
+    # catches: point gradients that miss the geometry of the 2-D forms, a frame (o, Q) that does not move with a
     # rigid normal shift of the port plane (which must not change the modes); the directional derivative along an
     # in-plane displacement of the port's vertices against finite differences
     n = 2
@@ -275,7 +275,7 @@ def test_gradient_of_the_profiles_when_the_port_plane_turns():
 
 @needs_8b
 def test_gradient_wrt_k0():
-    # catches (16.5): k0 entering A_tt and B_zz without its graph
+    # catches: k0 entering A_tt and B_zz without its graph
     mesh, eps = C.loaded_layer(2)
 
     def L(k):

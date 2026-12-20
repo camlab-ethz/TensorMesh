@@ -16,7 +16,7 @@
   hooks.
 * ``time_step`` reads ``viscous_step_factor`` and ``max(1, η / (D + 1))``; validation helpers; the call state is
   cleared after calls and errors and never copied; calls leave ``state_dict().keys()`` unchanged.
-* Review follow-ups, one test per finding: inference tensors, forward-mode tangents, ``torch.func.jvp`` and
+* Regression tests: inference tensors, forward-mode tangents, ``torch.func.jvp`` and
   ``torch.func.vmap``; the call state per thread, and dead entries in contexts copied during a call; the mass-factor
   memo per grad mode, inference mode and ``points.requires_grad``, one inverse mass factor per call; laws with
   ``numerical_flux`` only or with ``has_viscous`` overridden; overridden split methods without a viscous boundary
@@ -525,7 +525,7 @@ def test_state_dict_and_copies():
 
 
 # ----------------------------------------------------------------------------
-# review follow-ups: one regression test per finding
+# regression tests
 # ----------------------------------------------------------------------------
 def _advection_diffusion(order=1, p=1, seed=21, **kwargs):
     mesh = _mesh(2, order=order, n=2, seed=seed, curved=0.15 if order > 1 else 0.0)
@@ -533,7 +533,7 @@ def _advection_diffusion(order=1, p=1, seed=21, **kwargs):
 
 
 def test_inference_tensors_forward_ad_and_torch_func():
-    """Findings 1 and B1: the lifted gradients are summed out of place, so inference tensors outside inference mode,
+    """The lifted gradients are summed out of place, so inference tensors outside inference mode,
     forward-mode tangents (on the state, or on a boundary constant only), torch.func.jvp and torch.func.vmap (over
     states, and over a boundary constant, which an in-place sum into an unbatched gradient broke) all work."""
     import torch.autograd.forward_ad as fwAD
@@ -584,7 +584,7 @@ def test_inference_tensors_forward_ad_and_torch_func():
 
 
 def test_call_state_is_per_thread_and_restored():
-    """Finding 2: the calls in progress are kept per thread and context, never on the law. Two threads forced
+    """The calls in progress are kept per thread and context, never on the law. Two threads forced
     through T1 enter / T2 enter / T1 exit / T2 exit get their own results and leave nothing behind, and a later
     call with the first (u, t) after update_points uses the new points; a nested call with another state restores
     the entry of the outer call."""
@@ -714,7 +714,7 @@ def test_copied_context_holds_a_dead_entry():
 
 @pytest.mark.parametrize("mode", ["no_grad", "inference_mode"])
 def test_mass_factor_memo_follows_the_modes(mode):
-    """Finding 3: a lifted gradient computed under no_grad / inference_mode inside a split method (same state and
+    """A lifted gradient computed under no_grad / inference_mode inside a split method (same state and
     time, so the same call) does not hand its detached factor to the outer call: d residual / d points equals the
     plain law's gradient and finite differences, and the inference variant backpropagates."""
     mesh = _mesh(2, order=2, n=2, seed=23, curved=0.15)
@@ -809,7 +809,7 @@ def test_mass_factor_memo_follows_requires_grad():
 
 
 class _UpwindDiffusion(ConservationLaw):
-    """A numerical flux without a physical flux (unit 5 allows it), with diffusion."""
+    """A numerical flux without a physical flux (the inviscid laws allow it), with diffusion."""
     components = 1
 
     def numerical_flux(self, um, up, n, x, t):
@@ -830,14 +830,14 @@ class _UpwindDiffusion(ConservationLaw):
 
 
 def test_numerical_flux_only_viscous_law():
-    """Finding 4: a viscous law with numerical_flux and no flux keeps the facet fluxes, their requirements and the
+    """A viscous law with numerical_flux and no flux keeps the facet fluxes, their requirements and the
     wave speed in time_step."""
     mesh = _mesh(2, n=2, seed=24)
     V = FunctionSpace(mesh, "DG", 1)
     law = _UpwindDiffusion.from_space(V)
     u = _state(V, 1, seed=6, batch=(2,))
     t = torch.tensor(0.0, dtype=DT)
-    inviscid = law._inviscid_facets(u, t)                                       # the unit-5 facet terms
+    inviscid = law._inviscid_facets(u, t)                                       # the inviscid facet terms
     assert float(inviscid.abs().max()) > 1e-2
     _close(law.facet_residual(u), inviscid + law.viscous_facet_residual(u), 1e-13)
     _close(law.volume_residual(u), law.viscous_volume_residual(u), 1e-13)        # no flux: no inviscid cell term
@@ -859,8 +859,8 @@ def test_numerical_flux_only_viscous_law():
             getattr(bad, method)(u)
     _close(bad.viscous_facet_residual(u), law.viscous_facet_residual(u), 1e-13)
 
-    class NoSpeed(_UpwindDiffusion):                                            # B3: as in unit 5, time_step needs
-        max_speed = ConservationLaw.max_speed                                   # max_speed or cell_speed
+    class NoSpeed(_UpwindDiffusion):                                            # as for the inviscid laws, time_step
+        max_speed = ConservationLaw.max_speed                                   # needs max_speed or cell_speed
     slow = NoSpeed.from_space(V)
     _close(slow.rhs(u), law.rhs(u), 1e-13)                                      # the facet fluxes need no speed
     with pytest.raises(NotImplementedError):
@@ -895,7 +895,7 @@ class _Switch(ConservationLaw):
 
 
 def test_has_viscous_overridden_by_the_public_property():
-    """Finding 5: has_viscous False (overridden) allows p = 0 although the class overrides viscous_flux."""
+    """has_viscous False (overridden) allows p = 0 although the class overrides viscous_flux."""
     mesh = _mesh(2, n=2, seed=25)
     V0, V1 = FunctionSpace(mesh, "DG", 0), FunctionSpace(mesh, "DG", 1)
     law0 = _Switch.from_space(V0)
@@ -914,7 +914,7 @@ def test_has_viscous_overridden_by_the_public_property():
 
 
 def test_overridden_split_methods_need_no_viscous_state():
-    """Finding 6 (and finding 11: volume_residual / facet_residual overridden on a viscous law): the viscous boundary
+    """With volume_residual / facet_residual overridden on a viscous law too: the viscous boundary
     state is required only by the methods that run."""
     mesh = _mesh(2, n=2, seed=26)
     V = FunctionSpace(mesh, "DG", 1)
@@ -978,7 +978,7 @@ def test_overridden_split_methods_need_no_viscous_state():
 
 
 def test_context_may_use_lifted_gradient():
-    """Finding 7: _viscous_context may call lifted_gradient (which computes no context): no recursion."""
+    """_viscous_context may call lifted_gradient (which computes no context): no recursion."""
     mesh = _mesh(2, n=2, seed=27)
     V = FunctionSpace(mesh, "DG", 1)
     seen = []
@@ -997,7 +997,7 @@ def test_context_may_use_lifted_gradient():
 
 
 def test_complex_constants_raise_type_errors():
-    """Finding 8: complex NumPy values, complex numbers, tensors and parameters are rejected at construction and
+    """Complex NumPy values, complex numbers, tensors and parameters are rejected at construction and
     assignment (instead of dropping the imaginary part); complex wall temperatures from a callable too."""
     NS = CompressibleNavierStokes
     mesh = _mesh(2, n=2, seed=28)
@@ -1047,7 +1047,7 @@ def test_complex_constants_raise_type_errors():
 
 
 def test_stress_takes_the_dtype_of_mu():
-    """Finding 9: non-tensor states take the dtype (and device) of a tensor mu."""
+    """Non-tensor states take the dtype (and device) of a tensor mu."""
     NS = CompressibleNavierStokes
     u, g = [1.0, 0.0, 0.0, 2.5], [[0.0, 0.0], [0.0, 1.0], [0.0, 0.0], [0.0, 0.0]]          # ∂_y v_x = 1
     tau = NS.stress(u, g, torch.tensor(0.1, dtype=torch.float32))
@@ -1068,7 +1068,7 @@ def test_stress_takes_the_device_of_mu():
 
 
 def test_empty_batches_and_meshes_without_groups():
-    """Finding 11: batches of size zero on a mesh with boundary groups, and boundary={} on a mesh without cells."""
+    """Batches of size zero on a mesh with boundary groups, and boundary={} on a mesh without cells."""
     mesh = _mesh(2, n=2, seed=29)
     V = FunctionSpace(mesh, "DG", 2)
     law = _Heat.from_space(V)
@@ -1090,7 +1090,7 @@ def test_empty_batches_and_meshes_without_groups():
 
 
 def test_navier_stokes_subclass_overriding_boundary_viscous_flux():
-    """Finding 11: a subclass of CompressibleNavierStokes that overrides boundary_viscous_flux gets it called for
+    """A subclass of CompressibleNavierStokes that overrides boundary_viscous_flux gets it called for
     every group (it replaces the wall treatment); the public method of the base class is the flux the law uses."""
     NS = CompressibleNavierStokes
     mesh = _mesh(2, n=2, seed=30)

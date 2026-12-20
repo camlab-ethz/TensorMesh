@@ -669,7 +669,7 @@ class FunctionSpace:
         return groups
 
     def _pull_back(self, d: int, g: torch.Tensor, Jt: torch.Tensor, jac: torch.Tensor) -> torch.Tensor:
-        """Entity-intrinsic pull-back ``ĝ`` of ``g [n, Q, *value_shape]`` (section 3.3)."""
+        """Entity-intrinsic pull-back ``ĝ`` of ``g [n, Q, *value_shape]``."""
         if self.mapping == "identity":
             return g
         Je = torch.einsum("nqij,ia->nqja", Jt, jac)           # J_e = ∂x/∂r = J ∂ξ/∂r, [n, Q, D, d]

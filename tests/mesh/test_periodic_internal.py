@@ -7,7 +7,7 @@ from connectivity: structured grids of triangles (two per square) and of Kuhn te
 shuffled (points, cells and the local order of the corners, so that curved cells of both orientations
 occur), of order 1 to 4, straight and curved, plus small hand-made complexes that isolate one check.
 Error messages are matched from their start: ``invalid point identification:`` for the checks of a gluing,
-``make_periodic:`` for everything else ``make_periodic`` raises (9.3).
+``make_periodic:`` for everything else ``make_periodic`` raises.
 """
 import copy
 import importlib.util
@@ -33,7 +33,7 @@ DT = torch.float64
 CUDA = torch.cuda.is_available()
 TYPES = {(2, 1): "triangle", (2, 2): "triangle6", (2, 3): "triangle10",
          (3, 1): "tetra", (3, 2): "tetra10", (3, 3): "tetra20", (3, 4): "tetra35"}
-#: 9.3: the errors of the checks of a gluing, and every other error of make_periodic
+#: the errors of the checks of a gluing, and every other error of make_periodic
 INVALID = r"(?s)^invalid point identification: .*"
 MAKE = r"(?s)^make_periodic: .*"
 NO_PAIR = MAKE + "translation without any pair"
@@ -279,7 +279,7 @@ def test_components_rounds_are_logarithmic(monkeypatch):
 
 
 # ======================================================================================
-# counts, arrays and the quotient (section 3.1)
+# counts, arrays and the quotient
 # ======================================================================================
 @pytest.mark.parametrize("n, dirs", [((3, 4), (0, 1)), ((4, 3), (0,)), ((3, 3, 4), (0, 1, 2)), ((3, 4, 3), (0, 1)),
                                      ((3, 3, 3), (2,))])
@@ -947,7 +947,7 @@ def test_lattice_slots_hold_the_embedded_lattice(D, order):
 def placeholder_tetra_mesh(order, monkeypatch):
     """A Kuhn box 3 x 3 x 3 of tetrahedra of ``order`` whose higher-order nodes are placeholders at the cell
     centres; the constructor's node-ordering check is bypassed, since it calls ``Tetrahedron.get_basis``, which
-    raises ``IndexError`` for orders 5 to 10 (8.7)."""
+    raises ``IndexError`` for orders 5 to 10."""
     nb = (order + 1) * (order + 2) * (order + 3) // 6
     corners, grid = grid_cells((3, 3, 3))
     extra = nb - 4
@@ -963,7 +963,7 @@ def placeholder_tetra_mesh(order, monkeypatch):
 
 @pytest.mark.parametrize("order", [5, 6, 7, 8, 9, 10])
 def test_tetrahedra_of_order_5_and_above(order, monkeypatch):
-    # 9.4: make_periodic raises NotImplementedError, before the arguments are looked at (8.5); identify_points,
+    # make_periodic raises NotImplementedError, before the arguments are looked at; identify_points,
     # which reads the corners alone, works
     mesh, image = placeholder_tetra_mesh(order, monkeypatch)
     for args, kwargs in ((([3.0, 0, 0], [0, 3.0, 0], [0, 0, 3.0]), {}), ((), {}), (([True, 0, 0],), {}),

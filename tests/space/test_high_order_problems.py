@@ -1,12 +1,11 @@
-"""Test 6 of section 5 of the high-order design (unit 6, draft 3; sections 1 to 4 and 9 normative, items 9.4 and 9.7):
-problems with "N1curl" and "RT" of degree 2 and 3 on small meshes, and the waveguide example at degree 2.
+"""Problems with "N1curl" and "RT" of degree 2 and 3 on small meshes, and the waveguide example at degree 2.
 
-* curl-curl + mass with a manufactured solution (validation catalog M-1): order k in L2 and in the curl, straight
+* curl-curl + mass with a manufactured solution: order k in L2 and in the curl, straight
   (k = 2, 3; 3-D at k = 3 on 2^3 and 3^3 cubes) and smoothly curved (k = 2);
 * Maxwell cavity eigenvalues of the square and the cube: order 2k (dense eigen-solves of at most ~2500 DOFs);
 * mixed Poisson with RT_k x DG_{k-1}: order k for both variables and the local conservation int_K (div u_h - f) q = 0
   for every q of DG_{k-1} under the assembler's rule, straight and curved (k = 2);
-* the waveguide example with ``degree`` (item 9.4): on the empty 3 cm guide at n = 2 and 4 (an exact uniform
+* the waveguide example with ``degree``: on the empty 3 cm guide at n = 2 and 4 (an exact uniform
   refinement), a smaller error than degree 1 and a higher observed order; solve_sweep at degree 2 and 3 against my
   hand-made pipeline; the gradient with respect to eps_r at degree 2; main(..., degree=2) and the printed DOF count;
   --degree on the command line; invalid degrees.
@@ -85,11 +84,11 @@ MAXWELL = {(2, 2, False): (4, 8), (2, 3, False): (3, 6), (3, 2, False): (2, 4), 
            (2, 2, True): (4, 8), (3, 2, True): (2, 4)}
 
 
-# catches (3.4, test 6): curl-curl or mass blocks of degree k >= 2 that are wrong in any way that matters for the
+# catches: curl-curl or mass blocks of degree k >= 2 that are wrong in any way that matters for the
 # solution (face or cell DOFs misplaced or misoriented, a wrong basis, tangential data imposed on the wrong DOFs of the
-# closure): the error of the solution (validation catalog M-1) does not decrease at the rate k in L2 and in the curl
+# closure): the error of the solution does not decrease at the rate k in L2 and in the curl
 # (first kind: no extra order in L2) between two sheared unit grids, straight (k = 2, 3) and smoothly warped P2 (k = 2,
-# the default rule of the assembler). Measured with my mock (job 4073279), L2 / curl rates: 2-D k = 2 1.97 / 1.99,
+# the default rule of the assembler). Measured with my mock, L2 / curl rates: 2-D k = 2 1.97 / 1.99,
 # k = 3 3.10 / 3.02; 3-D k = 2 1.93 / 1.95, k = 3 (2^3 -> 3^3) 2.97 / 2.93; warped k = 2: 2-D 2.02 / 1.99, 3-D 1.91 /
 # 1.94. The discrete solution does not depend on the basis of the space, so a correct implementation gives these
 # numbers to round-off; interval (k - 0.4, k + 0.8)
@@ -131,11 +130,11 @@ CAVITY = {(2, 2): (6, 12), (2, 3): (4, 8), (3, 2): (2, 4), (3, 3): (2, 3)}
 RATE_MODES = {2: 5, 3: 3}
 
 
-# catches (3.4, test 6): curl-curl or mass blocks of degree k >= 2 with spurious modes or a wrong scale (an orientation
+# catches: curl-curl or mass blocks of degree k >= 2 with spurious modes or a wrong scale (an orientation
 # error of face DOFs, a wrong Piola map, a mass matrix of another basis): the first eigenvalues of the rotated unit
 # square (1, 1, 2, 4, 4, 5, 5, 8) pi^2 / cube (2, 2, 2, 3, 3) pi^2 are found after exactly as many zero eigenvalues as
-# the gradient space has, and the lowest ones (1, 1, 2, 4, 4 / 2, 2, 2) converge at the rate 2k. Measured with my mock
-# (job 4073279): 2-D k = 2 (6 -> 12) 3.96, k = 3 (4 -> 8) 5.90; 3-D k = 2 (2^3 -> 4^3) 3.78, k = 3 (2^3 -> 3^3) 5.85
+# the gradient space has, and the lowest ones (1, 1, 2, 4, 4 / 2, 2, 2) converge at the rate 2k. Measured with my mock:
+# 2-D k = 2 (6 -> 12) 3.96, k = 3 (4 -> 8) 5.90; 3-D k = 2 (2^3 -> 4^3) 3.78, k = 3 (2^3 -> 3^3) 5.85
 # (over all eight / five eigenvalues the higher modes are not yet asymptotic: 2.94 and 3.37 at k = 2 on the first
 # grids tried); interval (2k - 0.7, 2k + 1.5); the largest dense eigenproblem has 2457 free DOFs
 @pytest.mark.parametrize("D, k", list(CAVITY))
@@ -211,10 +210,10 @@ def conservation(mesh, k, VU, VP, uh, f_fn, order):
 MIXED = {(2, 2): (4, 8), (2, 3): (4, 8), (3, 2): (2, 4), (3, 3): (2, 3)}
 
 
-# catches (3.4, 3.5, test 6): RT_k x DG_{k-1} blocks of degree k >= 2 with a wrong sign, orientation or scale (face
-# DOFs, cell DOFs, the divergence), wrong offsets: no convergence at the rate k of u and p (L2, validation catalog M-5)
+# catches: RT_k x DG_{k-1} blocks of degree k >= 2 with a wrong sign, orientation or scale (face
+# DOFs, cell DOFs, the divergence), wrong offsets: no convergence at the rate k of u and p (L2)
 # between two sheared unit grids, and the discrete divergence not conservative: int_K (div u_h - f) q = 0 for every DG
-# basis function q of every cell under the assembler's rule. Measured with my mock (job 4073279), u / p rates: 2-D
+# basis function q of every cell under the assembler's rule. Measured with my mock, u / p rates: 2-D
 # k = 2 1.99 / 1.98, k = 3 3.00 / 2.98; 3-D k = 2 1.92 / 1.87, k = 3 (2^3 -> 3^3) 2.90 / 2.82 (basis-independent, see
 # the curl-curl test); interval (k - 0.4, k + 0.8)
 @pytest.mark.parametrize("D, k", list(MIXED))
@@ -239,7 +238,7 @@ def test_mixed_poisson_converges_and_conserves(D, k):
     assert k - 0.4 < rp < k + 0.8, "pressure rate %.2f" % rp
 
 
-# catches (3.5, items 9.7, test 6): local conservation lost on curved cells at k = 2 (the contravariant map of face and
+# catches: local conservation lost on curved cells at k = 2 (the contravariant map of face and
 # cell functions, DG_1 test functions): sum_q JxW (div u_h - f) q_i = 0 per cell under the assembler's rule
 @pytest.mark.parametrize("name", ["tri6c", "tet10c"])
 def test_mixed_poisson_conserves_on_curved_cells(name):
@@ -255,7 +254,7 @@ def test_mixed_poisson_conserves_on_curved_cells(name):
 
 
 # ======================================================================================
-# the waveguide example with degree (item 9.4)
+# the waveguide example with degree
 # ======================================================================================
 A, B, L = 0.02, 0.01, 0.03            # the 3 cm guide of test_waveguide_example.py
 PLUG = (0.005, 0.015)
@@ -287,10 +286,10 @@ def empty_errors(n, degree):
     return torch.stack([S11.detach().abs(), (S21.detach() - E21).abs()])
 
 
-# catches (item 9.4, test 6): an example that ignores degree, or whose degree-2 solution is not more accurate (the
+# catches: an example that ignores degree, or whose degree-2 solution is not more accurate (the
 # mode or the quadrature orders changed with the degree): on the empty 3 cm guide (planes=(): n = 2 and 4 is an exact
 # uniform refinement, 2 x 1 x 3 -> 4 x 2 x 6 grid cells), at every frequency, degree 2 has a smaller error than degree 1
-# on the same mesh and a higher observed order. Measured with my mock (job 4073279): largest error degree 1 0.345 ->
+# on the same mesh and a higher observed order. Measured with my mock: largest error degree 1 0.345 ->
 # 0.064 (order 2.42), degree 2 0.046 -> 0.0039 (order 3.58), per quantity and frequency degree 2 is 7.5 to 206 times
 # smaller; required: degree 2 smaller everywhere and an order higher by more than 0.5
 @needs_degree
@@ -306,7 +305,7 @@ def test_degree_two_beats_degree_one_on_the_empty_guide():
     assert r2 > r1 + 0.5, "observed orders: degree 1 %.2f, degree 2 %.2f" % (r1, r2)
 
 
-# catches (items 9.4, test 6): solve_sweep at degree 2 and 3 that is not the pipeline of 2.3 with N1curl of that degree
+# catches: solve_sweep at degree 2 and 3 that is not the two-port pipeline with N1curl of that degree
 # and the default quadrature orders of the assembler and of WavePort (2 degree; another order, the mode or gamma
 # changed with the degree, the degree ignored): against my hand-made pipeline at the same degree on the very mesh of
 # box_mesh (ports, walls and plug cells by coordinates), lossy plug, three frequencies; agreement to round-off
@@ -326,7 +325,7 @@ def test_solve_sweep_of_degree_k_equals_the_hand_made_pipeline(degree):
     assert float(torch.stack([S11 - D11, S21 - D21]).abs().max()) > 1e-6, "control: the degree matters"
 
 
-# catches (items 9.4, 9.7, test 6): a solve_sweep at degree 2 that is not differentiable in eps_r or whose gradient is
+# catches: a solve_sweep at degree 2 that is not differentiable in eps_r or whose gradient is
 # wrong: autograd of sum |S21|^2 + sum Re S11 with respect to a complex eps_r against central differences of
 # solve_sweep (step 1e-5, both parts; tolerance 1e-6 relative) and against my hand-made pipeline's gradient (1e-9)
 @needs_degree
@@ -373,7 +372,7 @@ def wr90_dofs(n, degree):
     return out
 
 
-# catches (item 9.4, test 6): main without degree, with degree in another position or another default, a return value
+# catches: main without degree, with degree in another position or another default, a return value
 # of another schema, printing the number of edges instead of the number of DOFs of the space (V.n_dofs = 2 n_edge +
 # 2 n_face at degree 2), not printing the degree, or printing it without solving at that degree (the degree-2
 # S-parameters at n = 2 must be closer to the analytic ones than those of degree 1); solve_sweep's degree not
@@ -411,7 +410,7 @@ def test_main_with_degree(tmp_path, monkeypatch, capsys):
         assert errors[0] < 0.5 * errors[1], "main(degree=2) is not more accurate than degree 1 (%s): %s" % (case, errors)
 
 
-# catches (item 9.4): degree not validated, validated only after the empty-freqs return or after the other arguments,
+# catches: degree not validated, validated only after the empty-freqs return or after the other arguments,
 # or with another exception: 0, 5, -1, 2.0, 2.5, True, False, "2" and None raise ValueError -- with valid arguments,
 # with empty freqs, and together with an invalid eps_r (otherwise a TypeError: "checked before anything else"); main
 # too; degree 4 with empty freqs is valid
@@ -434,7 +433,7 @@ def test_invalid_degree():
         ex().main(n=2, n_freq=2, degree=0)
 
 
-# catches (item 9.4): the command line without --degree, or one that does not reach main: the script run with --n 2
+# catches: the command line without --degree, or one that does not reach main: the script run with --n 2
 # --n-freq 2 --degree 2 exits normally and prints the degree and the DOF counts of degree 2
 @needs_degree
 def test_command_line_degree(tmp_path):

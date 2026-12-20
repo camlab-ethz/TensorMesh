@@ -1,11 +1,10 @@
 """Tests of ``FunctionSpace``, the family protocol and the registry.
 
-Specification: sections 3.2 and 3.3 of the foundation design (draft 5), and from section 6
-tests 6 (counts, numbering, constructor and registry errors), 7 (duality through
-``interpolate``), 9 (complex ``fn``, dtype rule), 9b (interpolation on curved meshes) and
-10 (``boundary_dofs``), plus the nodal part of 6b. Written from the specification only:
-every expected value comes from ``_reference.py`` (barycentric formulas, brute-force
-numbering, my own quadrature and curved geometry), never from ``tensormesh.space``.
+Counts, numbering, constructor and registry errors, duality through ``interpolate``, complex
+``fn`` and the dtype rule, interpolation on curved meshes, ``boundary_dofs`` and exact nodal
+interpolants. Written from the mathematics only: every expected value comes from
+``_reference.py`` (barycentric formulas, brute-force numbering, my own quadrature and curved
+geometry), never from ``tensormesh.space``.
 
 The whole module is skipped while ``tensormesh.space`` does not exist; once it exists,
 every test runs, and a missing export fails instead of skipping.
@@ -45,7 +44,7 @@ def n_entities(ent):
 
 
 def expected_counts(mesh, family, degree):
-    """(nb, n_dofs, DOFs per entity of each dimension) from section 3.3."""
+    """(nb, n_dofs, DOFs per entity of each dimension)."""
     ent = mesh.entities
     D, order = ent.dim, mesh_order(mesh)
     dimP = math.comb(degree + D, D)
@@ -82,7 +81,7 @@ def test_exports_and_namespaces():
         api(name)
         assert name not in vars(tensormesh), "%s must not be added to the top-level namespace" % name
     assert isinstance(api("TraceEvaluator"), type) and issubclass(api("TraceEvaluator"), nn.Module)
-    from tensormesh.mesh import MeshEntities  # noqa: F401  (section 3.3 imports)
+    from tensormesh.mesh import MeshEntities  # noqa: F401
     V = space("tri", "N1curl", 1)
     assert not isinstance(V, nn.Module), "FunctionSpace is a plain Python object"
     ev = V.evaluator()
@@ -103,7 +102,7 @@ def _int_tuple(value):
     return isinstance(value, tuple) and all(type(v) is int for v in value)
 
 
-# catches: space attributes of 3.3 missing or of the wrong type -- V.mesh not the mesh,
+# catches: space attributes missing or of the wrong type -- V.mesh not the mesh,
 # V.degree not the int given, value_shape / derivative_shape not tuples of ints resolved for
 # the cell (("D",) left unresolved, a 2-D curl of shape (1,) or (2,), a div of shape (1,))
 @pytest.mark.parametrize("name", ["tri", "tri6c", "tet", "tet10c"])
@@ -164,7 +163,7 @@ def test_shipped_reference_bases(D):
 # catches: dual functionals of the shipped families with the wrong shapes or normalisation
 # (N1curl circulation weights summing to 1, RT flux weights to 1 / 1/2), points outside the
 # entity, or functionals that are not dual to the family's own reference basis under the
-# entity-intrinsic pull-backs of 3.3 (J_e^T g on edges, N_c . g on facets, point values)
+# entity-intrinsic pull-backs (J_e^T g on edges, N_c . g on facets, point values)
 @pytest.mark.parametrize("D", [2, 3])
 @pytest.mark.parametrize("family, degree", [("N1curl", 1), ("RT", 1), ("DG", 0), ("DG", 1), ("DG", 2)])
 def test_shipped_dual_functionals(D, family, degree):
@@ -267,7 +266,7 @@ def test_element_family_can_be_subclassed():
     assert V.n_dofs == R.custom_layout(R.fixture("tet").entities)[2]
 
 
-# catches: constructor errors of 3.3 not raised, or raised with the wrong type; a bool degree
+# catches: constructor errors not raised, or raised with the wrong type; a bool degree
 # accepted as an integer (True == 1, False == 0 in Python)
 def test_constructor_errors():
     FS = api("FunctionSpace")
@@ -318,7 +317,7 @@ def test_dg_degree_five_or_more_raises_on_tetrahedra():
         assert FS(tri, family="DG", degree=degree).nb == math.comb(degree + 2, 2)
 
 
-# catches (3.3, 3.4): V.trace(facets, quadrature_order=2) not returning a TraceEvaluator (an
+# catches: V.trace(facets, quadrature_order=2) not returning a TraceEvaluator (an
 # nn.Module) for every family, or not over the facets given; skipped while V.trace raises
 # NotImplementedError (feature not implemented yet). The trace itself: test_trace.py
 @pytest.mark.parametrize("family, degree", [("Lagrange", 1), ("DG", 0), ("N1curl", 1), ("RT", 1)])
@@ -332,7 +331,7 @@ def test_trace_returns_a_trace_evaluator(family, degree):
 
 
 # ======================================================================================
-# test 6: counts and numbering
+# counts and numbering
 # ======================================================================================
 COUNT_CASES = [
     ("tri", "Lagrange", 1), ("tri", "Lagrange", 2), ("tri", "Lagrange", 3), ("tri", "DG", 0),
@@ -353,7 +352,7 @@ COUNT_CASES = [
 ]
 
 
-# catches: wrong n_dofs / nb / cell_dofs / entity_dofs shapes (test 6) -- for Lagrange of the
+# catches: wrong n_dofs / nb / cell_dofs / entity_dofs shapes -- for Lagrange of the
 # mesh order, of degree 1 on a higher-order mesh and of another degree, DG 0-2, N1curl, RT;
 # index tensors that are not long CPU tensors; DOFs on no entity or on two
 @pytest.mark.parametrize("name, family, degree", COUNT_CASES)
@@ -398,7 +397,7 @@ def test_entity_dofs_rejects_bad_dimensions(name, family):
 
 
 # catches: a global numbering other than dof = offset[d] + entity_id * k_d + j, and a local
-# order other than that of 3.3 read on the sorted reference cell (N1curl local j = sorted
+# order other than this one, read on the sorted reference cell (N1curl local j = sorted
 # edge Element.edge[j], RT local j = facet opposite sorted vertex j; DG arange)
 @pytest.mark.parametrize("name", ["tri", "tri6c", "gen-tri", "gen-tri6c", "tet", "tet10c", "gen-tet"])
 def test_numbering_rule_of_the_protocol_families(name):
@@ -419,8 +418,8 @@ def test_numbering_rule_of_the_protocol_families(name):
 
 
 # catches: Lagrange of the mesh order that does not keep the mesh-node numbering, and
-# entity_dofs(1) not in the canonical direction on edges a cell traverses backwards (test 6,
-# P3 on triangle10); interior DOFs of triangle10 not on their cell
+# entity_dofs(1) not in the canonical direction on edges a cell traverses backwards
+# (P3 on triangle10); interior DOFs of triangle10 not on their cell
 @pytest.mark.parametrize("name", ["tri", "tri-orphan", "tri6c", "tri10", "gen-tri6c", "tet", "tet10c", "gen-tet10c"])
 def test_lagrange_of_the_mesh_order_keeps_the_mesh_numbering(name):
     mesh = R.fixture(name)
@@ -482,7 +481,7 @@ def test_lagrange_of_other_degrees_is_numbered_through_its_entities(name, degree
 
 
 # ======================================================================================
-# interpolation: nodal families (6b), duality (test 7)
+# interpolation: nodal families, duality
 # ======================================================================================
 def smooth(x):
     """A smooth non-polynomial scalar field, in the dtype of x."""
@@ -510,7 +509,7 @@ def test_nodal_interpolation_evaluates_at_the_nodes(name, family, degree):
 DUALITY_MESHES = ["tri", "gen-tri", "tet", "gen-tet"]
 
 
-# catches (test 7): N1curl / RT functionals or bases that are not dual -- sign of the
+# catches: N1curl / RT functionals or bases that are not dual -- sign of the
 # canonical tangent / normal, the RT sign (-1)^k and the signed det J~ (cells with det J~ < 0),
 # the outward-normal convention, the local ordering, a functional evaluated from the
 # incident cell interpolate did not pick (every cell is tested)
@@ -533,7 +532,7 @@ def test_duality_of_the_lowest_order_families(name, family):
 
 
 # ======================================================================================
-# test 9: complex fn and the dtype rule
+# complex fn and the dtype rule
 # ======================================================================================
 def fields(D, vector):
     """Two real fields for interpolate, with the value shape of the space."""
@@ -546,7 +545,7 @@ def fields(D, vector):
 SPACE_CASES = [("Lagrange", 1), ("Lagrange", 2), ("DG", 1), ("N1curl", 1), ("RT", 1)]
 
 
-# catches (test 9): a complex fn whose imaginary part is dropped or that is not the complex
+# catches: a complex fn whose imaginary part is dropped or that is not the complex
 # combination of the real interpolants; points handed to fn in another dtype or shape
 @pytest.mark.parametrize("name", ["tri", "tri6c", "tet", "tet10c"])
 @pytest.mark.parametrize("family, degree", SPACE_CASES)
@@ -568,7 +567,7 @@ def test_interpolate_complex_fn(name, family, degree):
     close(uc, u1 + 1j * u2, what="complex interpolant")
 
 
-# catches (test 9): the dtype rule of 3.3 -- the result has the precision of mesh.points
+# catches: the dtype rule of 3.3 -- the result has the precision of mesh.points
 # (float32 mesh: float32 / complex64 whatever fn returns; float64 mesh: float64 / complex128
 # also for a float32 / complex64 fn), fn receives points in the dtype of mesh.points
 @pytest.mark.parametrize("name", ["tri", "tet10c"])
@@ -598,7 +597,7 @@ def test_interpolate_dtype_rule(name, family, degree):
 
 
 # ======================================================================================
-# test 9b: interpolation on curved meshes
+# interpolation on curved meshes
 # ======================================================================================
 def _dual_rule(family, D):
     fam = api("get_family")(family)
@@ -606,7 +605,7 @@ def _dual_rule(family, D):
     return pts, (W[0, :, 0] if family == "N1curl" else W[0])
 
 
-# catches (test 9b): N1curl functionals evaluated on straight chords or with straight
+# catches: N1curl functionals evaluated on straight chords or with straight
 # tangents on curved meshes: the DOF of every edge equals sum_q w_q g(x(r_q)) . t(r_q) of the
 # family's own rule along the curved edge (x, t from the edge's nodes)
 @pytest.mark.parametrize("name", R.CURVED_2D + R.CURVED_3D)
@@ -620,7 +619,7 @@ def test_n1curl_interpolation_uses_curved_edges(name):
     close(u[V.entity_dofs(1)[:, 0]], R.circulations(mesh, g, pts[:, 0], w), what="N1curl DOFs (family rule)")
 
 
-# catches (test 9b, literal): DOFs that are not the circulation along the curved edge -- the
+# catches: DOFs that are not the circulation along the curved edge -- the
 # exact one, by my own Gauss rule; this also requires the family's rule to integrate the
 # cubic integrand of a linear field on a P2 edge exactly (at least two Gauss points)
 @pytest.mark.parametrize("name", R.CURVED_2D + R.CURVED_3D)
@@ -633,7 +632,7 @@ def test_n1curl_dofs_are_the_circulations_along_curved_edges(name):
           what="N1curl DOFs (exact circulation)")
 
 
-# catches (test 9b): RT functionals evaluated on flat facets or with flat normals: the DOF of
+# catches: RT functionals evaluated on flat facets or with flat normals: the DOF of
 # every facet equals sum_q w_q g(x(r_q)) . N_c(r_q) of the family's own rule on the curved
 # facet (x, N_c = dx/dr1 x dx/dr2 or (t_y, -t_x) from the facet's nodes)
 @pytest.mark.parametrize("name", R.CURVED_2D + R.CURVED_3D)
@@ -646,7 +645,7 @@ def test_rt_interpolation_uses_curved_facets(name):
     close(V.interpolate(g)[V.entity_dofs(D - 1)[:, 0]], R.fluxes(mesh, g, pts, w), what="RT DOFs (family rule)")
 
 
-# catches (test 9b, literal): DOFs that are not the flux through the curved facet, by my own
+# catches: DOFs that are not the flux through the curved facet, by my own
 # exact rule. A constant field already distinguishes curved from flat faces in 3-D (degree-2
 # integrand); a linear field needs the family's rule to be exact for degree 3 (2-D) / 4 (3-D)
 @pytest.mark.parametrize("name, constant", [(n, False) for n in R.CURVED_2D + R.CURVED_3D]
@@ -661,12 +660,12 @@ def test_rt_dofs_are_the_fluxes_through_curved_facets(name, constant):
 
 
 # ======================================================================================
-# test 10: boundary_dofs
+# boundary_dofs
 # ======================================================================================
 def expected_boundary_mask(V, mesh, family, degree, facets):
     """The DOFs of the closure of ``facets``: the facets, their edges (face_edges) and their
     vertices (vertex_g2l), placed with my own DOF tables where the numbering is fixed by the
-    specification, through entity_dofs for Lagrange of another degree."""
+    numbering rules, through entity_dofs for Lagrange of another degree."""
     ent = mesh.entities
     D = ent.dim
     verts, edges, faces = R.closure(ent, facets)
@@ -698,7 +697,7 @@ BOUNDARY_CASES = [("tri", "N1curl", 1), ("tri", "RT", 1), ("tri", "Lagrange", 1)
                   ("gen-tet", "N1curl", 1)]
 
 
-# catches (test 10): boundary DOFs not of the closure of the selected facets (missing edges /
+# catches: boundary DOFs not of the closure of the selected facets (missing edges /
 # vertices, extra entities), any selector form handled differently (None, side-set name,
 # boolean mask, long tensor of ids), interior facets rejected, a DG space that selects its
 # cell DOFs, a mask of the wrong dtype / shape / device
@@ -726,7 +725,7 @@ def test_boundary_dofs_select_the_closure(name, family, degree):
             "selector %s" % (selector if isinstance(selector, str) else type(selector).__name__)
 
 
-# catches (test 10): DOFs selected by testing whether an entity's vertices are all flagged:
+# catches: DOFs selected by testing whether an entity's vertices are all flagged:
 # interior edges (3-D: also faces) whose vertices all lie on the boundary are not selected
 @pytest.mark.parametrize("name", ["tri", "tri6c", "tet", "tet10c"])
 def test_boundary_dofs_skip_interior_entities_with_boundary_vertices(name):
@@ -753,7 +752,7 @@ def test_boundary_dofs_skip_interior_entities_with_boundary_vertices(name):
         assert not bool(space(name, "RT", 1).boundary_dofs()[trap].any())
 
 
-# catches (test 10): P1 on a triangle6 mesh that does not select exactly the boundary
+# catches: P1 on a triangle6 mesh that does not select exactly the boundary
 # corners; mesh-order Lagrange that disagrees with the library's topological boundary mask
 @pytest.mark.parametrize("name", ["tri6c", "gen-tri6c", "tet10c"])
 def test_lagrange_boundary_dofs_match_the_topological_boundary(name):
@@ -766,7 +765,7 @@ def test_lagrange_boundary_dofs_match_the_topological_boundary(name):
     assert torch.equal(m2, nodes_mask)
 
 
-# catches (test 10): selector errors not raised as specified -- unknown side set (KeyError),
+# catches: selector errors not raised as specified -- unknown side set (KeyError),
 # mask of the wrong length (ValueError), facet ids out of range, negative ones included
 # (IndexError, never wrapped around), selectors that are neither boolean nor integer: float
 # ids or a float mask of the right length (TypeError)
@@ -788,7 +787,7 @@ def test_boundary_dofs_errors(name, family):
             V.boundary_dofs(selector)
 
 
-# catches (test 10): an empty selection that is not an all-False mask (or that raises)
+# catches: an empty selection that is not an all-False mask (or that raises)
 @pytest.mark.parametrize("name, family, degree", [("tri", "N1curl", 1), ("tet", "RT", 1),
                                                   ("tet10c", "Lagrange", 2), ("tri", "Lagrange", 3)])
 def test_boundary_dofs_of_an_empty_selection(name, family, degree):

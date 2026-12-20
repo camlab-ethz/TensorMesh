@@ -1,8 +1,7 @@
-"""Tests of the point identification and of the quotient entities of periodic meshes (unit 7a).
+"""Tests of the point identification and of the quotient entities of periodic meshes.
 
-Specification: ``periodic-topology-design.md`` (draft 4), sections 2.1 (``identify_points``, storage of
-the map), 2.2 (``MeshEntities`` of the quotient, the validity checks C0 to T4b), 3.1 (counts) and 4
-items 1 and 3, with the changes of sections 7 and 8. Written from the specification only: every expected
+``identify_points``, the storage of the map, ``MeshEntities`` of the quotient with its validity checks
+(C0 to T4b of ``_periodic_reference.check_flags``) and the counts. Every expected
 array comes from the brute force of ``_periodic_reference.py`` over the cells of the raw connectivity with
 a representative map the test derives itself (grid indices or the given image); nothing expected comes
 from the feature. Meshes are built from connectivity (no gmsh), cells shuffled, local vertex orders
@@ -85,7 +84,7 @@ def fresh_box(name):
 
 
 def counts_formula(D, n, periodic):
-    """The counts of 3.1 (and, for two of three directions, my derivation): (V, E, F, C, boundary facets)."""
+    """The entity counts (and, for two of three directions, my derivation): (V, E, F, C, boundary facets)."""
     N = int(np.prod(n))
     if D == 2:
         if set(periodic) == {0, 1}:
@@ -196,7 +195,7 @@ def test_reference_periodic_facets_are_the_glued_sides():
 
 
 # ======================================================================================
-# identify_points: classes, representatives, accumulation, identity, errors (4, item 1)
+# identify_points: classes, representatives, accumulation, identity, errors
 # ======================================================================================
 @needs_periodic
 @pytest.mark.parametrize("direction", ["to-left", "to-right", "chain"])
@@ -294,7 +293,7 @@ def test_identify_points_after_entities_raises_runtime_error():
     b.mesh.entities
     with pytest.raises(RuntimeError):
         b.mesh.identify_points(P.image_tensor(rep))
-    with pytest.raises(RuntimeError):                   # before any validation of the input (8.5)
+    with pytest.raises(RuntimeError):                   # before any validation of the input
         b.mesh.identify_points(torch.zeros(3))
     assert b.mesh.periodic_image is None
     b2, rep2 = identified("tet-xy")
@@ -368,7 +367,7 @@ def test_failed_call_keeps_the_previous_identification(key):
 @pytest.mark.parametrize("kind", ["quad", "hexahedron", "mixed"])
 def test_identify_points_on_unsupported_meshes(kind):
     """A non-identity map on quadrilateral, hexahedral and mixed meshes raises NotImplementedError; the
-    identity map is a no-op; input validation comes first (8.5)."""
+    identity map is a no-op; input validation comes first."""
     if kind == "quad":
         pts = np.array([[0, 0], [1, 0], [1, 1], [0, 1], [2, 0], [2, 1]], dtype=float)
         mesh = Mesh(meshio.Mesh(points=pts, cells=[("quad", np.array([[0, 1, 2, 3], [1, 4, 5, 2]]))]))
@@ -409,7 +408,7 @@ def test_lagrange_raises_without_building_the_entities():
 
 
 # ======================================================================================
-# storage: state_dict, copies, moves, old pickles (2.1, 7.7, 7.8)
+# storage: state_dict, copies, moves, old pickles
 # ======================================================================================
 def _torch_save_load(obj):
     buf = io.BytesIO()
@@ -495,12 +494,12 @@ def test_identification_under_inference_mode_is_a_normal_tensor():
     b, rep = fresh_box("tri-x")
     with torch.inference_mode():
         b.mesh.identify_points(P.image_tensor(rep))
-    assert not b.mesh.periodic_image.is_inference(), "the map must be created outside inference mode (8.4)"
+    assert not b.mesh.periodic_image.is_inference(), "the map must be created outside inference mode"
     P.assert_image(b.mesh, rep)
 
 
 # ======================================================================================
-# the quotient entities (2.2, 3.1, 4 item 3)
+# the quotient entities
 # ======================================================================================
 @needs_periodic
 @pytest.mark.parametrize("name", ["tri-xy", "tri-xy-34", "tri-x", "tri-y", "tet-xyz", "tet-xy", "tet-xz-43"])
@@ -518,7 +517,7 @@ def test_counts_on_structured_boxes(name):
 @needs_periodic
 @pytest.mark.parametrize("name", sorted(BOXES))
 def test_entities_match_brute_force(name):
-    """Every array of 2.2 (representatives, vertex_g2l of every corner, canonical frames, minus side =
+    """Every array of the periodic entities (representatives, vertex_g2l of every corner, canonical frames, minus side =
     lower cell, periodic_facets) against the brute force, on shuffled meshes of orders 1 to 3, straight
     and curved, periodic in one, two and three directions."""
     b, rep = identified(name)
@@ -582,7 +581,7 @@ def test_entities_independent_of_cell_order_and_local_vertex_order(D):
 @needs_periodic
 @pytest.mark.parametrize("name", ["tri-x", "tri10-x-curved", "tet-xyz", "tet20-xy"])
 def test_entities_without_identification_are_those_of_dev(name):
-    """Constraint 1: without identification the arrays are the plain ones (brute force with the identity),
+    """Without identification the arrays are the plain ones (brute force with the identity),
     periodic_facets is empty, and an identity map changes nothing."""
     b, _ = fresh_box(name)
     b.mesh.identify_points(torch.arange(b.n_points))

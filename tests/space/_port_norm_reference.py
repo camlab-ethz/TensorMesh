@@ -1,7 +1,6 @@
-"""My own references for the tests of unit 8.0: ``WavePort`` normalised by the discrete mode it launches.
+"""My own references for the tests of the ``WavePort`` normalised by the discrete mode it launches.
 
-Specification: the em-port-normalisation design (draft 1, 2026-12-02); its section 7 is normative and overrides
-sections 1 to 6. Nothing here calls ``WavePort``. What is used of TensorMesh: ``Mesh``, ``mesh.entities`` and the
+Nothing here calls ``WavePort``. What is used of TensorMesh: ``Mesh``, ``mesh.entities`` and the
 ``Element`` node tables (mesh infrastructure, tested in tests/mesh), ``FunctionSpace.entity_dofs`` / ``cell_dofs``
 (the global numbering that the port's vectors live in) and the hand-made assemblers of ``_reference.py`` for the
 volume matrices. Everything about the port is mine:
@@ -14,15 +13,15 @@ volume matrices. Everything about the port is mine:
 * The port's DOFs P (the DOFs of the edges and faces of the port's facets), its dense operator T over P, its vector c
   and the analytic norm m, from my own facet geometry and my own mapped N1curl basis (``_reference.facet_space_tables``
   at the library's facet rule of the port's order), and m_P = c_F^T T_FF^{-1} c_F for any Dirichlet set by a dense
-  float64 solve (sections 2.1, 7.1.1).
+  float64 solve.
 * An independent second reference of m_P on planar ports: my own 2-D Nedelec basis on the port's triangles (Whitney
   forms; at degree 2 also the gradients of the edge bubbles and two face bubbles per triangle), numbered by my own
   edges, constrained on the edges that a geometric predicate names; on 2-D ports the L2 projection of the scalar
   trace onto P_{k-1} on every port edge.
-* My rim classification (7.3): rim edges = edges of the port's facets that belong to a boundary facet outside the
+* My rim classification: rim edges = edges of the port's facets that belong to a boundary facet outside the
   port; ratio = ||e . t||_L2(edge) / (max |n x e| sqrt(|edge|)) with a 2k + 2 point Gauss rule on the edge's own
   curve, max |n x e| over the port's facet quadrature points; Dirichlet when ratio <= sqrt(eps).
-* A sparse bordered rank-one reference (7.6, test 3): the condensed system with the port terms gamma_p c_F c_F^T /
+* A sparse bordered rank-one reference: the condensed system with the port terms gamma_p c_F c_F^T /
   m_P (the launched mode only) written as K E + sum_p gamma_p c_p lambda_p = 2 gamma_1 a_1 c_1,
   c_p^T E - m_P,p lambda_p = 0, solved by SciPy's sparse LU; lambda_p is the modal amplitude.
 * The energy identity of 7.1.2: for lossless ports, E_D = 0 and incident amplitude a_1 at port 1,
@@ -289,7 +288,7 @@ def plate(nx, ny, length, width, seed=None):
 
 
 # ======================================================================================
-# volume matrices (hand-made integrands on the assemblers of unit 2; tested there)
+# volume matrices (hand-made integrands on SpaceAssembler; tested there)
 # ======================================================================================
 def _mass(E, F):
     return (E * F).sum()
@@ -330,7 +329,7 @@ def to_scipy(K):
 
 
 # ======================================================================================
-# the port's DOFs, rim and dense reference (sections 2.1, 7.1.1, 7.3)
+# the port's DOFs, rim and dense reference
 # ======================================================================================
 def _edge_lookup(mesh):
     return {(int(a), int(b)): i for i, (a, b) in enumerate(mesh.entities.edges.cpu().tolist())}
@@ -375,7 +374,7 @@ def edge_dofs(V, edges, offset=0, N=None):
 
 def rim_edges(mesh, facets):
     """Ascending ids of the rim edges of 3-D facets: the edges of the facets that also belong to a boundary facet
-    outside them (7.3.1)."""
+    outside them."""
     ent = mesh.entities
     facets = torch.as_tensor(facets).long().cpu()
     bnd = ent.boundary_facets.cpu()
@@ -492,7 +491,7 @@ def projection(ref, D_mask=None):
 
 def readout(ref, D_mask, E):
     """(t, rho, m_P) of a field E [..., N] on the port: t = (E_F . c_F) / m_P (no conjugation),
-    rho = ||E_t - t P_h e||^2_T = E_F^H T_FF E_F - |t|^2 m_P (2.2, 7.1.2), with my c, T, m_P."""
+    rho = ||E_t - t P_h e||^2_T = E_F^H T_FF E_F - |t|^2 m_P, with my c, T, m_P."""
     m_P, F, _ = projection(ref, D_mask)
     idx = ref["idx"]
     keep = F[idx]
@@ -625,7 +624,7 @@ def condensed_solve(A_sparse, rhs, dirichlet_mask):
 
 
 def bordered_rank_one(S, M, k0, pec_mask, ports, gammas, drive=0, amplitude=1.0):
-    """My sparse bordered rank-one reference (7.6 test 3, measurement variant c2).
+    """My sparse bordered rank-one reference.
 
     K = S - k0^2 M on the free DOFs (``pec_mask`` removed); for every port p, (c_p [N], m_P,p) mine: the port term
     gamma_p c_F c_F^T / m_P (the launched mode alone, no remainder) written with lambda_p = c_p^T E / m_P,p:

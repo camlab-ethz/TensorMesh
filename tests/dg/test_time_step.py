@@ -1,8 +1,6 @@
 """Tests of ``ConservationLaw.time_step`` and of the stability of explicit time stepping.
 
-Specification: section 2.2 (``time_step``), section 3.2.5 and section 9, item 1 of the DG design
-(draft 3); tests 10 of section 5 (the ``time_step`` half) and the ``time_step`` tests of section 9,
-item 13: ``cfl min_K h_K / ((p + 1)(p + D) lambda_K)`` with ``h_K = 2 D |K| / |dK|`` (``|K|`` at
+``time_step`` is ``cfl min_K h_K / ((p + 1)(p + D) lambda_K)`` with ``h_K = 2 D |K| / |dK|`` (``|K|`` at
 mass_order, ``|dK|`` from the facet weights of the residual's facet rule) and ``lambda_K`` the largest of
 the facet speeds of the cell (its own state and the state on the other side: the neighbour's, or the
 exterior state exactly when the class overrides ``boundary_state`` and not ``boundary_flux``;
@@ -114,7 +112,7 @@ def uniform_state(V, seed):
     return 0.3 + 0.02 * torch.rand(V.n_dofs, 1, generator=gen(seed), dtype=DT)
 
 
-# catches (2.2, 9 item 1, 9 item 13): another scaling than (p + 1)(p + D) (2p + 1, missing D), another h_K,
+# catches: another scaling than (p + 1)(p + D) (2p + 1, missing D), another h_K,
 # another speed at the facets (the cell's own state only, the exterior state counted when the class
 # overrides boundary_flux or not counted when it overrides boundary_state only, max_speed with another
 # normal), cell_speed left out or not defaulted to sqrt(D) max_d max_speed(e_d), a class with cell_speed only
@@ -134,7 +132,7 @@ def test_time_step_against_my_formula(case, name, p):
     close(law.time_step(U), reference(case, law, U, 0.0, 0.5), rtol=1e-12, atol=0, what="defaults t = 0, cfl = 0.5")
 
 
-# catches (2.2, 9 item 1): the controls of the formula test -- each ingredient decides in some case, so a
+# catches: the controls of the formula test -- each ingredient decides in some case, so a
 # time step without it differs: the exterior state (nearly uniform states, exterior 3 u + 0.5), the default
 # and the overridden cell speed (nearly uniform states without exterior: the cell speed exceeds every facet
 # speed), the neighbour's state (the large state in the largest cell, whose smaller neighbours then decide)
@@ -165,7 +163,7 @@ def test_time_step_ingredients_matter(name):
             "control: the neighbours of the large cell see its state"
 
 
-# catches (2.2, 9 item 1): the minimum not taken over the batch, a batch flattened into the cells wrongly:
+# catches: the minimum not taken over the batch, a batch flattened into the cells wrongly:
 # the time step of a batch is the smallest of the time steps of its members
 def test_time_step_minimum_over_the_batch():
     law = law_of("SpeedExterior", "hand3", 1)
@@ -179,7 +177,7 @@ def test_time_step_minimum_over_the_batch():
     assert max(each) > 1.5 * min(each)
 
 
-# catches (2.2, 9 item 1, test 10): a time step that does not scale as 1/lambda and as h, that is not inf
+# catches: a time step that does not scale as 1/lambda and as h, that is not inf
 # for zero speed, without cells or for an empty batch, that is computed with gradients, has another dtype,
 # or accepts cfl <= 0: dt(s u) = dt(u) / s for a speed linear in |u|; dt on points scaled by s (a speed
 # independent of x) is s dt; zero state: inf; empty mesh, batch of size zero: inf; requires_grad False with
@@ -216,7 +214,7 @@ def test_time_step_properties():
     for bad in (0.0, -0.5, 0, float("nan")):
         with pytest.raises(ValueError):
             law.time_step(U, 0.0, cfl=bad)
-    for bad in ("0.5", None, [0.5]):                      # section 10, item 3: not a real number
+    for bad in ("0.5", None, [0.5]):                      # not a real number
         with pytest.raises(TypeError):
             law.time_step(U, 0.0, cfl=bad)
     Neither = _maker("NoSpeeds", numerical_flux=numerical_flux, boundary_flux=lambda name, u, n, x, t: u)
@@ -230,7 +228,7 @@ def R_empty_space(D):
     return FunctionSpace(R.empty_mesh(D), "DG", 1)
 
 
-# catches (2.3): the time step of the ready-made laws with another speed (|a . n| and |a| for advection,
+# catches: the time step of the ready-made laws with another speed (|a . n| and |a| for advection,
 # |v . n| + c and |v| + c for Euler, the exterior states counted: both override boundary_state only)
 @pytest.mark.parametrize("name", ["hand2c", "hand3"])
 def test_time_step_of_the_ready_made_laws(name):
@@ -264,7 +262,7 @@ def test_time_step_of_the_ready_made_laws(name):
 
 
 # ======================================================================================
-# stability with SSPRK3 (test 10)
+# stability with SSPRK3
 # ======================================================================================
 STEPS = 60
 
@@ -312,7 +310,7 @@ def _measured_limit(law, stepper, u0, M):
     return lo
 
 
-# catches (3.2.5, 10 item 2, test 10): a time step with the wrong scaling in p, D or h (the measured stable cfl of
+# catches: a time step with the wrong scaling in p, D or h (the measured stable cfl of
 # the (p + 1)(p + D) scaling stays within a factor 6 for p = 0 to 3 instead of drifting by the ratio of two
 # scalings), a step that is not stable at a cfl below the measured limit: advection in a closed flow with SSPRK3
 # and law.time_step over 60 steps from random data keeps its energy at half the measured limit and blows up at

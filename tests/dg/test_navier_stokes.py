@@ -1,16 +1,14 @@
 """Tests of ``CompressibleNavierStokes``: the viscous flux, the wall conditions, conservation, manufactured solutions,
 Couette flow, the Taylor-Green vortex, the examples, constants, gradients and devices.
 
-Specification: sections 2.3, 2.4, 3.3.5 and 4 (test 6, test 7) of the viscous design (draft 3), with 6.6 (the
-signature, HLLC by default, the wall descriptor, the adiabatic energy flux (tau(u_b, q) n) . v_w, the helpers), 6.8
-(the examples), 6.9 (the planted errors and additions), 7.1 (the walls through _boundary_viscous_flux_at built on
-_viscous_flux_at), 7.2 (Couette written out), 7.3 (validation of the constants), 7.5 (gas_constant), 7.7 (the
-Taylor-Green example), 7.8 (wall validation, squeezing, 3.3.5 as clarified).
+Also the signature, HLLC by default, the wall descriptor, the adiabatic energy flux (tau(u_b, q) n) . v_w, the
+helpers, the walls through _boundary_viscous_flux_at built on _viscous_flux_at, the validation of the constants,
+gas_constant, wall validation and squeezing.
 
 References: my own Navier-Stokes flux from primitive variables with autograd gradients, wall states and fluxes, my
-dense BR2 terms, my unit-5 Euler / HLLC (Toro's rotated frame) / Rusanov, manufactured sources by autograd of exact
+dense BR2 terms, my inviscid Euler / HLLC (Toro's rotated frame) / Rusanov, manufactured sources by autograd of exact
 fields (``_viscous_reference.py``, ``_reference_dg.py``). Couette, the 2-D Taylor-Green vortex and the examples need
-periodic meshes (unit 7a) and skip without Mesh.make_periodic.
+periodic meshes and skip without Mesh.make_periodic.
 """
 import copy
 import math
@@ -74,7 +72,7 @@ def random_primitive(N, D, seed, speed=0.5):
 # ======================================================================================
 # the viscous flux and the helpers
 # ======================================================================================
-# catches (2.3, 6.9): grad v^T omitted from tau, the bulk term missing or with another factor, -v_i grad rho dropped
+# catches: grad v^T omitted from tau, the bulk term missing or with another factor, -v_i grad rho dropped
 # in grad v, the heat flux with the wrong sign, kappa without c_p, gas_constant or prandtl misplaced, the viscous work
 # tau v missing, a G[0] that is not zero: viscous_flux against my primitive-variable flux (gradients of v and T by
 # autograd) on random admissible states and gradients, batched, 2-D and 3-D
@@ -100,7 +98,7 @@ def test_viscous_flux_against_primitive_reference(D, constants):
     close(NS().temperature(U, gamma, R_), T, rtol=1e-12, atol=1e-13, what="temperature")
 
 
-# catches (6.6, 7.8): the helpers' defaults (gamma = 1.4, gas_constant = 1.0), non-tensor inputs refused
+# catches: the helpers' defaults (gamma = 1.4, gas_constant = 1.0), non-tensor inputs refused
 def test_helpers_defaults_and_non_tensor_inputs():
     U = V.random_ns_states((4,), 2, V.gen(21))
     gradU = torch.randn(4, 4, 2, generator=V.gen(22), dtype=DT)
@@ -112,7 +110,7 @@ def test_helpers_defaults_and_non_tensor_inputs():
     close(NS().temperature(U, 1.4, 2.0), T / 2.0, rtol=1e-12, atol=1e-13, what="T = p / (rho R)")
 
 
-# catches (2.3, 6.9): gamma missing in gamma / Pr, the maximum with 4/3 missing (both regimes), mu / rho
+# catches: gamma missing in gamma / Pr, the maximum with 4/3 missing (both regimes), mu / rho
 @pytest.mark.parametrize("gamma, prandtl", [(1.4, 0.72), (1.2, 1.0), (1.4, 2.0)])
 def test_diffusivity_both_regimes(gamma, prandtl):
     W = V.space(hand(2), 1)
@@ -123,7 +121,7 @@ def test_diffusivity_both_regimes(gamma, prandtl):
     close(got, max(4.0 / 3.0, gamma / prandtl) * 0.3 / U[..., 0], rtol=1e-13, atol=0, what="diffusivity")
 
 
-# catches (3.3.5 with 7.8): G not zero for a uniform velocity and temperature over any density field, tau not zero
+# catches: G not zero for a uniform velocity and temperature over any density field, tau not zero
 # for a rigid rotation (a wrong velocity gradient), the momentum part not Galilean invariant, G not rotation
 # equivariant
 @pytest.mark.parametrize("D", [2, 3])
@@ -159,7 +157,7 @@ def test_flux_invariances(D):
 
 
 # ======================================================================================
-# walls (2.3, 6.6, 7.8)
+# walls
 # ======================================================================================
 def tangential(n, speed=0.3):
     """A velocity [..., D] tangential to the unit normals n."""
@@ -184,7 +182,7 @@ def wall_velocity_fn(x, t):
 
 
 def wall_temperature_fn(x, t):
-    return (1.1 + 0.1 * torch.sin(x[..., 0] + t))[..., None]                    # [..., 1]: squeezed (7.8)
+    return (1.1 + 0.1 * torch.sin(x[..., 0] + t))[..., None]                    # [..., 1]: squeezed
 
 
 def conditions_2d():
@@ -206,7 +204,7 @@ def wall_data_2d(name, x, t):
     return torch.tensor([-0.1, 0.15], dtype=DT), None
 
 
-# catches (2.3, 6.6, 6.9): the inviscid wall state not the mirror state (rho, rho (2 v_w - v), E') (the Euler slip
+# catches: the inviscid wall state not the mirror state (rho, rho (2 v_w - v), E') (the Euler slip
 # state, the wall velocity ignored), the viscous wall state wrong (the isothermal and adiabatic states swapped, the
 # kinetic energy of the interior kept, R missing in the isothermal state, the wall velocity ignored), the two states
 # swapped, callables of the wall velocity and temperature ([..., 1] squeezed) not used, the exterior state not used for
@@ -254,7 +252,7 @@ def ns_reference_groups(groups, mu, gamma=1.4, prandtl=0.72, gas_constant=1.0, t
 
 
 def ns_inviscid_reference(W, U, t, groups, riemann, orders_, gamma=1.4):
-    """(volume, facet) of the inviscid part (unit 5) with the mirror states of the walls and the exterior state."""
+    """(volume, facet) of the inviscid part with the mirror states of the walls and the exterior state."""
     nf = G.hllc_toro if riemann == "hllc" else G.euler_rusanov
 
     def B(name):
@@ -271,7 +269,7 @@ def ns_inviscid_reference(W, U, t, groups, riemann, orders_, gamma=1.4):
                             groups=[(ids, B(name)) for name, ids in groups.items()], orders=orders_)
 
 
-# catches (2.3, 6.6, 6.9, 7.1): B^v of the walls wrong (u- instead of u_b, the adiabatic energy flux not
+# catches: B^v of the walls wrong (u- instead of u_b, the adiabatic energy flux not
 # (tau(u_b, q) n) . v_w (the viscous work dropped, the heat flux kept), the mass flux not zero), the lifting with the
 # wrong wall state, the Riemann solver fed the viscous state, HLLC not the default: the viscous and inviscid parts of
 # the residual against my dense references on straight and curved cells
@@ -298,7 +296,7 @@ def test_ns_residual_against_dense_reference(name):
           what="residual (Rusanov)")
 
 
-# catches (3.3.5, 6.6): mass or total energy not conserved in a closed box of stationary adiabatic walls (a wall that
+# catches: mass or total energy not conserved in a closed box of stationary adiabatic walls (a wall that
 # passes mass, does work or passes heat), with both Riemann solvers, straight and curved, 2-D and 3-D
 @pytest.mark.parametrize("name", ["hand2", "hand2c", "hand3", "small-tet10c"])
 @pytest.mark.parametrize("riemann", ["hllc", "rusanov"])
@@ -316,7 +314,7 @@ def test_closed_box_conserves_mass_and_energy(name, riemann):
     assert float(I[..., 1:-1].abs().max()) > 1e-6, "the momentum is not conserved (wall forces): a control"
 
 
-# catches (6.6, 6.9): the viscous work on a moving adiabatic wall dropped or with the wrong sign, the heat flux kept:
+# catches: the viscous work on a moving adiabatic wall dropped or with the wrong sign, the heat flux kept:
 # on a box whose horizontal walls move tangentially (HLLC passes no mass and no energy through a mirror-state wall
 # whose velocity is tangential, 6.6), the energy integral of rhs is the boundary integral of (tau(u_b, q) n) . v_w from
 # my reference, and the mass integral is zero
@@ -343,7 +341,7 @@ def test_moving_adiabatic_wall_energy(p):
     assert float(ref["bint"][-1].abs()) > 1e-4, "the wall does work"
 
 
-# catches (2.3, 6.6): "wall" (the slip wall of the Euler law) or another string accepted
+# catches: "wall" (the slip wall of the Euler law) or another string accepted
 def test_wall_string_raises():
     W = V.space(hand(2), 1)
     for bad in ("wall", "noslip"):
@@ -351,7 +349,7 @@ def test_wall_string_raises():
             ns(W, conditions={"boundary": bad})
 
 
-# catches (6.6, 7.8): a wall descriptor that is mutable, not reusable for several groups and laws, that validates its
+# catches: a wall descriptor that is mutable, not reusable for several groups and laws, that validates its
 # temperature late (or not at all), a wrong shape of the wall velocity or temperature accepted by from_space,
 # temperatures [1] and callables [..., 1] not squeezed
 def test_wall_descriptor():
@@ -383,9 +381,10 @@ def test_wall_descriptor():
     close(fn.residual(U), scalar.residual(U), rtol=1e-13, atol=1e-13, what="temperature callable [..., 1]")
 
 
-# catches (2.3, 6.6, 7.3): mu not required and keyword-only, numbers of gamma / mu / prandtl / gas_constant not
+# catches: mu not required and keyword-only, numbers of gamma / mu / prandtl / gas_constant not
 # validated (gamma <= 1, non-positive, NaN, infinite), bools or callables accepted, tensors of another shape than ()
-# accepted, the parameter rule of unit 5 not followed (buffer, parameter, plain tensor), assignments not validated
+# accepted, the parameter rule of the inviscid laws not followed (buffer, parameter, plain tensor), assignments not
+# validated
 def test_constants_validation_and_parameter_rule():
     m = hand(2)
     W = V.space(m, 1)
@@ -433,7 +432,7 @@ def test_constants_validation_and_parameter_rule():
 # ======================================================================================
 # time step, hooks, gradients, devices
 # ======================================================================================
-# catches (2.1, 2.3): the time step of Navier-Stokes without the acoustic speeds or without nu_K = max(4/3, gamma / Pr)
+# catches: the time step of Navier-Stokes without the acoustic speeds or without nu_K = max(4/3, gamma / Pr)
 # mu / rho at the cell and facet points and at the viscous wall state
 def test_ns_time_step():
     m = hand(2, curved=True)
@@ -470,7 +469,7 @@ def test_ns_time_step():
     close(law.time_step(U, 0.1), want, rtol=1e-12, atol=0, what="time_step of Navier-Stokes")
 
 
-# catches (7.1): the walls of CompressibleNavierStokes built on the public viscous_flux instead of _viscous_flux_at
+# catches: the walls of CompressibleNavierStokes built on the public viscous_flux instead of _viscous_flux_at
 # (a subclass that changes the hook does not reach the walls), the cells of the minus side not passed at the walls
 def test_subclass_hook_reaches_the_walls():
     m = hand(2, curved=True)
@@ -501,7 +500,7 @@ def directional_fd(f, x, d, eps=1e-6):
     return (f(x + eps * d) - f(x - eps * d)) / (2 * eps)
 
 
-# catches (test 7, 6.9, 7.5): rhs not differentiable in mu, prandtl, gas_constant (with an isothermal wall, where R
+# catches: rhs not differentiable in mu, prandtl, gas_constant (with an isothermal wall, where R
 # enters), the wall velocity and the wall temperature (constants that are tensors used as they are), against
 # directional finite differences; temperature() differentiable in gas_constant
 @pytest.mark.parametrize("which", ["mu", "prandtl", "gas_constant", "velocity", "temperature"])
@@ -535,7 +534,7 @@ def test_gradients_with_respect_to_constants(which):
         close(gT, -(T.detach() / 1.1).sum(), rtol=1e-12, atol=0, what="dT / dR")
 
 
-# catches (test 7): the Navier-Stokes rhs not differentiable in the state and the points, no double backward, on a
+# catches: the Navier-Stokes rhs not differentiable in the state and the points, no double backward, on a
 # curved mesh with walls and an exterior state
 def test_ns_gradients_state_points_double_backward():
     m = hand(2, curved=True)
@@ -566,7 +565,7 @@ def test_ns_gradients_state_points_double_backward():
     close((gp * dP).sum(), directional_fd(at_points, points, dP), rtol=1e-6, atol=1e-8, what="d loss / d points")
 
 
-# catches (test 7): float32 and CUDA for Navier-Stokes; state_dict keys changed by calls
+# catches: float32 and CUDA for Navier-Stokes; state_dict keys changed by calls
 def test_ns_float32_and_state_dict():
     m = hand(2, curved=True)
     W = V.space(m, 1)
@@ -600,7 +599,7 @@ def test_ns_cuda_equals_cpu():
 
 
 # ======================================================================================
-# a manufactured solution (test 6)
+# a manufactured solution
 # ======================================================================================
 def mms_fields(x, t):
     """rho, v, T of the manufactured solution (2-D or 3-D): smooth, admissible, time-dependent."""
@@ -655,7 +654,7 @@ MMS_CASES = [(2, 1, (4, 8), 1.778), (2, 2, (4, 8), 2.617), (3, 1, (2, 4), 1.677)
 MMS_T_END = 0.05
 
 
-# catches (test 6): a Navier-Stokes discretization that is not consistent (any term of the viscous flux, the liftings
+# catches: a Navier-Stokes discretization that is not consistent (any term of the viscous flux, the liftings
 # or the exterior states), at the rate measured on the mock (p + 1 asymptotically), with a source computed by automatic
 # differentiation of the exact fields and the exact solution as exterior state
 @pytest.mark.parametrize("D, p, ns_, measured", MMS_CASES)
@@ -707,7 +706,7 @@ def couette_run(n, degree, **kwargs):
     return _COUETTE[key]
 
 
-# catches (7.2, 2.4): the schema of couette.run (keys, float64 on the CPU, steps, n_dofs, t_end), t_end = 0 giving the
+# catches: the schema of couette.run (keys, float64 on the CPU, steps, n_dofs, t_end), t_end = 0 giving the
 # projection error and no step, the default t_end not 0.25 tau_d
 @needs_periodic
 def test_couette_example_schema():
@@ -725,12 +724,12 @@ def test_couette_example_schema():
 
 #: measured on the verifier's mock (p = 1, n = 2): the L2 error of the projected exact solution 2.05e-3, of the start
 #: perturbed by 0.1 U_w sin(pi y / H) 4.22e-2, after 0.5 tau_d 3.25e-3 (perturbed) -- the scheme's own steady-state
-#: error at n = 2 is about 3e-3, so the difference from the *exact* solution cannot fall by the factor 50 of 7.2 (a)
+#: error at n = 2 is about 3e-3, so the difference from the *exact* solution cannot fall by a factor 50
 #: (13 measured); what falls by more than 50 is the perturbation: the perturbed and the unperturbed runs agree
 #: at 0.5 tau_d to within 1/50 of the initial perturbation (5 e-foldings of the slowest mode pi^2 t / tau_d)
 
 
-# catches (7.2 a): the relaxation of a perturbed Couette flow (wall conditions, viscous terms, time scales): after
+# catches: the relaxation of a perturbed Couette flow (wall conditions, viscous terms, time scales): after
 # 0.5 tau_d the perturbation has decayed by more than a factor 50 (the errors of the perturbed and of the unperturbed
 # run differ by less than 1/50 of the initial perturbation), and the unperturbed run stays at the accuracy of the
 # scheme
@@ -749,10 +748,10 @@ def test_couette_relaxation():
     assert float(unperturbed.norm()) < 3 * float(clean.norm()), "the exact solution is not kept"
 
 
-# catches (7.2 b as amended by 8.8 and 8.9, test 6): Couette not converging at p + 1 from the projected exact solution,
+# catches: Couette not converging at p + 1 from the projected exact solution,
 # or a discrete steady state that hides the scheme (the state must change). run() returns the error per unit area of
-# the strip (8.9: the strip is 3 cells wide, its area 3 H / n shrinks with n). Run to 0.05 tau_d with cfl 0.9 at
-# p = 2 (8.8) to keep CI short; the rate is checked against the order p + 1 of 7.2 b itself.
+# the strip (the strip is 3 cells wide, its area 3 H / n shrinks with n). Run to 0.05 tau_d with cfl 0.9 at
+# p = 2 to keep CI short; the rate is checked against the order p + 1 itself.
 @needs_periodic
 @pytest.mark.parametrize("p, cfl", [(1, 0.5), (2, 0.9)])
 def test_couette_rates(p, cfl):
@@ -770,7 +769,7 @@ def test_couette_rates(p, cfl):
                                                                                     p + 1 + RATE_ABOVE)
 
 
-# catches (the test itself): the Couette state of 7.2 is a steady solution (zero viscous + inviscid residual of the
+# catches (the test itself): the Couette state is a steady solution (zero viscous + inviscid residual of the
 # PDE: k T'' + mu (u')^2 = 0 and constant pressure)
 def test_couette_exact_solution_is_steady():
     c = V.couette_parameters()
@@ -796,7 +795,7 @@ def taylor_green_mesh(n):
 TG_TOLERANCE = 0.015
 
 
-# catches (6.9, test 6): the low-Mach 2-D Taylor-Green vortex not decaying like exp(-4 mu t) (a wrong stress, a
+# catches: the low-Mach 2-D Taylor-Green vortex not decaying like exp(-4 mu t) (a wrong stress, a
 # wrong viscous time scale, too much numerical dissipation)
 @needs_periodic
 def test_taylor_green_2d_kinetic_energy_decay():
@@ -819,7 +818,7 @@ def taylor_green_example():
     return V.load_example("taylor_green")
 
 
-# catches (7.7, 2.4): the schema of taylor_green.run (keys, float64 on the CPU, one entry per `every` steps and at the
+# catches: the schema of taylor_green.run (keys, float64 on the CPU, one entry per `every` steps and at the
 # end, t_end = 0 giving the initial values), a kinetic energy that does not decay or a dissipation that is not
 # positive, an initial kinetic energy that is not (1 / |Omega|) int rho |v|^2 / 2 of the projected state
 @needs_periodic
@@ -844,7 +843,7 @@ def test_taylor_green_example_run():
     assert 0.10 < float(k[0]) < 0.126
     # the exact initial dissipation (1/|Omega|) int tau : grad v = 2 mu <S : S> = 3 mu / 4 (div v = 0); from the lifted
     # gradient of the projected state on the tiny mesh: measured 0.00852 = 1.135 * 3 mu / 4 on the mock, from the broken
-    # gradient alone (the planted error tg-dissipation-no-lift) 0.00540 = 0.72 * 3 mu / 4
+    # gradient alone (without the lifting) 0.00540 = 0.72 * 3 mu / 4
     eps0 = 0.75 / 100.0
     ratio = float(out["dissipation"][0]) / eps0
     assert 0.9 < ratio < 1.4, "the initial dissipation is %.3f times 3 mu / 4: not (1/|Omega|) int tau : grad v from " \

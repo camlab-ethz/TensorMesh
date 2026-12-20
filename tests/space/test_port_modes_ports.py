@@ -1,18 +1,18 @@
-"""Tests of unit 8b, part 2: ``MultiModeWavePort`` on ``PortModes`` (the biorthogonal port term, the oblique
-remainder) and the generalised ``PortSystem`` (per-port corner blocks, S-parameter norms N), em-ports-pml design,
-8b only: sections 3, 9.2, 15, 16, 17 (precedence 17 > 16 > 15 > 9.2 > 3).
+"""Tests of numerical port modes, part 2: ``MultiModeWavePort`` on ``PortModes`` (the biorthogonal port term, the
+oblique remainder) and the generalised ``PortSystem`` (per-port corner blocks, S-parameter norms N). In the names
+below, "8a" marks a multi-mode port with analytic profiles and "8b" a port on numerical ``PortModes``.
 
 Expected values from my own references (``_port_modes_reference.py``, ``_loaded_mode_matching.py``):
 
 * my projections X of the profiles onto my own trace space of the port; with the feature's columns R:
-  N = diag(X^T R), the port term R N^-1 R^T (15.3), the oblique remainder gamma_r (I - Pi)^T T (I - Pi) + R N^-1 R^T,
+  N = diag(X^T R), the port term R N^-1 R^T, the oblique remainder gamma_r (I - Pi)^T T (I - Pi) + R N^-1 R^T,
   Pi = X N^-1 R^T, and its bordered form gamma_r T + B M B^T, B = [gamma_r C, R] with C = T X zero on the port's
-  Dirichlet DOFs (15.4, 17.4);
+  Dirichlet DOFs;
 * my own solve with explicit port operators on the port's DOFs (no border), S = (t - delta) sqrt(N_q) / sqrt(N_p)
-  (``port_sparams``), 8a ports from my dense 8a reference (``_multimode_reference.PortRef``);
+  (``port_sparams``), analytic-profile ports from my dense reference (``_multimode_reference.PortRef``);
 * my mode matching of the E-plane step (empty guide -> bottom-half-loaded guide, both LSE^y / LSM^y and TE / TM
-  families, 17.8);
-* the power identity of 16.4: 1 - sum |S_qp|^2 = sum_q Im(gamma_r,q) ||E_q - X_q t_q||_T^2 / (Im N_p |a_p|^2).
+  families);
+* the power identity: 1 - sum |S_qp|^2 = sum_q Im(gamma_r,q) ||E_q - X_q t_q||_T^2 / (Im N_p |a_p|^2).
 
 Tolerances: identities to round-off, stated with each check; discretisation errors measured with my mock at these
 sizes (``[measure]`` lines). Skipped with "feature not implemented yet: ..." while ``port_modes`` / ``PortModes`` are
@@ -41,11 +41,11 @@ def _setup_loaded_port(k=2, n=2, K=3, **port_kwargs):
 
 
 # ======================================================================================
-# the port on PortModes: attributes and arguments (16.8, 17.6, 17.7)
+# the port on PortModes: attributes and arguments
 # ======================================================================================
 @needs_8b
 def test_port_attributes_on_port_modes():
-    # catches (16.8, 17.7): columns that are not R (complex, unconjugated, [N, K]), gram and profile_norms not
+    # catches: columns that are not R (complex, unconjugated, [N, K]), gram and profile_norms not
     # X^T T X and its diagonal, eps / mu not None, update_points accepted, explicit eps / mu / quadrature order /
     # another degree / other facets accepted with PortModes
     lp = _setup_loaded_port()
@@ -68,7 +68,7 @@ def test_port_attributes_on_port_modes():
         C.MMWP(vol1, "port1", md)                                     # degree 1 field, degree 2 modes
     with pytest.raises(ValueError):
         C.MMWP(lp.vol, "port2", md)                                   # other facets
-    # an 8a port keeps 8a's behaviour: eps / mu default 1 and accepted explicitly
+    # an analytic-profile port keeps its behaviour: eps / mu default 1 and accepted explicitly
     p8a = C.MMWP(lp.vol, "port1", C.api("rectangular_modes")((0, 0, 0), (C.LA, 0, 0), (0, C.LB, 0), 1), eps=1.0,
                  dirichlet="pec")
     assert p8a.n_modes == 1
@@ -76,7 +76,7 @@ def test_port_attributes_on_port_modes():
 
 @needs_8b
 def test_dirichlet_is_adopted_and_compared_on_the_port_only():
-    # catches (16.8, 17.6): rim inference instead of adopting modes.dirichlet (an interior PEC septum would be lost),
+    # catches: rim inference instead of adopting modes.dirichlet (an interior PEC septum would be lost),
     # an explicit dirichlet compared globally (the walls of a "pec" side set or a Condenser mask refused), an explicit
     # mask that frees part of the rim accepted
     mesh = C.rect_layer(4)
@@ -104,7 +104,7 @@ def test_dirichlet_is_adopted_and_compared_on_the_port_only():
 
 @needs_8b
 def test_an_interior_pec_septum():
-    # catches (3, 9.2, 15.1, 16.8): pec= on interior facets (their edges in the port plane constrained, with the
+    # catches: pec= on interior facets (their edges in the port plane constrained, with the
     # Lagrange DOFs on them), adopted by the port; a full-width septum at y = b/2 splits the guide into two a x b/2
     # guides (translates of each other on the Kuhn mesh: every mode an exact pair, listed whole), whose spectrum is
     # analytic (rate 2 at degree 1); without the septum the spectrum is that of the a x b guide
@@ -140,7 +140,7 @@ def test_an_interior_pec_septum():
 @needs_8b
 @pytest.mark.parametrize("k", [1, 2])
 def test_a_natural_wall_leaves_its_rim_free(k):
-    # catches (3, 9.2): natural= ignored (the half guide would be the a/2 x b PEC guide) or its rim constrained; the
+    # catches: natural= ignored (the half guide would be the a/2 x b PEC guide) or its rim constrained; the
     # half guide [0, a/2] with a magnetic wall at x = a/2 has the modes of the full guide with odd m
     a, b = 0.02, 0.011
     k0 = PM.k0_of(25e9)
@@ -167,11 +167,11 @@ def test_a_natural_wall_leaves_its_rim_free(k):
 
 
 # ======================================================================================
-# k0 (16.8, 17.6)
+# k0
 # ======================================================================================
 @needs_8b
 def test_k0_must_match_the_modes_relatively():
-    # catches (16.8, 17.6): a k0 check missing in one method (stale modes used silently), an absolute tolerance, a
+    # catches: a k0 check missing in one method (stale modes used silently), an absolute tolerance, a
     # comparison after the cast to a float32 port's dtype
     lp = _setup_loaded_port(k=1)
     port = lp.port
@@ -202,11 +202,11 @@ def test_k0_must_match_the_modes_relatively():
 
 
 # ======================================================================================
-# the port term (15.3, 15.4, 16.4, 17.4)
+# the port term
 # ======================================================================================
 def _my_port_matrix(lp, gamma_r):
     """My port term on the port's DOFs P (dense [p, p]) and its pieces: P = gamma_r T + B M B^T with C = T X zeroed
-    on the port's Dirichlet DOFs (17.4), and the oblique form gamma_r (I - Pi)^T T (I - Pi) + R N^-1 R^T."""
+    on the port's Dirichlet DOFs, and the oblique form gamma_r (I - Pi)^T T (I - Pi) + R N^-1 R^T."""
     tr = lp.trace
     idx = tr.idx
     X = lp.X[idx]
@@ -234,7 +234,7 @@ def _my_port_matrix(lp, gamma_r):
 @needs_8b
 @pytest.mark.parametrize("remainder", [0.0, "first", 0.3 + 2.0j])
 def test_apply_source_amplitudes_and_the_remainder(remainder):
-    # catches (15.3, 15.4, 16.4, 17.4): a port term that is not R N^-1 R^T (+ the oblique remainder), a remainder
+    # catches: a port term that is not R N^-1 R^T (+ the oblique remainder), a remainder
     # that does not vanish on the listed modes, C not zeroed on the port's Dirichlet DOFs in apply, "first" not the
     # Rayleigh admittance of mode 0, a source other than 2 R a, amplitudes other than N^-1 R^T E, a non-passive term
     lp = _setup_loaded_port(remainder=remainder)
@@ -283,7 +283,7 @@ def test_apply_source_amplitudes_and_the_remainder(remainder):
 
 
 # ======================================================================================
-# PortSystem (16.7, 17.5)
+# PortSystem
 # ======================================================================================
 def _two_ports(vol, mesh, k0, eps, k, K, remainder=0.0, K2=None, facets=("port1", "port2")):
     m1 = C.port_modes(mesh, facets[0], k0, eps=eps, n_modes=K, degree=k)
@@ -292,7 +292,7 @@ def _two_ports(vol, mesh, k0, eps, k, K, remainder=0.0, K2=None, facets=("port1"
 
 
 def _my_sparams(st, ports_modes, k0, remainders=(0.0, 0.0)):
-    """My explicit-operator solve for 8b ports given as (port, modes) with my projections."""
+    """My explicit-operator solve for numerical-mode ports given as (port, modes) with my projections."""
     entries, infos = [], []
     for (port, md), gr in zip(ports_modes, remainders):
         tr = PM.PortTrace(st.V, port.facets.cpu(), int(md.quadrature_order))
@@ -308,7 +308,7 @@ def _my_sparams(st, ports_modes, k0, remainders=(0.0, 0.0)):
 @needs_8b
 @pytest.mark.parametrize("k, n, K", [(1, 2, 7), (2, 2, 5)])
 def test_straight_loaded_guide_is_reciprocal_and_lossless(k, n, K):
-    # catches (15.3, 16.3, 16.7, 17.5): the bordered corner (-s^2 N), columns s r_k, sparameter norms (sqrt N, not
+    # catches: the bordered corner (-s^2 N), columns s r_k, sparameter norms (sqrt N, not
     # sqrt gamma), a split conjugate pair (degree 1 lists the complex pairs whole: K = 7), against my explicit solve;
     # reciprocity and unitarity of the propagating block to round-off (lossless)
     st = C.volume("straight-loaded-%d" % n, lambda: C.straight_loaded(n), k)
@@ -332,7 +332,7 @@ def test_straight_loaded_guide_is_reciprocal_and_lossless(k, n, K):
 
 @needs_8b
 def test_straight_rod_guide_with_a_backward_wave_is_lossless():
-    # catches (16.3, 17.3): a backward wave terminated with Im N < 0 (an active port: the propagating block is not
+    # catches: a backward wave terminated with Im N < 0 (an active port: the propagating block is not
     # unitary), a complex pair cut or mis-terminated; the rod guide of test_port_modes (modes 0, 3 forward, 4 backward,
     # 1-2 a complex pair), both ports listing modes 0..4
     from .test_port_modes import ROD
@@ -361,7 +361,7 @@ def test_straight_rod_guide_with_a_backward_wave_is_lossless():
 #: the E-plane step: port 1 on the empty side (TE10 only, 2 cm from the step: TE11 / TM11 decay by e^-5.6), port 2 on
 #: the loaded side listing LSM10, LSE01, LSM20, LSE11, LSM11 (LSE11 and LSM11 are barely evanescent and must be
 #: listed); degree 2 on 2n x n cells (degree-1 meshes put LSE11 / LSM11 into a complex pair near its exceptional
-#: point, where the 1e-10 biorthogonality check of 15.2 fails: reported)
+#: point, where the 1e-10 biorthogonality check fails)
 STEP = dict(L1=0.02, L2=0.015, K1=1, K2=5)
 
 
@@ -384,7 +384,7 @@ def _step_system(n, k=2, mixed=False):
 
 @needs_8b
 def test_the_e_plane_step_against_my_mode_matching():
-    # catches (15.3, 16.11, 17.8): anything that makes the hybrid port term wrong at O(1) (g -> gamma e, r without
+    # catches: anything that makes the hybrid port term wrong at O(1) (g -> gamma e, r without
     # e_z, Loewdin on the modes, the extra 1/lambda in e_z, sqrt(gamma) norms): the step's S11 (TE10), S21 (TE10 ->
     # LSM10, up to the sign of the mode profiles) and S22 (LSM10) against my mode matching, converging with h;
     # reciprocity and unitarity to round-off
@@ -404,18 +404,19 @@ def test_the_e_plane_step_against_my_mode_matching():
             PM.unitarity_defect(Sp, prop)))
         assert np.abs(Sp - Sp.T).max() <= 1e-11 and PM.unitarity_defect(Sp, prop) <= 1e-11
     errs = np.array(errs)
-    # job 4095826: n = 2: 4.0e-3 1.5e-2 1.3e-2; n = 4: 5.9e-4 4.0e-4 4.0e-4 (my mode matching: 3e-6)
+    # measured: n = 2: 4.0e-3 1.5e-2 1.3e-2; n = 4: 5.9e-4 4.0e-4 4.0e-4 (my mode matching: 3e-6)
     assert (errs[1] < 0.5 * errs[0]).all()
     assert errs[1].max() <= 1.5e-3
 
 
 @needs_8b
 def test_mixed_8a_and_8b_ports():
-    # catches (16.7, 17.5): per-port corner blocks and norms in one system (8a: diagonal corner, norms gamma; 8b:
-    # norms N): reciprocity and unitarity to round-off, against my explicit solve with my 8a and 8b references, and
-    # close to the all-8b system (the 8a port's TE10 is the projected analytic profile: O(h^{2k}) apart)
+    # catches: per-port corner blocks and norms in one system (analytic profiles: diagonal corner, norms gamma;
+    # numerical modes: norms N): reciprocity and unitarity to round-off, against my explicit solve with my two
+    # references, and close to the all-numerical system (the analytic port's TE10 is the projected analytic profile:
+    # O(h^{2k}) apart)
     st, system, Sp, prop, (p1, _), (p2, m2) = _step_system(2, mixed=True)
-    print("[measure] mixed 8a / 8b: reciprocity %.1e, unitarity %.1e" % (np.abs(Sp - Sp.T).max(),
+    print("[measure] mixed analytic / numerical: reciprocity %.1e, unitarity %.1e" % (np.abs(Sp - Sp.T).max(),
                                                                         PM.unitarity_defect(Sp, prop)))
     assert np.abs(Sp - Sp.T).max() <= 1e-11 and PM.unitarity_defect(Sp, prop) <= 1e-11
     f1 = PM.side_facets(st.mesh, "port1")
@@ -432,16 +433,16 @@ def test_mixed_8a_and_8b_ports():
     _, _, S8b, _, _, _ = _step_system(2)
     j = 1
     d = max(abs(Sp[0, 0] - S8b[0, 0]), abs(abs(Sp[j, 0]) - abs(S8b[j, 0])), abs(Sp[j, j] - S8b[j, j]))
-    print("[measure] mixed vs all-8b: %.2e" % d)
-    assert d <= 1e-3                                                    # job 4095780: 6.7e-5
+    print("[measure] mixed vs all-numerical: %.2e" % d)
+    assert d <= 1e-3                                                    # measured: 6.7e-5
 
 
 @needs_8b
 @pytest.mark.parametrize("remainder", ["first", 0.3 + 2.0j])
 def test_a_nonzero_remainder_in_the_system(remainder):
-    # catches (15.4, 16.4, 17.4, 17.5): the 2K border (columns gamma_r C, R; corner [[N + gamma_r G, N], [N, 0]],
+    # catches: the 2K border (columns gamma_r C, R; corner [[N + gamma_r G, N], [N, 0]],
     # equilibrated), a diagonal corner instead of the block, border entries; against my explicit oblique-projection
-    # solve; the passivity identity of 16.4 for lossless real modes
+    # solve; the passivity identity for lossless real modes
     k, n, K = 2, 2, 3
     st = C.volume("straight-loaded-%d" % n, lambda: C.straight_loaded(n), k)
     p1, p2, m1, m2 = _two_ports(st.vol, st.mesh, C.LK0, st.eps, k, K, remainder=remainder)
@@ -462,7 +463,7 @@ def test_a_nonzero_remainder_in_the_system(remainder):
     assert np.abs(Sp - Sp.T).max() <= 1e-11
     prop = system.propagating(C.LK0).cpu().numpy()
     assert prop.all()
-    # 16.4: 1 - sum_q |S_qp|^2 = sum_q Im(gamma_r,q) ||E_q - X_q t_q||_T^2 / (Im N_p) for unit drive p
+    # 1 - sum_q |S_qp|^2 = sum_q Im(gamma_r,q) ||E_q - X_q t_q||_T^2 / (Im N_p) for unit drive p
     for p in range(2 * K):
         loss = 1 - float((np.abs(Sp[:, p]) ** 2).sum())
         rhs = 0.0
@@ -480,7 +481,7 @@ def test_a_nonzero_remainder_in_the_system(remainder):
 @needs_8b
 @pytest.mark.parametrize("remainder", ["first", 0.3 + 2.0j, "zero-tensor"])
 def test_the_bordered_matrix_has_the_port_term_as_schur_complement(remainder):
-    # catches (15.4, 16.4, 17.4, 17.5): a corner other than [[N + gamma_r G, N], [N, 0]] (diagonal G, a wrong
+    # catches: a corner other than [[N + gamma_r G, N], [N, 0]] (diagonal G, a wrong
     # equilibration that breaks the identity), the corner singular at gamma_r = 0 (a 0-d tensor remainder 0 uses the
     # 2K form), apply not equal to the Schur complement of the bordered matrix
     k, n, K = 1, 2, 3
@@ -505,11 +506,11 @@ def test_the_bordered_matrix_has_the_port_term_as_schur_complement(remainder):
 
 
 # ======================================================================================
-# sweeps: set_modes, the layout, a crossing at the truncation (15.7, 16.6, 16.8)
+# sweeps: set_modes, the layout, a crossing at the truncation
 # ======================================================================================
 @needs_8b
 def test_a_sweep_with_set_modes_keeps_one_condenser():
-    # catches (15.7, 16.7, 16.8): set_modes changing the border layout (a Condenser built at the first frequency
+    # catches: set_modes changing the border layout (a Condenser built at the first frequency
     # refuses later matrices), stale columns or norms after set_modes, a generation not bumped
     from tensormesh import Condenser
     k, n, K = 1, 2, 3
@@ -536,7 +537,7 @@ def test_a_sweep_with_set_modes_keeps_one_condenser():
 
 #: the square guide (2 cm, 8 x 8 cells, degree 1) with a dielectric corner block eps_r = 4 in x, y < a/2 (symmetric
 #: under x <-> y like the Kuhn mesh): modes 2 and 3 cross exactly at K0_CROSS (my dense reference: relative gap
-#: 5.9e-11 there, 1.2e-3 at +-1 %, job 4095737); n_modes = 3 lands on the crossing
+#: 5.9e-11 there, 1.2e-3 at +-1 %); n_modes = 3 lands on the crossing
 K0_CROSS = 438.6146258336667
 
 
@@ -549,7 +550,7 @@ def _cross_layer():
 
 @needs_8b
 def test_a_crossing_at_the_truncation_changes_the_count_and_set_modes_refuses():
-    # catches (16.6): padding or silently cutting at a crossing, set_modes accepting another count, an error that
+    # catches: padding or silently cutting at a crossing, set_modes accepting another count, an error that
     # does not name the frequency (k0) and the remedy (n_modes); set_modes type errors and rollback
     mesh, eps = _cross_layer()
     facets = PM.side_facets(mesh, "port1")

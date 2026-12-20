@@ -31,7 +31,7 @@ CPU = torch.device("cpu")
 # ---------------------------------------------------------------------------
 # arguments
 # ---------------------------------------------------------------------------
-#: the highest order of tetrahedra for which ``Tetrahedron.get_basis`` gives the reference nodes (8.7, 9.4)
+#: the highest order of tetrahedra for which ``Tetrahedron.get_basis`` gives the reference nodes
 MAX_TETRAHEDRON_ORDER = 4
 
 
@@ -185,8 +185,8 @@ def point_map(image, n_points: int, device) -> torch.Tensor:
 def simplex_cell(mesh, method: str):
     """The cell class and order of a mesh of triangles or tetrahedra of one type, else ``NotImplementedError``.
 
-    Tetrahedra of order 5 and above are rejected too: ``Tetrahedron.get_basis`` gives no reference nodes for them
-    (8.7), and the translation check of the glued facets reads the nodes there (9.4).
+    Tetrahedra of order 5 and above are rejected too: ``Tetrahedron.get_basis`` gives no reference nodes for them,
+    and the translation check of the glued facets reads the nodes there.
     """
     element_type = mesh.default_element_type
     cell = None

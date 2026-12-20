@@ -51,7 +51,8 @@ def test_reference_liftings_of_continuous_data_vanish(name):
     close(ref["L"], torch.zeros_like(ref["L"]), rtol=0, atol=1e-12, what="L of continuous data")
 
 
-# the dense residual of continuous P1 data equals sum_f int_f [G . n] {phi_i} (3.3.1 without liftings)
+# the dense residual of continuous P1 data equals sum_f int_f [G . n] {phi_i} (the consistency identity without
+# liftings)
 @pytest.mark.parametrize("name", ["small-tri", "hand2", "small-tet"])
 def test_reference_residual_of_continuous_p1_data(name):
     m = V.hand_mesh(2) if name == "hand2" else R.fixture(name)

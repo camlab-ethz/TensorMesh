@@ -344,9 +344,9 @@ def _glue(raw, perm, keep, facet_cells, facet_sorted_local, interior, vertex_g2l
     glued = (raw_m != raw_p).any(dim=1)
     periodic = ids[glued]
     cm, cp, lm, lp, raw_m, raw_p = (t[glued] for t in (cm, cp, lm, lp, raw_m, raw_p))
-    _check_vertex_gluing(raw_m, raw_p, vertex_g2l, vertices)                  # T4a
+    _check_vertex_gluing(raw_m, raw_p, vertex_g2l, vertices)
     if edge_data is not None:
-        _check_edge_gluing(cm, cp, lm, lp, *edge_data)                       # T4b
+        _check_edge_gluing(cm, cp, lm, lp, *edge_data)
     return periodic
 
 
@@ -710,13 +710,13 @@ class MeshEntities(nn.Module):
             # that the classes allow it; from here on "vertex id" reads "representative"
             raw = corners
             image = _check_image(image, n_points, device)
-            _check_classes(image, used)                                       # C0
+            _check_classes(image, used)
             corners = image[raw]
             sorted_corners, perm = torch.sort(corners, dim=1)
-            _check_cells(raw, corners, sorted_corners)                        # P1
+            _check_cells(raw, corners, sorted_corners)
             raw_lo, raw_hi, cell_raw_edges = _raw_edges(raw, local_edge, n_points)
-            _check_stars(raw_lo, raw_hi, image, n_points)                     # P2
-            if dim == 2:                                                      # the edges of T4b only
+            _check_stars(raw_lo, raw_hi, image, n_points)
+            if dim == 2:                                                      # only the 3-D edge check reads them
                 del raw_lo, raw_hi, cell_raw_edges
             is_vertex = torch.zeros(n_points, dtype=torch.bool, device=device)
             is_vertex[corners.reshape(-1)] = True
@@ -816,7 +816,7 @@ class MeshEntities(nn.Module):
             # the glued facets, and the checks that the identification is the one they generate
             edge_data = (raw_lo, raw_hi, cell_raw_edges, local_edge, cell_edges, edges) if dim == 3 else None
             periodic_facets = _glue(raw, perm, keep, facet_cells, facet_sorted_local, interior, vertex_g2l,
-                                    vertices, edge_data)                      # T4a, T4b
+                                    vertices, edge_data)
             del raw, edge_data
         del perm
 

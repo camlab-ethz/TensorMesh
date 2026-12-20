@@ -1,17 +1,16 @@
 """Tests of ``TraceEvaluator`` (``V.trace``): geometry, one-sided values, bases, errors.
 
-Specification: the second half of section 3.4 of the foundation design (draft 5, with the
-rulings added to 3.4), and sections 3.1 to 3.3 for the conventions it uses; from section 6 the
-tests that need the trace evaluator: 9b (the RT half, and the 2-D N1curl half "from the trace
-quantities"), 11 (first half), 12, 14 (trace parts), 17 and 18 (trace parts), 20, 21, 22a, 22
-and 23, plus the facet arguments of 3.4 (any order, repeats, interior and boundary mixed, an
-empty set) and its error cases. The state of the evaluator (casts, caches, the points buffer,
+Covered: matching points, facet weights and measures; normals, orientation and the divergence
+theorem; continuity across interior facets; one-sided traces of fields that jump; derivatives on
+the facets; ``tr.basis``; batches, complex DOF vectors and derivatives; interpolation on curved
+meshes through the trace quantities; the facet arguments (any order, repeats, interior and
+boundary mixed, an empty set) and the error cases. The state of the evaluator (casts, caches, the points buffer,
 inference mode, devices, the sharing rule) is in test_trace_state.py.
 
 Every expected value comes from ``_reference.py``: the facet's own nodes (points, canonical
 tangents and normal, measure), my own geometry and mapped reference bases at the matching
-points that I compute from facet_embed and EMBEDS, my own quadrature -- or, where section 6
-asks for it, from V.tabulate, V.interpolate and the cell evaluator; never from the trace.
+points that I compute from facet_embed and EMBEDS, my own quadrature -- or, where a test
+says so, from V.tabulate, V.interpolate and the cell evaluator; never from the trace.
 
 Skipped as a whole while tensormesh.space does not exist; every test skips with "feature not
 implemented yet" while V.trace raises NotImplementedError (R.get_trace).
@@ -70,11 +69,11 @@ def at(g, x):
 # the object, its attributes, defaults and parameter names
 # ======================================================================================
 # catches: V.trace returning something other than a TraceEvaluator nn.Module, a trace that
-# defines forward (3.4: neither evaluator does), attributes of 3.4 missing or of the wrong dtype
+# defines forward (neither evaluator does), attributes missing or of the wrong dtype
 # or shape (facets long [F] as given, is_interior bool [F], x [F, Qf, D], FxW [F, Qf], normal
 # [F, Qf, D], orientation [F] in the points dtype), a default quadrature order other than
-# max(2, 2 k) (the facet rules of these orders have positive weights), the parameter names of 3.4 (facets, quadrature_order, side, index) not accepted as keywords, a
-# per-call points= argument (3.4: there is none; x and FxW must belong to the values' geometry)
+# max(2, 2 k) (the facet rules of these orders have positive weights), the parameter names (facets, quadrature_order, side, index) not accepted as keywords, a
+# per-call points= argument (there is none; x and FxW must belong to the values' geometry)
 @pytest.mark.parametrize("name, family, degree", [("tri", "N1curl", 1), ("tet10c", "RT", 1),
                                                   ("gen-tri6c", "Lagrange", 2), ("tet", "DG", 1)])
 def test_trace_object_attributes_and_defaults(name, family, degree):
@@ -104,14 +103,14 @@ def test_trace_object_attributes_and_defaults(name, family, degree):
     full = tr.basis("plus")
     for key, val in tr.basis(side="plus", index=sel).items():
         close(val, full[key][sel], what="basis(side=..., index=...) %s" % key)
-    with pytest.raises(TypeError):            # 3.4: "There is no per-call points= argument"
+    with pytest.raises(TypeError):            # "There is no per-call points= argument"
         tr.value(u, "minus", points=mesh.points)
 
 
 # ======================================================================================
-# test 20: matching points, facet weights and measures
+# matching points, facet weights and measures
 # ======================================================================================
-# catches (test 20): points that do not match on the two sides -- reference coordinates in the
+# catches: points that do not match on the two sides -- reference coordinates in the
 # cell's own local facet order (that of Transformation's facet tables) instead of
 # EMBEDS[facet_embed], on one side or on both; straight chords on curved facets; a boundary
 # facet's point mixed with an absent plus cell read with index -1 (the last cell): tr.x is
@@ -132,7 +131,7 @@ def test_trace_points_match_on_both_sides(name, order):
                   what="coordinate fields on the %s side, order %d" % (side, order))
 
 
-# catches (test 20, 3.4 as amended: "FxW carries the sign of the quadrature weight"): facet weights
+# catches (the rule "FxW carries the sign of the quadrature weight"): facet weights
 # without the reference-facet measure (Nanson's formula with a unit reference normal is short by
 # sqrt(2) / sqrt(3) on the facet opposite local vertex 0), a straight-facet formula on curved
 # facets, weights without w_q, of another rule, or made positive (|w_q|) for rules with negative
@@ -163,9 +162,9 @@ def test_facet_weights_and_measures(name):
 
 
 # ======================================================================================
-# test 21: normals, orientation, divergence theorem
+# normals, orientation, divergence theorem
 # ======================================================================================
-# catches (test 21): normals that are inward for left-handed minus cells (a factor sign(det J_K),
+# catches: normals that are inward for left-handed minus cells (a factor sign(det J_K),
 # or N_c oriented by the parity of the cell permutation alone), normals taken from the plus cell,
 # not unit, not normal to curved facets, and weights or normals that do not close a cell:
 # tr.normal is +-N_c / |N_c| pointing out of the minus cell (outward on the boundary), and the
@@ -189,7 +188,7 @@ def test_normals_point_out_of_the_minus_cell_and_close_every_cell(name):
           what="sum over the facets of each cell of the outward int n dS")
 
 
-# catches (test 21): tr.orientation constant +1, of the opposite sign, read from the plus cell, or
+# catches: tr.orientation constant +1, of the opposite sign, read from the plus cell, or
 # not in the points dtype: it equals sign(tr.normal . N_c) with my N_c from the facet's own nodes
 # (a sign constant along the facet), and my reference; both values occur
 @pytest.mark.parametrize("name", R.MAIN)
@@ -209,7 +208,7 @@ def test_orientation_is_the_sign_of_normal_dot_canonical_normal(name):
     assert set(o.cpu().tolist()) == {-1.0, 1.0}, "control: both orientations occur on the fixture"
 
 
-# catches (test 21): tr.orientation (or the geometry) cached at construction and not recomputed
+# catches: tr.orientation (or the geometry) cached at construction and not recomputed
 # after update_points: with points reflected through a coordinate plane every orientation flips
 # (N_c is reflected and negated, the outward normal only reflected) and x, the normals and the
 # weights follow the reflected geometry; update_points back restores them
@@ -256,7 +255,7 @@ def _one_sided_fluxes(ent, V, U, order, value_of):
     return out
 
 
-# catches (test 21): one-sided RT values with |det J~| (their normal component then changes sign
+# catches: one-sided RT values with |det J~| (their normal component then changes sign
 # with det J~), normals or weights of the wrong sign or size, plus-side values gathered with the
 # minus cell's DOFs or mapped with its Jacobian (both change the normal flux): for every cell,
 # int_K div v (cell evaluator) equals the sum over its facets of int v_K . n_K (trace values of the
@@ -275,7 +274,7 @@ def test_divergence_theorem_for_rt_fields(name):
     close(_per_cell_boundary_flux(ent, fm, fp), inside, what="int_K div v = int_dK v . n")
 
 
-# catches (test 21): for identity-mapped fields (P1 to P3 one-sided values), plus-side values
+# catches: for identity-mapped fields (P1 to P3 one-sided values), plus-side values
 # gathered with the minus cell's DOFs, normals or weights of the wrong sign or size: for random
 # Lagrange vector fields v = (u_1, ..., u_D), int_K div v (cell evaluator, sum_i of the gradients)
 # equals the boundary flux from the trace values, with rules of order degree + 2, exact for both
@@ -299,9 +298,9 @@ def test_divergence_theorem_for_lagrange_vector_fields(name, degree):
 
 
 # ======================================================================================
-# tests 11, 12, 14: continuity across interior facets, from the two sides of the trace
+# continuity across interior facets, from the two sides of the trace
 # ======================================================================================
-# catches (test 11, first half): tangential traces of N1curl that jump -- per-cell orientation,
+# catches: tangential traces of N1curl that jump -- per-cell orientation,
 # matching points in different orders on the two sides, the plus side mapped with the minus
 # cell's Jacobian, a transposed or straight Jacobian on curved cells: on every interior facet
 # (listed in a random order with repeats) the components of tr.value(u, "minus") and
@@ -324,7 +323,7 @@ def test_n1curl_tangential_continuity_through_the_trace(name):
     close(tangential(vm), tangential(vp), what="(I - n n^T) v")
 
 
-# catches (test 12): normal traces of RT that jump -- the outward-normal RT convention, |det J~|
+# catches: normal traces of RT that jump -- the outward-normal RT convention, |det J~|
 # instead of det J~, flat normals or straight Jacobians on curved facets, points in different
 # orders on the two sides: (tr.value(u, "minus") - tr.value(u, "plus")) . tr.normal vanishes on
 # every interior facet (and . N_c from the facet's own nodes)
@@ -346,8 +345,8 @@ def test_rt_normal_continuity_through_the_trace(name):
 CUSTOM_MESHES = ["tri", "gen-tri", "tri6c", "tet", "gen-tet", "tet10c"]
 
 
-# catches (test 14): the identity map in the sorted frame done wrong in the trace -- sorted-frame
-# tables indexed by facet_embed instead of facet_sorted_local (review round 1, finding 1), eta at
+# catches: the identity map in the sorted frame done wrong in the trace -- sorted-frame
+# tables indexed by facet_embed instead of facet_sorted_local, eta at
 # sigma(xi) or xi, a gradient without D sigma^{-T} or with the transposed Jacobian; edge DOFs under
 # reversal and face DOFs under every orientation: on straight meshes the interpolants of degree-4
 # polynomials are exact in tr.value and tr.grad on both sides (all facets on the minus side), and
@@ -375,9 +374,9 @@ def test_custom_family_traces(name):
 
 
 # ======================================================================================
-# test 22a: one-sided traces of fields that jump
+# one-sided traces of fields that jump
 # ======================================================================================
-# catches (test 22a): the plus side evaluated with the minus cell's data (cell, DOFs, embedding,
+# catches: the plus side evaluated with the minus cell's data (cell, DOFs, embedding,
 # Jacobian), the two sides swapped, boundary facets read from a wrong cell: DG of degrees 1 and 2
 # with DOFs set cell by cell from different polynomials (through the nodal property) -- tr.value
 # and tr.grad on each side are the polynomial of the cell on that side (physical polynomials at
@@ -411,7 +410,7 @@ def test_dg_one_sided_traces_of_jumping_fields(name, degree):
             close(tr.grad(u, side), grad, what="DG%d gradient, %s side" % (degree, side))
 
 
-# catches (test 22a): for random P1, N1curl and RT fields, a one-sided value that is right only in
+# catches: for random P1, N1curl and RT fields, a one-sided value that is right only in
 # its continuous component (the plus side with the minus cell's data, its Jacobian or its DOFs):
 # the full one-sided value and derivative equal the cell-wise field of the cell on that side,
 # reconstructed from V.tabulate of that cell at my matching points, on both sides; boundary facets
@@ -435,9 +434,9 @@ def test_one_sided_traces_equal_the_cell_fields(name, family):
 
 
 # ======================================================================================
-# test 22: derivatives on the facets
+# derivatives on the facets
 # ======================================================================================
-# catches (test 22): a transposed Jacobian in tr.grad (the fixtures are sheared and rotated), a
+# catches: a transposed Jacobian in tr.grad (the fixtures are sheared and rotated), a
 # gradient of the other cell or at other points: for Lagrange spaces (mesh order and other
 # degrees) on straight meshes, the interpolant of a polynomial of the space's degree has the
 # exact value and gradient on both sides, at tr.x
@@ -456,7 +455,7 @@ def test_lagrange_trace_gradients_are_exact(name, degree):
             close(tr.grad(u, side), at(p.grad, x), what="P%d gradient, %s side" % (degree, side))
 
 
-# catches (test 22): a P1 gradient of the wrong cell or with the wrong map on one side (straight
+# catches: a P1 gradient of the wrong cell or with the wrong map on one side (straight
 # and curved): the tangential derivatives along my canonical tangents agree from both sides of
 # every interior facet; control: the normal derivative jumps (else the two sides could be one)
 @pytest.mark.parametrize("name", R.MAIN)
@@ -475,7 +474,7 @@ def test_p1_tangential_gradient_is_continuous(name):
         "the normal derivative of a random P1 field must jump: the two sides look identical"
 
 
-# catches (test 22): tr.curl / tr.div of the wrong cell, with |det| or a transposed Jacobian, or
+# catches: tr.curl / tr.div of the wrong cell, with |det| or a transposed Jacobian, or
 # without the 1 / det J~ factor: for lowest-order fields they equal ev.curl / ev.div of the cell on
 # that side (cell-wise constant on straight meshes) and, on curved meshes, the field of that cell
 # from V.tabulate at my matching points
@@ -503,7 +502,7 @@ def test_trace_curl_and_div_of_lowest_order_fields(name, family):
 
 
 # ======================================================================================
-# test 23: tr.basis
+# tr.basis
 # ======================================================================================
 BASIS_CASES = [  # (name, family, degree, quadrature order); Qf = nb where marked
     ("tri", "Lagrange", 1, 4),         # Qf = nb = 3: a swapped (Qf, nb) axis order keeps the shape
@@ -517,7 +516,7 @@ BASIS_CASES = [  # (name, family, degree, quadrature order); Qf = nb where marke
 SQUARE = {("tri", "Lagrange", 1, 4), ("tri6c", "N1curl", 1, 4), ("tet", "RT", 1, 3), ("tet10c", "Lagrange", 1, 3)}
 
 
-# catches (test 23): tr.basis with the wrong keys or shapes, a wrong axis order (also where
+# catches: tr.basis with the wrong keys or shapes, a wrong axis order (also where
 # Qf = nb, so that the shape does not show it), a missing map (reference tables: no J~^{-T},
 # J~ / det J~ or J_K^{-T}), the plus side's tables from the minus cell; tr.value / the derivative
 # that are not the contraction of tr.basis(side) with u gathered through tr.cell_dofs(side) (which
@@ -560,7 +559,7 @@ def test_trace_basis_shapes_contraction_and_rows(name, family, degree, order):
                 close(part[key], b[key][index], what="basis(%r, %s)[%r]" % (side, index, key))
 
 
-# catches (3.4 as amended: tr.cells(side), tr.cell_dofs(side)): cells or DOFs of the other side, of
+# catches (tr.cells(side), tr.cell_dofs(side)): cells or DOFs of the other side, of
 # sorted or de-duplicated facets instead of the given ones, of another dtype or shape, not on the
 # evaluator's device, or no ValueError for the plus side of a trace with a boundary facet or for an
 # invalid side: tr.cells(side) = facet_cells[facets, side] and tr.cell_dofs(side) = V.cell_dofs of
@@ -592,7 +591,7 @@ def test_trace_cells_and_cell_dofs(name, family, degree):
                     call()
 
 
-# catches (3.4 as amended: tr.cell_dofs "for scattering"): local functions and DOFs that do not
+# catches (tr.cell_dofs "for scattering"): local functions and DOFs that do not
 # correspond (another order of the local functions, the other side's DOFs, positions instead of
 # repeats): scattering w-weighted tr.basis(side) through tr.cell_dofs(side) with index_add -- an
 # assembled vector -- equals the gradient with respect to u of sum w tr.value(u, side) (autograd),
@@ -617,7 +616,7 @@ def test_scattering_the_trace_basis_through_cell_dofs(name, family, degree):
             close(assembled, ur.grad, what="scattered tr.basis(%r)[%r] vs d/du sum w %s" % (side, key, key))
 
 
-# catches (3.4 as amended: basis(..., derivative=False) for both evaluators): the derivative table
+# catches (basis(..., derivative=False) for both evaluators): the derivative table
 # returned anyway, or a value table that differs from the default call's, with and without index
 @pytest.mark.parametrize("kind", ["trace", "cell"])
 @pytest.mark.parametrize("name, family, degree", [("tri6c", "N1curl", 1), ("tet10c", "RT", 1), ("tet", "Lagrange", 2),
@@ -646,7 +645,7 @@ ERROR_CASES = [("tri", "N1curl", 1), ("tri6c", "Lagrange", 2), ("tet", "RT", 1),
                ("gen-tet", "N1curl", 1)]
 
 
-# catches (test 23, 3.4): a trace over interior and boundary facets mixed that fails on the minus
+# catches: a trace over interior and boundary facets mixed that fails on the minus
 # side, or whose plus side does not raise ValueError but reads the absent cell (index -1 is the last
 # cell in PyTorch): value, derivative and basis of the plus side raise; is_interior per position
 @pytest.mark.parametrize("name, family, degree", ERROR_CASES)
@@ -673,10 +672,10 @@ def test_mixed_traces_work_on_the_minus_side_and_raise_on_the_plus_side(name, fa
             pytest.fail("plus side %s of a trace with boundary facets did not raise" % what)
 
 
-# catches (3.4, literal reading of "side='plus' raises ValueError if tr contains a boundary
+# catches (literal reading of "side='plus' raises ValueError if tr contains a boundary
 # facet"): tr.basis("plus", index) of a mixed trace accepted because the selected positions are
 # interior ones. A separate test: an implementation that checks only the selected rows is wrong
-# by the letter of 3.4 but reads no -1 table
+# by the letter of that rule but reads no -1 table
 @pytest.mark.parametrize("name, family, degree", ERROR_CASES[:3])
 def test_plus_basis_of_interior_positions_of_a_mixed_trace_raises(name, family, degree):
     ent = R.fixture(name).entities
@@ -688,7 +687,7 @@ def test_plus_basis_of_interior_positions_of_a_mixed_trace_raises(name, family, 
         tr.basis("plus", only_interior)
 
 
-# catches (test 23, 3.4): a side other than "minus" / "plus" accepted (a misspelling, another
+# catches: a side other than "minus" / "plus" accepted (a misspelling, another
 # case, an index, None), or rejected with another error type; a derivative the family does not
 # have that does not raise ValueError on either side, or the one it has that is missing
 @pytest.mark.parametrize("name, family, degree", ERROR_CASES)
@@ -712,7 +711,7 @@ def test_invalid_sides_and_missing_derivatives_raise(name, family, degree):
                     getattr(tr, d)(u, side)
 
 
-# catches (3.4): positions of tr.basis out of range accepted or wrapped around (negative ones
+# catches: positions of tr.basis out of range accepted or wrapped around (negative ones
 # included: IndexError), boolean or floating indices accepted as masks or truncated, also when
 # they are empty -- the dtype decides (TypeError)
 @pytest.mark.parametrize("name, family, degree", ERROR_CASES)
@@ -732,7 +731,7 @@ def test_trace_basis_index_errors(name, family, degree):
                 pytest.fail("basis(%r, %s %s) accepted" % (side, bad.dtype, tuple(bad.shape)))
 
 
-# catches (3.4): update_points of a trace accepting integer, boolean or complex points (TypeError:
+# catches: update_points of a trace accepting integer, boolean or complex points (TypeError:
 # not a floating tensor) or points of the wrong shape (ValueError: another number of points or of
 # coordinates, flattened, batched)
 @pytest.mark.parametrize("name, family", [("small-tri6c", "N1curl"), ("small-tet10c", "RT"), ("small-tet", "Lagrange")])
@@ -764,7 +763,7 @@ def test_trace_rejects_invalid_quadrature_orders(name):
             pytest.fail("quadrature_order=%r accepted" % (bad,))
 
 
-# catches (reading, by the rule of 3.3 for the degree: "a bool counts as not an integer"):
+# catches (reading, by the rule for the degree: "a bool counts as not an integer"):
 # quadrature_order=True taken as 1. The quadrature module rejects bools, but Element.get_quadrature
 # is an lru_cache: True == 1 with the same hash, so once order 1 is cached, get_quadrature(True)
 # returns the cached rule without reaching the check -- an implementation must validate the order
@@ -782,7 +781,7 @@ def test_trace_rejects_a_bool_quadrature_order(name):
             pytest.fail("quadrature_order=%r accepted" % (bad,))
 
 
-# catches (3.4: u is [..., n_dofs]): u whose last dimension is not n_dofs (one DOF short or too
+# catches (u is [..., n_dofs]): u whose last dimension is not n_dofs (one DOF short or too
 # many, the DOF axis first, a scalar) accepted -- gathered silently or wrapped -- instead of
 # raising ValueError, on both sides, for the value and the derivative
 @pytest.mark.parametrize("name, family, degree", ERROR_CASES)
@@ -802,9 +801,9 @@ def test_trace_rejects_u_of_a_wrong_shape(name, family, degree):
 
 
 # ======================================================================================
-# test 17: batches and complex DOF vectors
+# batches and complex DOF vectors
 # ======================================================================================
-# catches (test 17): leading batch dimensions of u mishandled (broadcast against the facets, one
+# catches: leading batch dimensions of u mishandled (broadcast against the facets, one
 # batch dimension only), complex u whose imaginary part is dropped or mixed in, on both sides
 @pytest.mark.parametrize("name, family, degree", [("tri6c", "N1curl", 1), ("tri", "RT", 1), ("tri6c", "Lagrange", 2),
                                                   ("tet10c", "N1curl", 1), ("tet10c", "RT", 1), ("tet", "DG", 1)])
@@ -832,7 +831,7 @@ def test_trace_batched_and_complex_dofs(name, family, degree):
 
 
 # ======================================================================================
-# test 18: derivatives with respect to u and to the points
+# derivatives with respect to u and to the points
 # ======================================================================================
 FD_CASES = [(n, f) for n in ("small-tri", "small-tri6c", "small-tet", "small-tet10c") for f in ("N1curl", "RT", "Lagrange")]
 
@@ -844,7 +843,7 @@ def _fd_space(name, family):
     return mesh, api("FunctionSpace")(mesh, family=family, degree=degree), degree
 
 
-# catches (test 18): wrong or missing derivatives of tr.value (both sides), the derivative, tr.FxW,
+# catches: wrong or missing derivatives of tr.value (both sides), the derivative, tr.FxW,
 # tr.normal and tr.x with respect to the points (geometry cached across update_points, detached
 # Jacobians, determinants or normalisations) and with respect to u, against central differences
 # along random directions
@@ -883,7 +882,7 @@ def test_trace_gradients_match_finite_differences(name, family):
             assert abs(float(fd) - float(ad)) <= tol, "d/d%s: autograd %.12e, finite differences %.12e" % (what, ad, fd)
 
 
-# catches (test 18): geometry cached while the points require grad, so that a second backward
+# catches: geometry cached while the points require grad, so that a second backward
 # through a new expression fails ("backward through the graph a second time") or differs
 @pytest.mark.parametrize("name, family", FD_CASES)
 def test_trace_second_backward_with_points_that_require_grad(name, family):
@@ -903,7 +902,7 @@ def test_trace_second_backward_with_points_that_require_grad(name, family):
     close(p.grad, first, what="second backward")
 
 
-# catches (test 18): update_points with points that do not require grad leaving the geometry,
+# catches: update_points with points that do not require grad leaving the geometry,
 # the orientation or the values of the old points: the results equal those of a trace built from
 # scratch on a mesh with those points, and x and the derivative (which depend on the geometry for
 # every family; Lagrange values do not) differ from those before
@@ -929,7 +928,7 @@ def test_trace_update_points_changes_the_results(name, family):
 
 
 # ======================================================================================
-# test 9b: interpolation on curved meshes, through the trace quantities
+# interpolation on curved meshes, through the trace quantities
 # ======================================================================================
 def smooth_vector_field(D):
     """A smooth non-polynomial vector field, in the dtype of x."""
@@ -955,7 +954,7 @@ def trace_circulation(tr, g):
     return tr.orientation * ((at(g, tr.x) * t).sum(-1) * tr.FxW).sum(-1)
 
 
-# catches (test 9b): interpolation or traces that use straight facets on curved meshes, a trace
+# catches: interpolation or traces that use straight facets on curved meshes, a trace
 # whose points, normals, weights or orientation do not belong to the curved facet: with the same
 # quadrature on both sides (an RT family registered by the test whose flux functional uses the
 # trace's own facet rule) the DOF of every facet equals tr.orientation * sum_q (g(tr.x) .
@@ -982,7 +981,7 @@ def test_rt_dofs_are_trace_fluxes(name):
           what="shipped RT DOFs vs exact trace fluxes")
 
 
-# catches (test 9b, 2-D N1curl "also from the trace quantities"): the same errors for edge
+# catches (2-D N1curl "also from the trace quantities"): the same errors for edge
 # circulations: with the same rule on both sides (an N1curl family whose circulation uses the
 # trace's own facet rule) every DOF equals the circulation from tr.x, tr.normal, FxW and
 # tr.orientation for a smooth g; for the shipped N1curl with a linear g and the order-4 rule
@@ -1007,7 +1006,7 @@ def test_n1curl_dofs_are_trace_circulations_in_2d(name):
 # ======================================================================================
 # facet arguments: any order, repeats, an empty set, a mesh without cells, ids out of range
 # ======================================================================================
-# catches (3.4): facets sorted or made unique, results by global facet id instead of by position,
+# catches: facets sorted or made unique, results by global facet id instead of by position,
 # is_interior wrong for repeats or mixed lists, a plus side that depends on the order: tr.facets is
 # the given list; every per-facet quantity at position i is that of facets[i] (my reference, and
 # the trace over all facets in order); both sides of a shuffled interior list with repeats
@@ -1060,7 +1059,7 @@ def _check_empty(tr, V, D):
     assert u.grad is not None and tuple(u.grad.shape) == tuple(u.shape) and not bool(u.grad.abs().sum() > 0)
 
 
-# catches (3.4): an empty facet set that fails (empty reshapes, max of an empty tensor), gives the
+# catches: an empty facet set that fails (empty reshapes, max of an empty tensor), gives the
 # wrong shapes, or whose plus side raises (an empty set contains no boundary facet); results
 # detached from u (backward through them must work and give a zero gradient)
 @pytest.mark.parametrize("name", ["tri", "tet10c"])
@@ -1078,9 +1077,9 @@ def test_traces_on_a_mesh_without_cells(D, family, degree):
     _check_empty(trace(V, torch.zeros(0, dtype=torch.long)), V, D)
 
 
-# catches (by analogy; 3.4 states no error for invalid facet ids): facet ids out of range
+# catches (by analogy; no error is specified for invalid facet ids): facet ids out of range
 # accepted, or negative ones wrapped around to the last facets. Every other index argument of
-# unit 1 (facet_ids, boundary_dofs, basis, tabulate) raises IndexError for ids out of range,
+# FunctionSpace (facet_ids, boundary_dofs, basis, tabulate) raises IndexError for ids out of range,
 # negative ones included, and this test encodes that reading for V.trace
 @pytest.mark.parametrize("name", ["tri", "tet"])
 def test_trace_rejects_facet_ids_out_of_range(name):

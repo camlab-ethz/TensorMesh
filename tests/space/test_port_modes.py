@@ -1,22 +1,21 @@
-"""Tests of unit 8b, part 1: the numerical modes of a port (``port_modes``, ``PortModes``), em-ports-pml design,
-8b only: sections 3, 9.2, 15, 16, 17 (precedence 17 > 16 > 15 > 9.2 > 3).
+"""Tests of numerical port modes, part 1: the numerical modes of a port (``port_modes``, ``PortModes``).
 
 Every expected value comes from my own references, never from the feature (``_port_modes_reference.py``):
 
 * homogeneous rectangles: the analytic TE / TM cut-offs (``_multimode_reference``), beta^2 = eps mu k0^2 - kc^2,
-  rates 2k of the eigenvalues and k of the mode shapes (16.11), the identities of the reduction to 8a
-  (g = gamma e with gamma = i beta / mu or i k0^2 eps / beta, r_k = gamma_k c_k, X^T T X diagonal: 15.2);
-* the bottom-half-loaded guide (E-plane slab, 16.11): my own root-finding of the LSE^y / LSM^y relations (validated
-  by my own 1-D finite elements), rates 2k; biorthogonality to round-off and genuine non-orthogonality (16.11);
+  rates 2k of the eigenvalues and k of the mode shapes, the identities of the reduction to analytic
+  profiles (g = gamma e with gamma = i beta / mu or i k0^2 eps / beta, r_k = gamma_k c_k, X^T T X diagonal);
+* the bottom-half-loaded guide (E-plane slab): my own root-finding of the LSE^y / LSM^y relations (validated
+  by my own 1-D finite elements), rates 2k; biorthogonality to round-off and genuine non-orthogonality;
 * my own dense mode problem (``DenseModes``, degrees 1 and 2) for quantities fixed by the discrete problem
   (complex pairs, degeneracies, the eigenvalues to round-off);
 * my own trace space of the port (``PortTrace``): the profiles lie in it, the columns are the functionals of the
-  admittance profiles on the free DOFs (15.2), X^T R = N diagonal, at degrees 1 to 4 (face-interior DOFs, 16.11).
+  admittance profiles on the free DOFs, X^T R = N diagonal, at degrees 1 to 4 (face-interior DOFs).
 
 Meshes: Kuhn tetrahedra of tensor grids, one layer thick (the modes need only the port), from connectivity.
 
 Tolerances: identities to round-off, stated with each check; measured quantities (rates, discretisation errors)
-were measured with my mock of the feature at exactly these sizes (CPU jobs listed with each check; the
+were measured with my mock of the feature at exactly these sizes (on the CPU, stated with each check; the
 ``[measure]`` lines print them). They are properties of the discrete problem, which any correct implementation
 reproduces to round-off (the mock equals my independent dense reference to 1e-11), so the margins cover platform
 round-off and each bound sits well inside the gap to the defect it targets.
@@ -46,7 +45,7 @@ C128 = torch.complex128
 def test_reference_dispersion_relations_match_my_1d_finite_elements():
     """My root-finding of the LSE^y / LSM^y relations against my own 1-D P2 finite elements of the two
     Sturm-Liouville problems (400 elements per layer, accurate to ~1e-9): the first 6 roots of each family, m = 0..2
-    (job 4095726: agreement 2e-11 to 5e-9 relative)."""
+    (measured: agreement 2e-11 to 5e-9 relative)."""
     G, k0 = C.LOADED, C.LK0
     for fam, m in (("LSE", 0), ("LSE", 1), ("LSM", 1), ("LSE", 2), ("LSM", 2)):
         r = G.roots(fam, k0, m, 6)
@@ -69,7 +68,7 @@ def test_reference_dispersion_relations_match_my_1d_finite_elements():
 def test_reference_mode_matching_is_reciprocal_lossless_and_converges():
     """My mode matching of the E-plane step: my modes biorthogonal (int e_i . g_j, relative off-diagonals below
     1e-10), the S-matrix of the two propagating modes reciprocal and unitary to round-off, the change between
-    n_max = 40 and 80 below 1e-4 (job 4095726: 1.1e-5), and no reflection when the 'loaded' side is empty."""
+    n_max = 40 and 80 below 1e-4 (measured: 1.1e-5), and no reflection when the 'loaded' side is empty."""
     G, k0 = C.LOADED, C.LK0
     S40, i40 = LM.step_sparameters(G, k0, 0.015, 0.015, 40)
     S80, i80 = LM.step_sparameters(G, k0, 0.015, 0.015, 80)
@@ -99,13 +98,13 @@ def test_reference_dense_modes_of_a_rectangle():
 
 
 # ======================================================================================
-# homogeneous rectangles (3, 15.8, 16.11)
+# homogeneous rectangles
 # ======================================================================================
-#: degree, two meshes (2n x n cells): rates measured with the mock (job 4095780): degree 1 (4, 8): 2.00 2.00 2.04 and
+#: degree, two meshes (2n x n cells): rates measured with the mock: degree 1 (4, 8): 2.00 2.00 2.04 and
 #: TE11 / TM11 1.83 / 2.05; degree 2 (2, 4): 4.11 3.72 4.60; degree 3 (2, 3): 5.76 5.83 5.60 (n = 1 is pre-asymptotic
 #: at degree 3). TM11 is compared at degree 1 only: at degrees 2 and 3 it is within 3e-3 and 4e-5 of TE11 (relative
 #: beta^2), close enough that their eigenvectors are biorthogonal to 4e-11 and 4e-9 only, near or beyond the 1e-10
-#: check of 15.2 (reported)
+#: biorthogonality check
 RECT_CASES = [(1, (4, 8)), (2, (2, 4)), (3, (2, 3))]
 RECT_MODES = {1: 5, 2: 3, 3: 3}
 
@@ -113,7 +112,7 @@ RECT_MODES = {1: 5, 2: 3, 3: 3}
 @needs_8b
 @pytest.mark.parametrize("k, ns", RECT_CASES)
 def test_rectangle_eigenvalues_converge_at_rate_2k(k, ns):
-    # catches (3, 16.11): a wrong form (mass, curl or the coupling B_tz), a wrong quadrature or reduction, eigenvalues
+    # catches: a wrong form (mass, curl or the coupling B_tz), a wrong quadrature or reduction, eigenvalues
     # of the wrong pencil; TE10, TE01, TE20 (and TE11, TM11 at degree 1) of the 2 x 1.1 cm rectangle at 18 GHz
     k0 = PM.k0_of(C.RF)
     K = RECT_MODES[k]
@@ -136,7 +135,7 @@ def test_rectangle_eigenvalues_converge_at_rate_2k(k, ns):
 @needs_8b
 @pytest.mark.parametrize("k, ns", RECT_CASES)
 def test_rectangle_mode_shape_converges_at_rate_k(k, ns):
-    # catches (16.11): a mode shape not converging at O(h^k) (a wrong DOF map, a wrong profile evaluation)
+    # catches: a mode shape not converging at O(h^k) (a wrong DOF map, a wrong profile evaluation)
     k0 = PM.k0_of(C.RF)
     errs = []
     for n in ns:
@@ -159,7 +158,7 @@ def _gamma_te_tm(beta, k0, eps, mu):
 @needs_8b
 @pytest.mark.parametrize("k", [1, 2])
 def test_homogeneous_modes_reduce_to_8a(k):
-    # catches (15.2, 16.1): e_z without its scaling (9.2's extra 1/lambda), r_k without its e_z part, g_k replaced by
+    # catches: e_z without its scaling (9.2's extra 1/lambda), r_k without its e_z part, g_k replaced by
     # e_k, a wrong admittance or kind; gram not diagonal; the material scaling: in a homogeneous medium the discrete
     # problem at (eps, mu, k0) is that of vacuum at k0 sqrt(eps mu), so beta^2 agrees to round-off
     eps, mu = 2.25, 1.5
@@ -195,7 +194,7 @@ def test_homogeneous_modes_reduce_to_8a(k):
         c = lp.trace.functional(e)
         assert float((R[free, j] - gamma * c[free]).abs().max()) <= 1e-9 * float(R[:, j].abs().max())
         assert float(R[~free, j].abs().max()) <= 1e-14 * float(R[:, j].abs().max()) if (~free).any() else True
-        # profiles: e real; g purely imaginary when propagating, real when evanescent (17.7)
+        # profiles: e real; g purely imaginary when propagating, real when evanescent
         p = md.profile(j)
         assert not torch.as_tensor(p).is_complex() or float(torch.as_tensor(p).imag.abs().max()) == 0.0
         ga = torch.as_tensor(md.admittance_profile(j))
@@ -212,7 +211,7 @@ def test_homogeneous_modes_reduce_to_8a(k):
 
 @needs_8b
 def test_evanescent_homogeneous_modes():
-    # catches (2.2, 16.3, 17.7): the branch of beta (Im beta <= 0), the signs of the evanescent admittances (TE real
+    # catches: the branch of beta (Im beta <= 0), the signs of the evanescent admittances (TE real
     # positive, TM real negative), real profiles and admittance profiles below cut-off, propagating flags
     k0 = 0.8 * math.pi / C.RA                                      # below the TE10 cut-off: all modes evanescent
     lp = C.LayerPort(C.rect_layer(4), "port1", k0, k=1, n_modes=5)
@@ -236,7 +235,7 @@ def test_evanescent_homogeneous_modes():
 
 @needs_8b
 def test_a_degenerate_pair_is_listed_whole():
-    # catches (15.5, 16.6): n_modes cutting a cluster (TE10 / TE01 of a square guide on my C4v-symmetric crisscross
+    # catches: n_modes cutting a cluster (TE10 / TE01 of a square guide on my C4v-symmetric crisscross
     # mesh, degenerate to round-off: asserted with my dense reference; a Kuhn mesh has only the x <-> y symmetry and
     # splits them by 1.6 %); the cluster diagonalised (G diagonal, both TE, biorthogonal columns)
     mesh = C.crisscross_square(4)
@@ -260,7 +259,7 @@ def test_a_degenerate_pair_is_listed_whole():
 
 @needs_8b
 def test_a_lossy_degenerate_cluster():
-    # catches (16.2, 17.2): a lossy (complex) cluster diagonalised by svd instead of Autonne-Takagi, or not at all;
+    # catches: a lossy (complex) cluster diagonalised by svd instead of Autonne-Takagi, or not at all;
     # lossy square guide eps = 1 - 0.1 i on my crisscross mesh: TE10 / TE01 degenerate; beta^2 = eps k0^2 - kc_h^2
     # with kc_h^2 of my lossless dense reference (homogeneous scaling); columns biorthogonal to round-off; g = gamma e
     mesh = C.crisscross_square(4)
@@ -286,9 +285,9 @@ def test_a_lossy_degenerate_cluster():
 
 
 # ======================================================================================
-# the bottom-half-loaded guide (16.11): hybrid modes
+# the bottom-half-loaded guide: hybrid modes
 # ======================================================================================
-#: degree, meshes, compared modes: rates measured with the mock (job 4095726): degree 1 (8, 16): 1.96 1.93 3.98 (the
+#: degree, meshes, compared modes: rates measured with the mock: degree 1 (8, 16): 1.96 1.93 3.98 (the
 #: complex pair of the coarse meshes, modes 3 and 4, is left out); degree 2 (4, 8): 3.95 4.16 3.91 3.92 3.97
 LOADED_CASES = [(1, (8, 16), 3), (2, (4, 8), 5)]
 
@@ -296,7 +295,7 @@ LOADED_CASES = [(1, (8, 16), 3), (2, (4, 8), 5)]
 @needs_8b
 @pytest.mark.parametrize("k, ns, K", LOADED_CASES)
 def test_loaded_guide_matches_the_dispersion_relations_at_rate_2k(k, ns, K):
-    # catches (3, 16.11): materials taken from the wrong cell, a wrong coupling of e_z (hybrid modes), eps on the
+    # catches: materials taken from the wrong cell, a wrong coupling of e_z (hybrid modes), eps on the
     # wrong form; the reference is my root-finding of the LSE^y / LSM^y relations
     exact = np.array([s[3] for s in C.LOADED.spectrum(C.LK0, K)])
     errs = []
@@ -315,7 +314,7 @@ def test_loaded_guide_matches_the_dispersion_relations_at_rate_2k(k, ns, K):
 @needs_8b
 @pytest.mark.parametrize("k, n", [(1, 2), (2, 2)])
 def test_loaded_modes_are_biorthogonal_and_genuinely_not_orthogonal(k, n):
-    # catches (15.2, 16.11, 17.1): g_k -> gamma_k e_k (the Rayleigh admittance: X^T R = G Gamma, not diagonal),
+    # catches: g_k -> gamma_k e_k (the Rayleigh admittance: X^T R = G Gamma, not diagonal),
     # r_k without its e_z part, 9.2's extra 1/lambda, Loewdin applied to the modes; the modes of one parity are
     # genuinely not orthogonal in L2 (relative off-diagonals of X^T T X above 0.05), so none of these is invisible
     mesh, eps = C.loaded_layer(n)
@@ -328,12 +327,12 @@ def test_loaded_modes_are_biorthogonal_and_genuinely_not_orthogonal(k, n):
     G = lp.port.gram
     print("[measure] loaded degree %d: biorthogonality X^T R %.1e, int e.g %.1e, non-orthogonality %.3f" % (
         k, C.relative_offdiag(XR), C.relative_offdiag(eg), C.relative_offdiag(G)))
-    # job 4095826: 1.5e-14 (degree 1), 4.6e-13 (degree 2: the round-off of its eigenvectors)
+    # measured: 1.5e-14 (degree 1), 4.6e-13 (degree 2: the round-off of its eigenvectors)
     assert C.relative_offdiag(XR) <= {1: 1e-12, 2: 5e-12}[k]
     assert C.relative_offdiag(eg) <= {1: 1e-12, 2: 5e-12}[k]
     assert C.relative_offdiag(G) > 0.05
     assert C.relative_offdiag(lp.trace.gram(lp.X)) > 0.05
-    # N_k = x_k^T r_k: the Rayleigh admittance gamma_k = N_k / x_k^T T x_k (15.7)
+    # N_k = x_k^T r_k: the Rayleigh admittance gamma_k = N_k / x_k^T T x_k
     Nk = torch.diagonal(XR)
     xTx = torch.diagonal(lp.trace.gram(lp.X))
     np.testing.assert_allclose(C.gammas(md).numpy(), (Nk / xTx).numpy(), rtol=1e-10)
@@ -366,13 +365,13 @@ def test_loaded_modes_equal_my_dense_reference(k, n, K):
 @needs_8b
 @pytest.mark.parametrize("k", [1, 2, 3, 4])
 def test_the_modes_live_in_the_trace_space_and_the_columns_are_their_g_functionals(k):
-    # catches (15.1, 15.2, 16.11): a wrong 2-D -> 3-D DOF identification (a face-interior permutation at k >= 2, a
+    # catches: a wrong 2-D -> 3-D DOF identification (a face-interior permutation at k >= 2, a
     # sign), columns that are not int g_k . F on the free DOFs (zero on the port's Dirichlet DOFs), N, X^T T X;
-    # degree 4 checks the trace identification with 12 face-interior DOFs per triangle (16.11)
+    # degree 4 checks the trace identification with 12 face-interior DOFs per triangle
     n = 2 if k <= 2 else 1
     mesh, eps = C.loaded_layer(n)
     # at degree 4 one mode: the eigenvectors of the 2 x 1-cell degree-4 problem are biorthogonal to 1.6e-9 only, which
-    # the 1e-10 check of 15.2 refuses (reported)
+    # the 1e-10 biorthogonality check refuses
     lp = C.LayerPort(mesh, "port1", C.LK0, k=k, eps=eps, n_modes=1 if k == 4 else 3)
     R, X, free = lp.R(), lp.X, lp.free()
     for j in range(lp.K):
@@ -391,11 +390,11 @@ def test_the_modes_live_in_the_trace_space_and_the_columns_are_their_g_functiona
 
 
 # ======================================================================================
-# special cases (17.8)
+# special cases
 # ======================================================================================
 @needs_8b
 def test_a_lossless_complex_conjugate_pair_is_never_split():
-    # catches (16.2, 16.6, 17.3): a conjugate pair cut by n_modes; propagating flags of complex modes. The discrete
+    # catches: a conjugate pair cut by n_modes; propagating flags of complex modes. The discrete
     # loaded guide of degree 1 on 8 x 4 cells has the complex pair beta^2 = (-0.29 -+ 0.16 i) k0^2 as modes 3 and 4
     # (asserted with my dense reference; it is far from real: |Im beta^2| > 0.1 k0^2; on finer meshes the pair
     # approaches the exceptional point where LSE11 and LSM11 meet, and disappears)
@@ -418,7 +417,7 @@ def test_a_lossless_complex_conjugate_pair_is_never_split():
 
 
 #: the rectangle a x b* with 6 x 3 cells (degree 1) on which the discrete TE20 and TM11 coincide: my dense reference
-#: and brentq on b (job 4095737: relative split 5.7e-11, both TE20 and TM11 well apart from their neighbours); a
+#: and brentq on b (relative split 5.7e-11, both TE20 and TM11 well apart from their neighbours); a
 #: genuine TE / TM cluster at every k0 (the medium is homogeneous)
 TE_TM_B = 0.013393689632917448
 
@@ -426,7 +425,7 @@ TE_TM_B = 0.013393689632917448
 @needs_8b
 @pytest.mark.parametrize("f", [30e9, 5e9])
 def test_a_te_tm_cluster_is_separated(f):
-    # catches (16.2, 17.2): a TE / TM cluster diagonalised without the metric U^T T U, by eigh on the complex H_U
+    # catches: a TE / TM cluster diagonalised without the metric U^T T U, by eigh on the complex H_U
     # (propagating: purely imaginary), or with Y (e_z) left unmixed by the cluster transform: the modes then mix TE
     # and TM (g not parallel to e, gram not diagonal, kinds hybrid); propagating (30 GHz) and evanescent (5 GHz)
     mesh = PM.layer_mesh(0.02, TE_TM_B, 6, 3)
@@ -448,7 +447,7 @@ def test_a_te_tm_cluster_is_separated(f):
         d = C.l2(g - gamma * e, lp.trace.w) / C.l2(g, lp.trace.w)
         print("[measure] TE/TM cluster at %.0f GHz: mode %d %s |g - gamma e| / |g| = %.1e" % (f / 1e9, j,
                                                                                            md.kinds[j], d))
-        # job 4095826: 2.8e-11 (30 GHz), 1.0e-9 (5 GHz: the cluster's members differ by 2.7e-10 relative, which the
+        # measured: 2.8e-11 (30 GHz), 1.0e-9 (5 GHz: the cluster's members differ by 2.7e-10 relative, which the
         # common beta of the cluster carries into e_z); a mixed or unscaled cluster gives O(1)
         assert d <= 1e-8
         p = torch.as_tensor(md.profile(j))
@@ -459,7 +458,7 @@ def test_a_te_tm_cluster_is_separated(f):
 
 #: a square guide (2 cm, 12 x 12 cells, degree 1) with a centred square rod (6 x 6 cells, eps_r = 20) at
 #: k0 = 0.6 pi / a: mode 4 is a simple real propagating backward wave (beta^2 = 0.78 k0^2; with beta > 0, Im x^T r < 0),
-#: modes 1 and 2 a complex pair, modes 0 and 3 forward waves (my dense reference, job 4095737)
+#: modes 1 and 2 a complex pair, modes 0 and 3 forward waves (my dense reference)
 ROD = dict(a=0.02, n=12, cells=6, eps=20.0, kr=0.6)
 
 
@@ -476,7 +475,7 @@ def rod_layer(**kw):
 
 @needs_8b
 def test_a_lossless_backward_wave_gets_im_n_positive():
-    # catches (16.3, 17.3): the sign of beta of a real propagating mode not chosen so that Im N > 0 (outgoing power):
+    # catches: the sign of beta of a real propagating mode not chosen so that Im N > 0 (outgoing power):
     # the backward wave keeps beta > 0 and Im N < 0, and a port with it is active
     mesh, eps, k0 = rod_layer()
     ref = PM.DenseModes(mesh, PM.side_facets(mesh, "port1"), k0, degree=1, eps_cell=eps)
@@ -501,7 +500,7 @@ def test_a_lossless_backward_wave_gets_im_n_positive():
 
 @needs_8b
 def test_argument_errors():
-    # catches (3, 16.9, 16.10, 17.7): k0 not positive, n_modes outside 1 .. n_t, non-coplanar facets, negative-weight
+    # catches: k0 not positive, n_modes outside 1 .. n_t, non-coplanar facets, negative-weight
     # facet rules (orders 3 and 7), max_dense exceeded, curved meshes, non-3-D meshes
     mesh = C.rect_layer(2)
     k0 = PM.k0_of(C.RF)

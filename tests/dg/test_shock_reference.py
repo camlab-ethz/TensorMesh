@@ -1,4 +1,4 @@
-"""Self-tests of the verifier's references for the shock capturing of tensormesh.dg (unit 7c).
+"""Self-tests of the verifier's references for the shock capturing of tensormesh.dg.
 
 They do not use the feature (``ArtificialViscosity``), so they run before it exists: my orthonormal basis, the
 modal energies and their invariance, the ramp, the sweep, the dense artificial residual (symmetric, negative
@@ -90,7 +90,7 @@ def test_ramp():
 
 
 def test_sweep_and_tilde():
-    """A chain of five cells 0-1-2-3-4: the Jacobi sweep of 6.5 and eps~ of 7.2."""
+    """A chain of five cells 0-1-2-3-4: the Jacobi sweep and eps~."""
     nbrs = [[1], [0, 2], [1, 3], [2, 4], [3]]
     eps = torch.tensor([0.0, 0.0, 8.0, 0.0, 1.0], dtype=DT)
     assert S.sweep(eps, nbrs, 0).tolist() == eps.tolist()
@@ -116,7 +116,7 @@ def _cell_dofs(mesh, p):
 @pytest.mark.parametrize("D, p", [(2, 1), (2, 2), (3, 1), (3, 2)])
 def test_dense_operator_symmetric_negative_conservative(D, p):
     """With a cell-wise eps that jumps between the cells, the matrix of my dense artificial operator is symmetric,
-    negative semi-definite at eta = D + 2 (section 6.1, 3.2.3) and annihilates constants (no boundary term); at
+    negative semi-definite at eta = D + 2 and annihilates constants (no boundary term); at
     eta far below the threshold a positive eigenvalue appears on these meshes (so the sign check has teeth)."""
     mesh = _hand(D)
     cd, n = _cell_dofs(mesh, p)
@@ -243,7 +243,7 @@ def test_burgers_ramp_solution():
 
 @pytest.mark.parametrize("D, p", [(2, 1), (2, 2), (3, 1)])
 def test_cell_speeds_against_the_unit5_reference(D, p):
-    """My lambda_K reduces to the time step of unit 5 (the reference of _reference_dg, self-tested there):
+    """My lambda_K reduces to the inviscid time step (the reference of _reference_dg, self-tested there):
     cfl min_K h_K / ((p + 1)(p + D) lambda_K) for Euler with walls (max_speed, cell_speed, the exterior state)."""
     mesh = G.hand_mesh(D)
     E = mesh.entities.n_cell

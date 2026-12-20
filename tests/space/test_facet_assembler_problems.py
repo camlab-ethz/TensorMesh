@@ -1,20 +1,18 @@
-"""Problems with exact solutions through ``SpaceFacetAssembler``: tests 7 to 10 of section 5 of the
-facet-forms design (draft 3) with the clarifications of its section 9 (items 6 and 8).
+"""Problems with exact solutions through ``SpaceFacetAssembler``.
 
-* 7 -- Poisson with a Robin condition (alpha > 0) and with Dirichlet data imposed by symmetric Nitsche
+* Poisson with a Robin condition (alpha > 0) and with Dirichlet data imposed by symmetric Nitsche
   (penalty sigma_f = 10 p (p + D - 1) |f| / |K_f| as facet_data, the boundary matrix added to the volume
   matrix through like=K): orders p + 1 in L2 and p in H1 for P1 and P2, sheared meshes in 2-D and 3-D;
-* 8 -- mixed Poisson RT x DG0 with pressure data through -int p_D (v . n): p = x gives u = -e_0 exactly and
+* mixed Poisson RT x DG0 with pressure data through -int p_D (v . n): p = x gives u = -e_0 exactly and
   p_h the cell averages of x (the sign of the term), first order for a smooth p;
-* 9 -- the parallel-plate waveguide E = y^ e^{-ikx} with first-order absorbing ends (gamma = i k, source
+* the parallel-plate waveguide E = y^ e^{-ikx} with first-order absorbing ends (gamma = i k, source
   2 i k int E_inc . F), tangential E zero on y in {0, a}, nothing on z in {0, b} in 3-D: first order in L2
   and H(curl), the read-out a(L) -> e^{-ikL}, a(0) - 1 -> 0;
-* 10 -- the rectangular waveguide TE10 (beta = sqrt(k^2 - (pi/a)^2), gamma = i beta, source 2 i beta): the
+* the rectangular waveguide TE10 (beta = sqrt(k^2 - (pi/a)^2), gamma = i beta, source 2 i beta): the
   same checks with e^{-i beta L}.
 
-The boundary terms, signs and limits were re-derived for these tests (the derivations agree with the
-second review, facet-forms-review-gemini-round2.md): for E = y^ e^{-ikx}, curl E = -ik e^{-ikx} z^, and on
-x = L (n = x^) n x curl E = ik E_t, on x = 0 (n = -x^) n x curl E = ik E_t - 2 ik E_inc, so that the
+The boundary terms, signs and limits were re-derived for these tests: for E = y^ e^{-ikx}, curl E = -ik e^{-ikx} z^,
+and on x = L (n = x^) n x curl E = ik E_t, on x = 0 (n = -x^) n x curl E = ik E_t - 2 ik E_inc, so that the
 boundary integral of (n x curl E) . F gives the matrix gamma = ik and the source 2 ik int E_inc . F; for
 TE10 the same with beta; (n x E) . (n x e) = E . e for a tangential e. All domains are rotated boxes
 (y = Q^T (x - b)), shuffled, with local vertex orders covering every permutation; the solutions are
@@ -60,7 +58,7 @@ def rate_ok(e0, e1, expected, what, low=0.3, high=0.6):
 
 
 # ======================================================================================
-# test 7: Robin and symmetric Nitsche for Poisson
+# Robin and symmetric Nitsche for Poisson
 # ======================================================================================
 class Smooth:
     """u = exp(a . x) + x0 x1: grad u = a exp(a . x) + (x1, x0, 0), lap u = |a|^2 exp(a . x) (x0 x1 is
@@ -127,7 +125,7 @@ def nitsche_solve(mesh, degree):
     return lagrange_errors(mesh, V, degree, u, sol)
 
 
-# catches (test 7, section 9 item 6): a Robin or Nitsche boundary matrix or vector that is wrong in any
+# catches: a Robin or Nitsche boundary matrix or vector that is wrong in any
 # way that matters for the solution -- the inward normal (the Nitsche terms change sign, the consistency
 # is lost), derivatives of the cell behind the facet missing the map of the cell, entries of the
 # facet's closure only (the normal derivative couples every DOF of the cell behind), FxW without the
@@ -146,7 +144,7 @@ def test_poisson_with_robin_and_nitsche_conditions(D, k, degree, method):
 
 
 # ======================================================================================
-# test 8: mixed Poisson with pressure data
+# mixed Poisson with pressure data
 # ======================================================================================
 def mixed_solve(mesh, p_fn, grad_p, lap_p):
     """u = -grad p, div u = -lap p: int u . v - int p div v - int q div u = -int_G p_D (v . n) + int lap_p q."""
@@ -164,7 +162,7 @@ def mixed_solve(mesh, p_fn, grad_p, lap_p):
     return VU, VP, parts["u"], parts["p"]
 
 
-# catches (test 8): the pressure term with the wrong sign (u = +e_0 for p = x), the inward normal, the
+# catches: the pressure term with the wrong sign (u = +e_0 for p = x), the inward normal, the
 # normal component taken from the wrong cell or with the wrong contravariant map: for p = x the discrete
 # flux is exactly -e_0 (RT contains it) and the pressure exactly the cell averages of x on straight cells
 @pytest.mark.parametrize("D, k", [(2, 3), (3, 2)])
@@ -185,7 +183,7 @@ def test_mixed_poisson_pressure_data_sign(D, k):
     close(ph, expected, rtol=1e-9, atol=1e-9, what="p_h = cell averages of x")
 
 
-# catches (test 8): a pressure-data term that is wrong in any way that matters (missing FxW, data at
+# catches: a pressure-data term that is wrong in any way that matters (missing FxW, data at
 # the wrong points, the normal not unit): the mixed method does not converge at first order in both u
 # and p for a smooth pressure that does not vanish on the boundary
 @pytest.mark.parametrize("D, k", [(2, 5), (3, 2)])
@@ -204,7 +202,7 @@ def test_mixed_poisson_with_pressure_data_converges(D, k):
 
 
 # ======================================================================================
-# tests 9 and 10: waveguides with absorbing ends
+# waveguides with absorbing ends
 # ======================================================================================
 class Waveguide:
     """E = Q e_c f(y) e^{-i kx y_0} in the box frame y = Q^T (x - b): the parallel-plate mode (c = 1,
@@ -289,7 +287,7 @@ def check_waveguide(runs, what):
     assert inn[1] < 0.6 * inn[0] and inn[1] < 0.05, "%s: a(0) - 1: %s" % (what, inn)
 
 
-# catches (test 9, section 9 item 8): an absorbing matrix or port source with the wrong sign or factor
+# catches: an absorbing matrix or port source with the wrong sign or factor
 # (gamma = -ik, a source ik instead of 2ik), the inward normal (the 2-D tangential trace changes sign,
 # the read-out at x = 0 too), the tangential trace of the wrong cell, like=K positions; in 3-D a solver
 # that imposes something on z in {0, b}: no first-order convergence in L2 and H(curl), a read-out that
@@ -303,7 +301,7 @@ def test_parallel_plate_waveguide(D):
     check_waveguide(runs, "parallel plate %d-D" % D)
 
 
-# catches (test 10): the TE10 port terms with k instead of beta, the source without its mode profile,
+# catches: the TE10 port terms with k instead of beta, the source without its mode profile,
 # tangential E not zero on all four walls: no first-order convergence, a read-out that does not tend to
 # e^{-i beta L} and 1
 def test_rectangular_waveguide_te10():

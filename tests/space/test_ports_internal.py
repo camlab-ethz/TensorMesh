@@ -13,13 +13,13 @@
   profile fails its checks.
 * With points that require grad (nothing geometric is cached), the profile
   and the norms read the points ``x`` once and the facet frame (weights and
-  normals) once (the face solve of unit 8.0 reuses that frame); the shape
+  normals) once (the face solve of the norm reuses that frame); the shape
   check of a profile reads no geometry.
 * The norm check is relative: a profile whose tangential part is non-zero
   but negligible to round-off raises; one just above the threshold does
   not.
 
-Unit 8.0 (the norm of the launched discrete mode) evaluates a callable
+The norm of the launched discrete mode evaluates a callable
 profile once more at construction, on the rim edges of a 3-D port, unless
 ``dirichlet`` is given: the tests below that count calls or build profiles of
 the shape of ``port.x`` pass ``dirichlet`` or a profile valid at any points.

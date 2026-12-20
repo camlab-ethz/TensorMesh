@@ -1,8 +1,9 @@
-"""My own references for the tests of unit 8b: numerical port modes (``port_modes``, ``PortModes``), their use in
-``MultiModeWavePort`` and the generalised ``PortSystem`` (em-ports-pml design, 8b: sections 3, 9.2, 15, 16, 17;
-precedence 17 > 16 > 15 > 9.2 > 3).
+"""My own references for the tests of numerical port modes (``port_modes``, ``PortModes``), their use in
+``MultiModeWavePort`` and the generalised ``PortSystem``. In the names below, "8a" marks a multi-mode port with
+analytic profiles and "8b" a port on numerical modes.
 
-Nothing here calls the 8b feature. What is used of TensorMesh is what the references of units 8.0 / 8a use:
+Nothing here calls the numerical-mode feature. What is used of TensorMesh is what the references of the normalised
+and analytic multi-mode ports use:
 ``Mesh``, ``mesh.entities``, ``FunctionSpace`` numbering (``cell_dofs``, ``entity_dofs``), my own mapped bases and
 facet geometry (``_reference.facet_space_tables``), the hand-made volume forms of ``_port_norm_reference.volume``.
 Everything about the modes is mine:
@@ -50,7 +51,7 @@ def k0_of(f):
 
 
 def sqrt_branch(z):
-    """sqrt on the branch Im <= 0, Re >= 0 when Im = 0 (design 2.2), of a complex number."""
+    """sqrt on the branch Im <= 0, Re >= 0 when Im = 0, of a complex number."""
     b = cmath.sqrt(complex(z))
     if b.imag > 0 or (b.imag == 0 and b.real < 0):
         b = -b
@@ -152,7 +153,7 @@ class LoadedGuide:
     def fields(self, family, beta2, k0, m, y):
         """The y-profiles of one mode at points y [n] (real beta^2): dict ex, ey, ez, gx, gy (complex), the
         coefficients of cos(kx x), sin(kx x), sin(kx x), cos(kx x), sin(kx x) in e_x, e_y, e_z, g_x, g_y, with
-        e_t real and g = i beta e_t + grad_t e_z (mu = 1), beta on the branch of 2.2 (beta > 0 propagating)."""
+        e_t real and g = i beta e_t + grad_t e_z (mu = 1), beta on the branch Im beta <= 0 (beta > 0 propagating)."""
         y = np.asarray(y, dtype=float)
         kx = self.kx(m)
         k1, k2 = self.kappas(beta2, k0, m)
@@ -597,7 +598,7 @@ class DenseModes:
 
     def mode(self, i):
         """dict(x, y, beta, r, N, X3, R3, xTx, gamma) of the sorted mode i (a simple mode): x normalised by its
-        largest entry; beta on the branch of 2.2, sign flipped for a real beta^2 > 0 when Im N < 0."""
+        largest entry; beta on the branch Im beta <= 0, sign flipped for a real beta^2 > 0 when Im N < 0."""
         b2 = complex(self.beta2[i])
         x = self.vecs[:, i].astype(complex)
         x = x / x[np.argmax(np.abs(x))]

@@ -1,12 +1,11 @@
-"""Tests 1 and 2 of section 5 of the high-order design (unit 6, draft 3; sections 1 to 4 and 9 normative, section 9
-overriding, item 9.7 for the corrections): the families "N1curl" and "RT" of degree 1 to 4 on the reference cells,
+"""The families "N1curl" and "RT" of degree 1 to 4 on the reference cells,
 through the family protocol only (``get_family(name)``: ``supports``, ``dofs_per_entity``, ``tabulate``, ``dual``).
 
 Every expected value comes from ``_reference.py`` -- my own dual basis (barycentric monomials times the Whitney
-1-forms / the lowest-order RT functions; my own functionals of 2.3 with my own orthonormal test bases, built in exact
+1-forms / the lowest-order RT functions; my own moment functionals with my own orthonormal test bases, built in exact
 rational arithmetic; my own rules and entity parametrisations), validated in ``test_reference.py`` against the
-reference values of item 9.1, the closed forms of degree 1 and the monomial spanning set of 2.4 -- from the closed
-forms of degree 1 written below, from finite differences, and from the library rules that 2.3 names.
+reference values of the test bases, the closed forms of degree 1 and a monomial spanning set -- from the closed
+forms of degree 1 written below, from finite differences, and from the library rules the functionals use.
 
 Skipped with "feature not implemented yet" while ``get_family("N1curl").supports(Triangle, 2)`` is false.
 """
@@ -49,9 +48,9 @@ def named_rule(d, k):
 
 
 # ======================================================================================
-# test 1: the protocol, counts, duality, the basis
+# the protocol, counts, duality, the basis
 # ======================================================================================
-# catches (2.2, item 9.2, test 1): supports() that accepts 5, 0, -1, True / False (bool is not an integer here), 1.0,
+# catches: supports() that accepts 5, 0, -1, True / False (bool is not an integer here), 1.0,
 # 2.0 or 2.5 (not numbers.Integral), a string or None, or other cells (Line, quadrilaterals, hexahedra, prisms,
 # pyramids), or that rejects a NumPy integer (numbers.Integral) or a degree of 1 to 4; and the family attributes of
 # the protocol changed (name, sorted frame, mapping, value shape, derivative); FunctionSpace builds at every degree of
@@ -80,7 +79,7 @@ def test_supports_and_attributes(family):
             FS(mesh, family, 5)
 
 
-# catches (item 10.2): tabulate or dual of a degree that supports() rejects returning the degree-1 tables (the
+# catches: tabulate or dual of a degree that supports() rejects returning the degree-1 tables (the
 # behaviour before this unit) or anything else instead of raising NotImplementedError: 0, -1, 5, 6, True, False, 1.0,
 # 2.0, 2.5 on triangles and tetrahedra
 @pytest.mark.parametrize("family", R.HO_FAMILIES)
@@ -97,7 +96,7 @@ def test_unsupported_degrees_raise(family, D):
             f.dual(cell, k)
 
 
-# catches (2.1 to 2.3, test 1): wrong DOF counts per entity (table 2.2), a basis of the wrong size or shape (value
+# catches: wrong DOF counts per entity (table 2.2), a basis of the wrong size or shape (value
 # [P, nb, D], curl [P, nb] in 2-D and [P, nb, 3] in 3-D, div [P, nb]), not float64 on the CPU, a missing key
 @pytest.mark.parametrize("family, D, k", CASES)
 def test_counts_and_shapes(family, D, k):
@@ -115,12 +114,12 @@ def test_counts_and_shapes(family, D, k):
         assert x.dtype == DT and x.device.type == "cpu"
 
 
-# catches (2.3, 2.4, test 1): a basis that is not dual to the family's own functionals -- an inaccurate solve, a
+# catches: a basis that is not dual to the family's own functionals -- an inaccurate solve, a
 # spanning set that misses part of the space, functions of an entity in another order, a face or cell
 # parametrisation that does not follow the reference entity tables, the two parameters of a face swapped, N_c with
 # the opposite sign or normalised, a basis built for other test functions than dual() reports: the weights of dual()
-# applied on every entity of the sorted reference cell (protocol order, canonical parameters, the pull-backs of 2.3
-# with J~ = I) to tabulate() give the identity (measured with my mock, which follows the construction of 2.4: at most
+# applied on every entity of the sorted reference cell (protocol order, canonical parameters, the pull-backs
+# with J~ = I) to tabulate() give the identity (measured with my mock, which uses the monomial construction: at most
 # 2.4e-12, for N1curl at k = 4 in 3-D; tolerance 1e-10)
 @pytest.mark.parametrize("family, D, k", CASES)
 def test_duality_through_dual(family, D, k):
@@ -132,12 +131,12 @@ def test_duality_through_dual(family, D, k):
     close(L, eye, rtol=1e-10, atol=1e-10, what="dual() applied to tabulate()")
 
 
-# catches (2.3, 2.4, test 1): a basis other than the one of 2.3 / 2.4 -- any wrong test function (order, raw
+# catches: a basis other than the one of 2.3 / 2.4 -- any wrong test function (order, raw
 # monomials, the inner product without d!, a sign, component-major vector tests), a wrong pull-back or N_c on the
 # reference entities, a wrong order of the entities or of the functions within one, a missing part of the space, an
 # inaccurate solve, a derivative that is not the basis's: tabulate equals my own dual basis to 1e-10 in values and
 # derivative, at interior points and at points with zero coordinates (vertices, edge points, face centroids); k = 1 is
-# compared with the closed forms (measured against my mock, an independent construction along 2.4: at most 1.2e-12
+# compared with the closed forms (measured against my mock, an independent monomial construction: at most 1.2e-12
 # relative to the largest value, for the curl of N1curl at k = 4 in 3-D)
 @pytest.mark.parametrize("family, D, k", CASES)
 def test_tabulate_equals_my_basis(family, D, k):
@@ -154,7 +153,7 @@ def test_tabulate_equals_my_basis(family, D, k):
           what="%s %s" % (family, DER[family]))
 
 
-# catches (2.4, test 1): a derivative table that is not the derivative of the value table (a sign, a missing part of
+# catches: a derivative table that is not the derivative of the value table (a sign, a missing part of
 # the spanning set's derivative, the 2-D curl of the other orientation, the divergence of another field): the curl /
 # div of tabulate against the five-point stencil of its values (exact for degree <= 4 up to round-off; step 0.03,
 # the stencil inside the cell)
@@ -169,9 +168,9 @@ def test_derivative_against_finite_differences(family, D, k):
           what="derivative vs finite differences")
 
 
-# catches (2.1, 2.4, test 1): a basis that does not span R_k / D_k -- linearly dependent functions (rank below the
+# catches: a basis that does not span R_k / D_k -- linearly dependent functions (rank below the
 # dimension) or a space that misses part of P_{k-1}^D or of S_k = rot(eta) P~_{k-1} (2-D) / eta x P~_{k-1}^3 (3-D) or
-# of eta P~_{k-1} (RT): every function of the spanning set of 2.4 is a least-squares combination of the tabulated
+# of eta P~_{k-1} (RT): every function of the monomial spanning set is a least-squares combination of the tabulated
 # functions to round-off, and these are linearly independent
 @pytest.mark.parametrize("family, D, k", CASES)
 def test_span_is_the_space(family, D, k):
@@ -189,7 +188,7 @@ def test_span_is_the_space(family, D, k):
     assert float(res.max()) < 1e-10, "a function of the space is not in the span: residuals %s" % res.tolist()
 
 
-# catches (2.4, test 1): tabulate that fails or returns NaN at points with zero coordinates (0 ** -1 in a derivative
+# catches: tabulate that fails or returns NaN at points with zero coordinates (0 ** -1 in a derivative
 # of a monomial), or cannot evaluate an empty batch of points ([0, D]: shapes [0, nb, ...])
 @pytest.mark.parametrize("family, D, k", CASES)
 def test_zero_coordinates_and_an_empty_batch(family, D, k):
@@ -208,8 +207,8 @@ def test_zero_coordinates_and_an_empty_batch(family, D, k):
     assert tuple(torch.as_tensor(empty[DER[family]]).shape) == (0, N) + der_shape(family, D)
 
 
-# catches (2.3, items 9.1, 9.2, test 1): test bases other than those of 2.3 -- the monomials of one degree in another
-# order (2-D, and the 3-D degree-2 order of 2.3: only the cell moments of RT at k = 4), raw monomials, the inner product
+# catches: other test bases -- the monomials of one degree in another
+# order (2-D, and the 3-D degree-2 order: only the cell moments of RT at k = 4), raw monomials, the inner product
 # without d!, a negative sign, vector test functions ordered component-major (j = i n_s + s instead of s c + i) -- and
 # rules other than the named ones (Line.get_quadrature(max(9, 2k)), Triangle / Tetrahedron.get_quadrature(max(8,
 # 2k))): the points of dual() equal the named rule's exactly, the weights are w_q q_s(r_q) e_i with my test bases;
@@ -238,16 +237,16 @@ def test_test_bases_and_rules_of_dual(family, D, k):
             q = (W.to(DT) / w[None, :, None])[0::c, :, 0]                   # q_s from the rows j = s c (component 0)
         close(q[0], torch.ones(len(w), dtype=DT), rtol=1e-13, atol=1e-13, what="q_0 = 1 (d = %d)" % d)
         if m >= 1 and d == 1:
-            close(q[1], math.sqrt(3) * (2 * r_lib[:, 0] - 1), rtol=1e-12, atol=1e-12, what="edge q_1 (9.1)")
+            close(q[1], math.sqrt(3) * (2 * r_lib[:, 0] - 1), rtol=1e-12, atol=1e-12, what="edge q_1")
         if m >= 1 and d == 2:
-            close(q[1], math.sqrt(2) * (3 * r_lib[:, 0] - 1), rtol=1e-12, atol=1e-12, what="triangle q_1 (9.1)")
+            close(q[1], math.sqrt(2) * (3 * r_lib[:, 0] - 1), rtol=1e-12, atol=1e-12, what="triangle q_1")
             close(q[2], math.sqrt(6) * (r_lib[:, 0] + 2 * r_lib[:, 1] - 1), rtol=1e-12, atol=1e-12,
-                  what="triangle q_2 (9.1)")
+                  what="triangle q_2")
         gram = math.factorial(d) * torch.einsum("q,iq,jq->ij", w, q, q)
         close(gram, torch.eye(q.shape[0], dtype=DT), rtol=1e-12, atol=1e-12, what="orthonormal tests (d = %d)" % d)
 
 
-# catches (2.3, items 9.2, test 1): dual() with entries of the wrong number, a rule where 2.2 has no DOF (vertices,
+# catches: dual() with entries of the wrong number, a rule where 2.2 has no DOF (vertices,
 # the edges of 3-D RT, the cell of 3-D N1curl at k = 2) or None where it has some, weights of the wrong shape ([k, Q,
 # 1] on edges of N1curl, [., Q, 2] on faces, [., Q, D] on cells, the scalar [., Q] on facets of RT), not float64 on the
 # CPU, or that are not copies: two calls share storage, or a caller who modifies the returned tensors in place changes
@@ -299,10 +298,10 @@ def test_dual_format_and_copies(family, D, k):
 
 
 # ======================================================================================
-# test 2: degree 1 unchanged
+# degree 1 unchanged
 # ======================================================================================
 def closed_forms(family, D, eta):
-    """The degree-1 bases written from 3.3 of the foundation design: lambda_a grad lambda_b - lambda_b grad lambda_a
+    """The degree-1 bases written out: lambda_a grad lambda_b - lambda_b grad lambda_a
     for the edges (a, b) of Element.edge, curl 2 grad lambda_a x grad lambda_b (the scalar 2-D curl); (-1)^m c (eta -
     v_m), c = 1 (2-D) or 2 (3-D), for the facet opposite vertex m, div (-1)^m c D."""
     eta = eta.to(DT)
@@ -325,7 +324,7 @@ def closed_forms(family, D, eta):
     return vals, divs
 
 
-# catches (constraint 1, item 9.7, test 2): degree 1 changed -- the closed forms replaced by anything that differs
+# catches: degree 1 changed -- the closed forms replaced by anything that differs
 # beyond round-off (another sign or scale, the factor 2 of 3-D RT, another edge order): tabulate(cell, 1) equals the
 # closed forms of 3.3 to 1e-14, at interior points, at points with zero coordinates and on an empty batch
 @pytest.mark.parametrize("family", R.HO_FAMILIES)
@@ -343,9 +342,9 @@ def test_degree_one_tabulate_is_the_closed_forms(family, D):
     assert tuple(f.dofs_per_entity(cell, 1)) == R.ho_dofs_per_entity(family, D, 1)
 
 
-# catches (constraint 1, 2.3, item 9.7, test 2): the degree-1 functionals changed: dual(cell, 1) is exactly
+# catches: the degree-1 functionals changed: dual(cell, 1) is exactly
 # Line.get_quadrature(9) on the edges of N1curl (weights [1, Q, 1]) and Line.get_quadrature(9) / Triangle.get_quadrature(8)
-# on the facets of RT (weights [1, Q]), None elsewhere -- bit for bit (the named rules of 2.3 at k = 1, q_0 = 1)
+# on the facets of RT (weights [1, Q]), None elsewhere -- bit for bit (the named rules at k = 1, q_0 = 1)
 @pytest.mark.parametrize("family", R.HO_FAMILIES)
 @pytest.mark.parametrize("D", [2, 3])
 def test_degree_one_dual_is_the_named_rules(family, D):

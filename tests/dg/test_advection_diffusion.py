@@ -1,14 +1,13 @@
 """Tests of ``LinearAdvection(diffusion=...)`` and of convergence rates of the viscous terms.
 
-Specification: sections 2.2, 3.3.4 and 4 (tests 4, 5, 7) of the viscous design (draft 3), with 6.1 (has_viscous,
-diffusion=None against 0.0, p = 0, assignments), 6.7 (Neumann and Robin conditions through viscous_boundary_state and
-boundary_viscous_flux), 6.9 (Neumann with a rate, pure diffusion with a source, diffusion=None at p = 0) and 7.3 (the
-validation of diffusion).
+Also has_viscous, diffusion=None against 0.0, p = 0, assignments, Neumann and Robin conditions through
+viscous_boundary_state and boundary_viscous_flux, Neumann with a rate, pure diffusion with a source, diffusion=None at
+p = 0 and the validation of diffusion.
 
-References: my unit-5 dense residual (``_reference_dg.py``), my dense BR2 terms and exact solutions
+References: my dense inviscid residual (``_reference_dg.py``), my dense BR2 terms and exact solutions
 (``_viscous_reference.py``), errors with my own tables; time stepping with my own SSPRK3 (Shu-Osher form) and the
 law's time_step. Rates are asserted in intervals around the values measured on the verifier's mock (stated at each
-test). Periodic versions skip while tensormesh.Mesh has no make_periodic (unit 7a).
+test). Periodic versions skip while tensormesh.Mesh has no make_periodic.
 """
 import math
 
@@ -46,7 +45,7 @@ def velocity_fn(x, t):
 
 
 def unit5_reference(W, U, t, velocity, inflow, orders):
-    """The inviscid residual of LinearAdvection (unit 5): flux a u, upwind Rusanov, the exterior state inflow."""
+    """The inviscid residual of LinearAdvection: flux a u, upwind Rusanov, the exterior state inflow."""
     D = W.dim
 
     def a(x, t):
@@ -79,9 +78,9 @@ def orders(law):
 
 
 # ======================================================================================
-# the parameter diffusion (2.2, 6.1, 7.3)
+# the parameter diffusion
 # ======================================================================================
-# catches (2.2, 6.1): diffusion=None not the inviscid law of unit 5 (p = 0 refused, results changed), diffusion=0.0
+# catches: diffusion=None not the inviscid law (p = 0 refused, results changed), diffusion=0.0
 # not viscous, has_viscous not following assignments of diffusion
 @pytest.mark.parametrize("p", [0, 1, 2])
 def test_diffusion_none_is_the_inviscid_law(p):
@@ -91,7 +90,7 @@ def test_diffusion_none_is_the_inviscid_law(p):
     assert law.diffusion is None and law.has_viscous is False
     U = V.random_state(W, 1, seed=11 + p)
     (vol, fac), _ = unit5_reference(W, U, 0.3, [1.0, 0.4], inflow_fn, orders(law))
-    close(law.residual(U, 0.3), vol + fac, what="diffusion=None: the unit-5 residual")
+    close(law.residual(U, 0.3), vol + fac, what="diffusion=None: the inviscid residual")
     for method in ("viscous_volume_residual", "viscous_facet_residual"):
         with pytest.raises(NotImplementedError):
             getattr(law, method)(U)
@@ -107,7 +106,7 @@ def test_diffusion_none_is_the_inviscid_law(p):
         assert zero.has_viscous is True
 
 
-# catches (2.2, 6.1): a number not stored as a buffer, an nn.Parameter not registered, a tensor converted or copied
+# catches: a number not stored as a buffer, an nn.Parameter not registered, a tensor converted or copied
 # (no gradient reaches it), law.diffusion not readable / assignable, casts not moving the buffer
 def test_diffusion_parameter_rule():
     m = hand(2)
@@ -130,7 +129,7 @@ def test_diffusion_parameter_rule():
     assert f32.diffusion.dtype == torch.float32
 
 
-# catches (7.3, 6.1): negative, NaN or infinite numbers accepted, bools or callables accepted, tensors of another shape
+# catches: negative, NaN or infinite numbers accepted, bools or callables accepted, tensors of another shape
 # than () accepted, an assignment of a diffusion on a p = 0 space accepted (or performed before the error)
 def test_diffusion_validation():
     m = hand(2)
@@ -164,9 +163,9 @@ def test_diffusion_validation():
 # ======================================================================================
 # the residual of advection-diffusion against my references
 # ======================================================================================
-# catches (2.2): G not nu grad u, the exterior state of inflow not the viscous boundary state, a callable velocity or
+# catches: G not nu grad u, the exterior state of inflow not the viscous boundary state, a callable velocity or
 # a time-dependent inflow not reaching the viscous terms, the viscous terms of LinearAdvection not added to the
-# unit-5 residual; straight and curved, 2-D and 3-D
+# inviscid residual; straight and curved, 2-D and 3-D
 @pytest.mark.parametrize("D, curved, p", [(2, False, 1), (2, True, 2), (3, False, 1), (3, True, 1)])
 @pytest.mark.parametrize("callable_velocity", [False, True])
 def test_advection_diffusion_residual(D, curved, p, callable_velocity):
@@ -186,7 +185,7 @@ def test_advection_diffusion_residual(D, curved, p, callable_velocity):
     close(law.lifted_gradient(U, t), ref["lifted"], what="lifted gradient")
 
 
-# catches (2.2, 2.1): the time step of advection-diffusion without the diffusive term (lambda s only) or without
+# catches: the time step of advection-diffusion without the diffusive term (lambda s only) or without
 # lambda (zero velocity: the heat equation gives a finite step from nu alone)
 @pytest.mark.parametrize("velocity", [[0.8, -0.3], [0.0, 0.0]])
 def test_advection_diffusion_time_step(velocity):
@@ -208,8 +207,8 @@ def test_advection_diffusion_time_step(velocity):
     assert math.isfinite(float(got))
 
 
-# catches (test 7): the derivative of rhs with respect to diffusion wrong or missing (a detached constant), also at
-# nu = 0 (6.1), for a tensor that requires grad and for an nn.Parameter
+# catches: the derivative of rhs with respect to diffusion wrong or missing (a detached constant), also at
+# nu = 0, for a tensor that requires grad and for an nn.Parameter
 @pytest.mark.parametrize("nu", [0.3, 0.0])
 def test_gradient_with_respect_to_diffusion(nu):
     m = hand(2, curved=True)
@@ -230,7 +229,7 @@ def test_gradient_with_respect_to_diffusion(nu):
 
 
 # ======================================================================================
-# rates (3.3.4, test 4)
+# rates
 # ======================================================================================
 def run_to(law, U0, t_end, cfl=0.5):
     rhs = lambda t, u: law.rhs(u, t)
@@ -271,7 +270,7 @@ def check_rate(r, measured, what):
 
 PI = math.pi
 #: (D, p, meshes n, nu * t_end, k, measured rate): the heat-equation runs with exterior states; nu t is small at high p
-#: because the explicit diffusive step shrinks like h^2 / ((p + 1)^2 (p + D)^2) (validation catalog 2.4)
+#: because the explicit diffusive step shrinks like h^2 / ((p + 1)^2 (p + D)^2)
 HEAT_CASES = [(2, 1, (4, 8), 0.02, (1.5 * PI, PI), 1.909), (2, 2, (4, 8), 0.005, (1.5 * PI, PI), 2.790),
               (2, 3, (3, 6), 0.002, (1.5 * PI, PI), 4.139), (3, 1, (2, 4), 0.01, (0.5 * PI, 0.5 * PI, 0.5 * PI), 1.913),
               (3, 2, (2, 4), 0.002, (PI, 0.5 * PI, 0.5 * PI), 2.799)]
@@ -281,7 +280,7 @@ def heat_k(D):
     return [1.5 * math.pi, math.pi, 0.5 * math.pi][:D]
 
 
-# catches (3.3.4, test 4): a viscous operator that does not converge at the optimal rate p + 1 (an inconsistent
+# catches: a viscous operator that does not converge at the optimal rate p + 1 (an inconsistent
 # lifting factor, a wrong boundary lifting, eta on the wrong term, the boundary state not entering), odd and even p,
 # 2-D and 3-D, with exact exterior states (the Dirichlet version that runs without periodic meshes)
 @pytest.mark.parametrize("D, p, ns, nut, k, measured", HEAT_CASES)
@@ -301,7 +300,7 @@ def test_heat_rates_with_exterior_states(D, p, ns, nut, k, measured):
 
 #: the periodic runs: (D, p, meshes, nu t, measured rate), the solution varying along x only (k = (2 pi, 0 ...)):
 #: in 2-D the unit square of n x 3 squares, in 3-D the box [0, 1] x [0, 1/2]^2 of n x 3 x 3 cubes (three cells across
-#: the other directions, the minimum of unit 7a)
+#: the other directions, the minimum of the periodic meshes)
 PERIODIC_HEAT_CASES = [(2, 1, (4, 8), 0.02, 2.129), (2, 2, (4, 8), 0.005, 2.945), (2, 3, (3, 6), 0.002, 3.907),
                        (3, 1, (4, 8), 0.01, 2.369), (3, 2, (4, 8), 0.002, 3.058)]
 
@@ -316,7 +315,7 @@ def periodic_box(D, n, seed):
     return m
 
 
-# catches (3.3.4): the same on a fully periodic box (unit 7a), 2-D p = 1, 2, 3 and 3-D p = 1, 2
+# catches: the same on a fully periodic box, 2-D p = 1, 2, 3 and 3-D p = 1, 2
 @needs_periodic
 @pytest.mark.parametrize("D, p, ns, nut, measured", PERIODIC_HEAT_CASES)
 def test_heat_rates_periodic(D, p, ns, nut, measured):
@@ -334,7 +333,7 @@ def test_heat_rates_periodic(D, p, ns, nut, measured):
     check_rate(V.rate(*errors), measured, "heat, periodic, D = %d, p = %d, errors %s" % (D, p, errors))
 
 
-# catches (test 4, 2.2): the travelling decaying wave of advection-diffusion (upwind flux plus BR2) not converging at
+# catches: the travelling decaying wave of advection-diffusion (upwind flux plus BR2) not converging at
 # p + 1, with exact exterior states (inflow and the viscous boundary state at once)
 @pytest.mark.parametrize("D, p, ns, measured", [(2, 1, (4, 8), 2.029), (2, 2, (4, 8), 2.923), (3, 1, (2, 4), 1.811)])
 def test_travelling_wave_rates(D, p, ns, measured):
@@ -352,7 +351,7 @@ def test_travelling_wave_rates(D, p, ns, measured):
     check_rate(V.rate(*errors), measured, "travelling wave, D = %d, p = %d, errors %s" % (D, p, errors))
 
 
-# catches (test 4): the travelling wave on a periodic box (unit 7a), n x 3 squares, the wave along x
+# catches: the travelling wave on a periodic box, n x 3 squares, the wave along x
 @needs_periodic
 @pytest.mark.parametrize("p, measured", [(1, 2.066), (2, 2.919)])
 def test_travelling_wave_rates_periodic(p, measured):
@@ -374,7 +373,7 @@ _PURE = {}
 
 
 def pure_diffusion_class():
-    """A law with a viscous flux and no flux (6.7): G = nu grad u, exterior states or Neumann data per group, an
+    """A law with a viscous flux and no flux: G = nu grad u, exterior states or Neumann data per group, an
     optional manufactured source."""
     if "cls" in _PURE:
         return _PURE["cls"]
@@ -393,7 +392,7 @@ def pure_diffusion_class():
 
         def viscous_boundary_state(self, name, u, n, x, t):
             if name in self.neumann:
-                return u                                          # no jump, no boundary lifting (6.7)
+                return u                                          # no jump, no boundary lifting
             return self.exact(x, t)[..., None]
 
         def boundary_viscous_flux(self, name, u, ub, grad_u, n, x, t):
@@ -427,7 +426,7 @@ def manufactured_source(fn, nu):
     return source
 
 
-# catches (6.7): a law without flux refused, or with inviscid terms evaluated (numerical_flux / max_speed required),
+# catches: a law without flux refused, or with inviscid terms evaluated (numerical_flux / max_speed required),
 # not converging at p + 1 (the same problems as the heat runs, which a correct scheme solves identically)
 @pytest.mark.parametrize("D, p, ns, nut, k, measured", [HEAT_CASES[0], HEAT_CASES[1], HEAT_CASES[3]])
 def test_pure_diffusion_law_rates(D, p, ns, nut, k, measured):
@@ -450,7 +449,7 @@ def mms_solution(x, t):
                                   + x[..., 0] * x[..., 1] ** 2) + 0.3 * t
 
 
-# catches (6.9, 6.7): pure diffusion with a source: the source missing from the residual of a law without flux, or
+# catches: pure diffusion with a source: the source missing from the residual of a law without flux, or
 # not weighted, not converging
 @pytest.mark.parametrize("p, measured", [(1, 1.884), (2, 2.728)])
 def test_pure_diffusion_with_source_rates(p, measured):
@@ -467,7 +466,7 @@ def test_pure_diffusion_with_source_rates(p, measured):
     check_rate(V.rate(*errors), measured, "pure diffusion with a source, p = %d, errors %s" % (p, errors))
 
 
-# catches (6.7, 6.9): a Neumann condition (viscous_boundary_state returning u, boundary_viscous_flux the prescribed
+# catches: a Neumann condition (viscous_boundary_state returning u, boundary_viscous_flux the prescribed
 # flux) not converging: the jump of u against itself not zero, the overridden flux not used
 @pytest.mark.parametrize("p, measured", [(1, 1.882), (2, 2.782)])
 def test_neumann_rates(p, measured):
@@ -488,7 +487,7 @@ def test_neumann_rates(p, measured):
     check_rate(V.rate(*errors), measured, "Neumann, p = %d, errors %s" % (p, errors))
 
 
-# catches (6.7): the Neumann data not entering (the residual with the prescribed flux equals my dense BR2 terms with
+# catches: the Neumann data not entering (the residual with the prescribed flux equals my dense BR2 terms with
 # u_b = u and that flux), on a curved mesh
 def test_neumann_residual_against_dense():
     m = V.curved_box(2, 2, seed=5)
@@ -508,7 +507,7 @@ def test_neumann_residual_against_dense():
     close(law.residual(U, t), ref["volume"] + ref["facet"], what="Neumann residual")
 
 
-# catches (2.2, 2.4 of the validation catalog): an exact solution of the tests that is not one (checked by autograd)
+# catches: an exact solution of the tests that is not one (checked by autograd)
 def test_exact_solutions_are_exact():
     x = torch.rand(50, 2, generator=V.gen(91), dtype=DT)
     t = torch.rand(50, generator=V.gen(92), dtype=DT)
