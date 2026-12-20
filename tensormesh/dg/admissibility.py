@@ -46,11 +46,13 @@ class AdmissibilityReport:
     where : str
         ``"cell"`` (a cell quadrature point), ``"interior facet"``,
         ``"boundary facet"`` (the interior side), ``"exterior state"`` (the
-        state a boundary condition gives the numerical flux) or ``"viscous
-        exterior state"`` (the one it gives the viscous terms).
+        state a boundary condition gives the numerical flux), ``"viscous
+        exterior state"`` (the one it gives the viscous terms) or ``"cell
+        mean"`` (the mean of a cell, from
+        :class:`~tensormesh.dg.PositivityLimiter`).
     index : int
-        The cell for ``"cell"``, otherwise the facet (a row of
-        ``mesh.entities.facets``).
+        The cell for ``"cell"`` and ``"cell mean"``, otherwise the facet (a
+        row of ``mesh.entities.facets``).
     cell : int
         The cell whose state it is (for an interior facet, the cell on
         ``side``).
@@ -58,10 +60,12 @@ class AdmissibilityReport:
         ``"minus"`` or ``"plus"`` on an interior facet, ``None`` otherwise.
     group : str or None
         The boundary group of a boundary facet or exterior state.
-    point : int
-        The quadrature point (of the cell rule, or of the facet rule).
+    point : int or None
+        The quadrature point (of the cell rule, or of the facet rule);
+        ``None`` for a cell mean.
     x : tuple of float
-        Its physical coordinates.
+        Its physical coordinates (for a cell mean: of the cell's reference
+        centroid).
     batch : tuple of int
         The index in the leading batch dimensions of the state (``()``
         without them).
@@ -81,7 +85,7 @@ class AdmissibilityReport:
     cell: int
     side: Optional[str]
     group: Optional[str]
-    point: int
+    point: Optional[int]
     x: Tuple[float, ...]
     batch: Tuple[int, ...]
     time: float
@@ -96,6 +100,8 @@ class AdmissibilityReport:
             when += f" ({describe() if callable(describe) else self.stage})"
         if self.where == "cell":
             place = f"cell {self.index}"
+        elif self.where == "cell mean":
+            place = f"the mean of cell {self.index}"
         elif self.where == "interior facet":
             place = f"interior facet {self.index} ({self.side} side, cell {self.cell})"
         elif self.where == "boundary facet":
@@ -109,8 +115,10 @@ class AdmissibilityReport:
         else:
             what = f"{self.quantity} = {self.value:.6g} is not positive"
         minima = ", ".join(f"{k} {v:.6g}" for k, v in self.minima.items())
-        return (f"inadmissible state at {when}: {what} at {place}, quadrature point {self.point}, x = ({point})"
-                f"{batch}" + (f"; smallest values over all points: {minima}" if minima else ""))
+        at = "" if self.point is None else f", quadrature point {self.point}"
+        over = "all cell means" if self.where == "cell mean" else "all points"
+        return (f"inadmissible state at {when}: {what} at {place}{at}, x = ({point})"
+                f"{batch}" + (f"; smallest values over {over}: {minima}" if minima else ""))
 
 
 class InadmissibleStateError(RuntimeError):

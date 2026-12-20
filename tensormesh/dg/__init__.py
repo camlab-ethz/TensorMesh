@@ -23,8 +23,12 @@ the pressure of the compressible laws) at every point the residual
 evaluates, and raises :class:`InadmissibleStateError` with an
 :class:`AdmissibilityReport` of the worst point; :meth:`ConservationLaw.time_step`
 of such a law checks its state first, and :class:`AdmissibilityCheck` checks
-every stage value of a time step as the stage hook of an integrator. Time
-stepping: :class:`tensormesh.ode.SSPRK3` or :class:`tensormesh.ode.RK4`.
+every stage value of a time step as the stage hook of an integrator.
+:class:`PositivityLimiter` (the scaling limiter of Zhang, Xia and Shu, on
+triangles) keeps the density and the pressure of the Euler equations
+positive at these points as a stage hook, and rejects a stage value whose
+cell mean is not admissible. Time stepping: :class:`tensormesh.ode.SSPRK3`
+or :class:`tensormesh.ode.RK4`.
 
 .. code-block:: python
 
@@ -58,6 +62,8 @@ from .law import ConservationLaw
 from .advection import LinearAdvection
 from .euler import CompressibleEuler
 from .navier_stokes import CompressibleNavierStokes
+from .positivity import PositivityLimiter
 
 __all__ = ["ConservationLaw", "LinearAdvection", "CompressibleEuler", "CompressibleNavierStokes",
-           "ArtificialViscosity", "AdmissibilityCheck", "AdmissibilityReport", "InadmissibleStateError"]
+           "ArtificialViscosity", "AdmissibilityCheck", "AdmissibilityReport", "InadmissibleStateError",
+           "PositivityLimiter"]

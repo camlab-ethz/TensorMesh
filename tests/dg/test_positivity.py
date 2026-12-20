@@ -1,0 +1,402 @@
+"""Tests of the positivity-preserving limiter of Zhang, Xia and Shu (``tensormesh.dg.PositivityLimiter``).
+
+* The special quadrature of the limiter's point set: exact for degree ``p``, positive weights, the facet points with
+  the weight ``(2/3) ŵ_1 w_β``; the point set holds the cell and facet quadrature points of the residual.
+* A state positive in the mean but not at the points (a perturbation with zero cell means; one unlimited step of
+  Sod's shock tube with the jump on facets): limited, it passes ``check_admissible`` at every point the residual
+  evaluates; the cell means and the integrals are unchanged to round-off; cells admissible at their points are
+  returned bitwise; the floors ``ε ρ̄`` and ``ε p(w̄)`` hold at every point of the set.
+* A cell mean that is not admissible: ``InadmissibleStateError`` with ``where = "cell mean"``, the cell, the value
+  and the stage (density, pressure, not finite, batch).
+* SSPRK3 steps with the limiter as stage hook from the sharp Sod start (Rusanov): no failure, every stage value
+  admissible at every point; without it the check stops the first step.
+* ``time_step``: the bound ``(2/3) ŵ_1 |K| / (|∂K| a_K)`` for a uniform flow.
+* Batches, gradients against finite differences (through the limiter and through a hooked step), the memo of the
+  hook, curved cells (the curved mean), float32, errors, CUDA (guarded).
+"""
+import math
+
+import meshio
+import numpy as np
+import pytest
+import torch
+
+from tensormesh import Mesh
+from tensormesh.dg import (AdmissibilityCheck, ArtificialViscosity, CompressibleEuler, CompressibleNavierStokes,
+                           InadmissibleStateError, LinearAdvection, PositivityLimiter)
+from tensormesh.dg.positivity import _gauss_lobatto, _lobatto_size, _zhang_shu_rule
+from tensormesh.ode import SSPRK3, Stage
+from tensormesh.space import FunctionSpace
+
+from ..space import _reference as R
+
+DT = torch.float64
+E_ = CompressibleEuler
+LEFT = (1.0, 0.0, 0.0, 2.5)          # (rho, rho u, rho v, E) of (rho, u, p) = (1, 0, 1), gamma = 1.4
+RIGHT = (0.125, 0.0, 0.0, 0.25)      # of (0.125, 0, 0.1)
+
+
+# ======================================================================================
+# problems
+# ======================================================================================
+def strip(n, rows=2):
+    """[0, 1] x [0, rows / n] as n x rows squares, two triangles each; the groups "walls" and "ends"."""
+    h = 1.0 / n
+    X, Y = np.meshgrid(np.linspace(0.0, 1.0, n + 1), np.linspace(0.0, rows * h, rows + 1), indexing="ij")
+    points = np.stack([X.ravel(), Y.ravel()], 1)
+    cells = []
+    for i in range(n):
+        for j in range(rows):
+            a = i * (rows + 1) + j
+            cells += [[a, a + rows + 1, a + rows + 2], [a, a + rows + 2, a + 1]]
+    mesh = Mesh(meshio.Mesh(points=points, cells=[("triangle", np.array(cells, dtype=np.int64))]))
+    ids = mesh.entities.boundary_facets.cpu()
+    y = mesh.points.detach().cpu()[mesh.entities.facets[ids].cpu()][..., 1]
+    wall = ((y.abs() < 1e-12) | ((y - rows * h).abs() < 1e-12)).all(1)
+    return mesh, {"walls": ids[wall], "ends": ids[~wall]}
+
+
+def sod(degree, n=16, riemann="rusanov", shock_capturing=None, device="cpu"):
+    """Sod with the jump on facets: the law (walls, the Riemann data at the ends) and the state, constant per cell."""
+    mesh, groups = strip(n)
+    V = FunctionSpace(mesh, "DG", degree)
+    left, right = torch.tensor(LEFT, dtype=DT), torch.tensor(RIGHT, dtype=DT)
+
+    def data(x, t=0.0):
+        return torch.where(x[..., :1] < 0.5, left.to(x), right.to(x))
+    law = E_.from_space(V, riemann=riemann, boundary=groups, conditions={"walls": "wall", "ends": data},
+                        shock_capturing=shock_capturing)
+    return law.to(device), law.project(data).to(device)
+
+
+def euler_on(name="tri", degree=1, **kwargs):
+    V = FunctionSpace(R.fixture(name), "DG", degree)
+    return E_.from_space(V, riemann="rusanov", conditions={"boundary": "wall"}, **kwargs)
+
+
+def smooth_state(law):
+    """An admissible smooth state: density 1 + 0.2 sin, velocity (0.3, -0.2), pressure 1 + 0.3 cos."""
+    def fn(x):
+        rho = 1.0 + 0.2 * torch.sin(2.0 * x[..., 0] + x[..., 1])
+        p = 1.0 + 0.3 * torch.cos(x[..., 0] - 1.5 * x[..., 1])
+        v = torch.zeros_like(x)
+        v[..., 0], v[..., 1] = 0.3, -0.2
+        return E_.conservative(rho, v, p, law.gamma)
+    return law.project(fn)
+
+
+def means(law, limiter, u):
+    """[*batch, E, C]: the cell means the limiter preserves (an independent evaluation: the law's mass matrix)."""
+    E, nb, C = law._n_cells, law.space.nb, law.components
+    one = torch.ones(law.n_dofs, 1, dtype=u.dtype, device=u.device).expand(law.n_dofs, C)
+    Mu = law.mass(u).reshape(tuple(u.shape[:-2]) + (E, nb, C)).sum(-2)                 # ∫_K u
+    volume = law.mass(one.contiguous()).reshape(E, nb, C).sum(-2)                      # |K|
+    return Mu / volume
+
+
+def perturbed(law, limiter, u, size=3.0, seed=0):
+    """``u`` plus a random perturbation with zero cell means on every other cell: the same means, values far from
+    them at the points of the perturbed cells."""
+    g = torch.Generator().manual_seed(seed)
+    d = torch.randn(u.shape, generator=g, dtype=u.dtype).to(u.device)
+    d = d - means(law, limiter, d).repeat_interleave(law.space.nb, dim=-2)            # zero means (nodal basis)
+    scale = means(law, limiter, u).abs().repeat_interleave(law.space.nb, dim=-2)
+    every_other = (torch.arange(law._n_cells, device=u.device) % 2 == 0).repeat_interleave(law.space.nb)
+    return u + size * scale * d * every_other[:, None].to(u.dtype)
+
+
+def point_values(limiter, u):
+    """[*batch, E, P, C]: ``u`` at the points of the limiter's set."""
+    law = limiter.law
+    T = limiter._tables(u.dtype, u.device)["value"]
+    c = u.reshape(tuple(u.shape[:-2]) + (law._n_cells, law.space.nb, law.components))
+    return torch.einsum("pb,...ebc->...epc", T, c)
+
+
+def stepper(law, hook=None):
+    return SSPRK3(lambda t, u: law.rhs(u, t), stage_hook=hook)
+
+
+# ======================================================================================
+# the special quadrature and the point set
+# ======================================================================================
+def test_gauss_lobatto():
+    u, w = _gauss_lobatto(3)
+    assert np.allclose(u, [-0.5, 0.0, 0.5], atol=1e-15) and np.allclose(w, [1 / 6, 2 / 3, 1 / 6], atol=1e-15)
+    for n in range(2, 8):
+        u, w = _gauss_lobatto(n)
+        assert w.sum() == pytest.approx(1.0, abs=1e-14) and w[0] == pytest.approx(1 / (n * (n - 1)), abs=1e-14)
+        for k in range(2 * n - 2):                                    # exact for degree 2n - 3
+            assert (w * u ** k).sum() == pytest.approx((0.5 ** (k + 1) - (-0.5) ** (k + 1)) / (k + 1), abs=1e-14)
+    assert [_lobatto_size(p) for p in range(7)] == [2, 2, 3, 3, 4, 4, 5]
+
+
+@pytest.mark.parametrize("degree", range(0, 7))
+def test_zhang_shu_rule(degree):
+    """Exact for degree p (barycentric monomials), positive weights, the facet points with (2/3) ŵ_1 w_β."""
+    x, w = np.polynomial.legendre.leggauss(degree + 1)
+    r, w = (x + 1) / 2, w / 2
+    bary, weights = _zhang_shu_rule(degree, r, w)
+    assert np.allclose(bary.sum(1), 1.0, atol=1e-15) and (bary > -1e-15).all() and (weights > 0).all()
+    for i in range(degree + 1):
+        for j in range(degree + 1 - i):
+            exact = 2 * math.factorial(i) * math.factorial(j) / math.factorial(i + j + 2)
+            assert (weights * bary[:, 1] ** i * bary[:, 2] ** j).sum() == pytest.approx(exact, abs=1e-15)
+    n = _lobatto_size(degree)
+    edge = (bary < 1e-12).any(1)
+    assert edge.sum() == 3 * len(r)
+    assert np.allclose(np.sort(weights[edge]), np.sort(np.tile(2 / 3 * w / (n * (n - 1)), 3)), atol=1e-15)
+    assert (~edge).sum() == 3 * (n - 2) * len(r)
+    with pytest.raises(ValueError, match="symmetric"):
+        _zhang_shu_rule(degree, r ** 1.1, w)
+
+
+@pytest.mark.parametrize("degree", [1, 2, 3])
+def test_point_set_holds_the_points_of_the_residual(degree):
+    law = euler_on("tri", degree)
+    limiter = PositivityLimiter(law)
+    points, n_cell = limiter._points()
+    keys = {tuple(round(c, 12) for c in row) for row in points.tolist()}
+    cell = law.space._cell_tables(law.quadrature_order)["xi"]
+    facet = law.space._facet_tables(law.facet_quadrature_order)["xi"].reshape(-1, 2)
+    assert n_cell == cell.shape[0] and torch.equal(points[:n_cell], cell)
+    assert all(tuple(round(c, 12) for c in row) in keys for row in facet.tolist())
+    inside = (points > 1e-12).all(1) & (points.sum(1) < 1 - 1e-12)
+    assert int(inside.sum()) >= 3 * (_lobatto_size(degree) - 2) * (degree + 1)
+    # the physical points: the facet traces of every cell are among them
+    x = limiter._x(limiter._tables(DT, torch.device("cpu")))                         # [E, P, 2]
+    tr = law.interior
+    for side in ("minus", "plus"):
+        cells = tr.cells(side)
+        d = torch.cdist(tr.x, x[cells], compute_mode="donot_use_mm_for_euclid_dist")     # [F, Qf, P]
+        assert float(d.amin(-1).max()) < 1e-12
+
+
+# ======================================================================================
+# the limiter on single states
+# ======================================================================================
+@pytest.mark.parametrize("name,degree", [("tri", 1), ("tri", 2), ("tri", 3), ("tri6c", 2)])
+def test_limited_state_admissible_means_and_totals_kept(name, degree):
+    law = euler_on(name, degree)
+    limiter = PositivityLimiter(law)
+    u = perturbed(law, limiter, smooth_state(law), size=3.0)
+    with pytest.raises(InadmissibleStateError):
+        law.check_admissible(u)
+    out = limiter(0.0, u)
+    minima = law.check_admissible(out)                                                # every point of the residual
+    assert minima["density"] > 0 and minima["pressure"] > 0
+    before, after = means(law, limiter, u), means(law, limiter, out)
+    assert float((after - before).abs().max()) <= 1e-14 * float(before.abs().max())
+    totals = law.integral(u), law.integral(out)
+    assert torch.allclose(totals[0], totals[1], rtol=0, atol=1e-14 * float(totals[0].abs().max()))
+    assert limiter.limited_cells > 0 and limiter.calls == 1
+    # the floors at every point of the set, and cells admissible at their points untouched
+    values = point_values(limiter, out)
+    rho_bar, _, p_bar = E_.primitive(before, law.gamma)
+    rho, _, p = E_.primitive(values, law.gamma)
+    eps = 1e-13
+    assert bool((rho >= eps * rho_bar[..., None] * (1 - 1e-6)).all())
+    assert bool((p >= eps * p_bar[..., None] * (1 - 1e-6) - 1e-14).all())
+    raw = point_values(limiter, u)
+    good = (E_.primitive(raw, law.gamma)[0].amin(-1) >= eps * rho_bar) & \
+        (E_.primitive(raw, law.gamma)[2].amin(-1) >= eps * p_bar)
+    blocks = (u.reshape(law._n_cells, law.space.nb, 4), out.reshape(law._n_cells, law.space.nb, 4))
+    assert bool(good.any()) and torch.equal(blocks[0][good], blocks[1][good])
+    assert not torch.equal(blocks[0][~good], blocks[1][~good])
+
+
+def test_admissible_state_returned_bitwise():
+    law = euler_on("tri", 2)
+    limiter = PositivityLimiter(law)
+    u = smooth_state(law)
+    assert torch.equal(limiter(0.0, u), u) and limiter.limited_cells == 0
+
+
+def test_one_unlimited_sod_step_limited():
+    """The C1 failure (one unlimited step from the jump on facets, HLLC, artificial viscosity): negative pressure on
+    facet traces, admissible means; limited, admissible at every point with the same means."""
+    law, u0 = sod(1, riemann="hllc", shock_capturing=ArtificialViscosity())
+    u1 = stepper(law).step(0.0, u0, float(law.time_step(u0)))
+    with pytest.raises(InadmissibleStateError, match="pressure"):
+        law.check_admissible(u1)
+    limiter = PositivityLimiter(law)
+    out = limiter(0.0, u1)
+    assert law.check_admissible(out)["pressure"] > 0
+    assert torch.allclose(means(law, limiter, out), means(law, limiter, u1), rtol=0, atol=1e-14)
+
+
+def test_batch_equals_entries():
+    law = euler_on("tri", 2)
+    limiter = PositivityLimiter(law)
+    a = perturbed(law, limiter, smooth_state(law), seed=1)
+    b = perturbed(law, limiter, smooth_state(law), seed=2)
+    out = limiter.limit(torch.stack([a, b]))
+    for entry, single in zip(out, (limiter.limit(a), limiter.limit(b))):
+        assert torch.allclose(entry, single, rtol=0, atol=1e-14)
+
+
+# ======================================================================================
+# inadmissible means
+# ======================================================================================
+def _with_mean(law, u, cell, component, value):
+    """``u`` with the mean of ``component`` on ``cell`` set to ``value`` (a constant shift of the nodal values)."""
+    nb = law.space.nb
+    blocks = u.clone().reshape(-1, law._n_cells, nb, law.components)
+    mean = means(law, None, u).reshape(-1, law._n_cells, law.components)[:, cell, component]
+    blocks[:, cell, :, component] += (value - mean)[:, None]
+    return blocks.reshape(u.shape)
+
+
+def test_inadmissible_mean_rejected():
+    law = euler_on("tri", 1)
+    limiter = PositivityLimiter(law)
+    u = smooth_state(law)
+    stage = Stage(2, 3, 0.25, 0.01)
+    bad = _with_mean(law, u, 5, 0, -0.5)                         # density mean -0.5 (P1: nodal mean = cell mean)
+    with pytest.raises(InadmissibleStateError) as info:
+        limiter(0.3, bad, stage)
+    report = info.value.report
+    assert (report.where, report.index, report.cell, report.quantity, report.point) == ("cell mean", 5, 5,
+                                                                                         "density", None)
+    assert report.value == pytest.approx(-0.5, abs=1e-13) and report.stage is stage and report.time == 0.3
+    assert report.minima["density"] == pytest.approx(-0.5, abs=1e-13)
+    assert "the mean of cell 5" in str(info.value) and "quadrature point" not in str(info.value)
+    centroid = law.evaluator.points[law.evaluator.elements[5]].mean(0)
+    assert np.allclose(report.x, centroid.tolist(), atol=1e-14)
+    # pressure: the energy of the mean below its kinetic energy
+    bad = _with_mean(law, u, 7, 3, 0.01)
+    report = pytest.raises(InadmissibleStateError, limiter, 0.0, bad).value.report
+    assert (report.quantity, report.index) == ("pressure", 7) and report.value < 0
+    # not finite, first; and a batch index
+    bad = torch.stack([u, _with_mean(law, _with_mean(law, u, 3, 0, -1.0), 9, 1, math.inf)])
+    report = pytest.raises(InadmissibleStateError, limiter, 0.0, bad).value.report
+    assert (report.quantity, report.index, report.batch) == ("finite", 9, (1,))
+    assert limiter.calls == 0
+
+
+# ======================================================================================
+# time stepping
+# ======================================================================================
+@pytest.mark.parametrize("degree,completed", [(1, 1), (2, 15)])
+def test_limited_steps_from_the_sharp_start(degree, completed):
+    """Rusanov, no artificial viscosity, the jump on facets, the law's default time step: without the limiter the check
+    stops the step after ``completed`` steps; with it twenty steps run, every stage value admissible at every point
+    the residual evaluates (at p = 2 the default step is longer than the limiter's bound: no guarantee, measured)."""
+    law, u = sod(degree)
+    hooked, t, done = stepper(law, AdmissibilityCheck(law)), 0.0, 0
+    with pytest.raises(InadmissibleStateError):
+        for _ in range(20):
+            dt = float(law.time_step(u, t))
+            u, t = hooked.step(t, u, dt), t + dt
+            done += 1
+    assert done == completed
+    law, u = sod(degree)
+    limiter = PositivityLimiter(law, check=True)
+    hooked = stepper(law, limiter)
+    u, t = limiter(0.0, u), 0.0
+    for _ in range(20):
+        dt = float(law.time_step(u, t))
+        u, t = hooked.step(t, u, dt), t + dt
+    assert limiter.check.minima["pressure"] > 0 and limiter.check.minima["density"] > 0
+    assert limiter.limited_cells > 0 and limiter.calls == 1 + 20 * 3     # the start, three stage values per step
+
+
+@pytest.mark.parametrize("degree,factor", [(0, 1.0), (1, 1 / 3), (2, 1 / 9), (3, 1 / 9), (4, 1 / 18)])
+def test_time_step_bound(degree, factor):
+    law = euler_on("tri", degree)
+    v = torch.tensor([0.3, -0.4], dtype=DT)
+    state = E_.conservative(torch.tensor(1.0, dtype=DT), v, torch.tensor(1.0, dtype=DT), law.gamma)
+    u = state.expand(law.n_dofs, 4).contiguous()
+    a = 0.5 + math.sqrt(1.4)                                          # |v| + c everywhere (walls mirror v)
+    ratio = law._cell_size() / 4                                      # |K| / |∂K|
+    dt = PositivityLimiter(law).time_step(u)
+    assert float(dt) == pytest.approx(factor * float(ratio.min()) / a, rel=1e-13)
+    assert float(PositivityLimiter(law).time_step(u, cfl=0.5)) == pytest.approx(0.5 * float(dt), rel=1e-15)
+
+
+# ======================================================================================
+# derivatives
+# ======================================================================================
+def test_gradients_match_finite_differences():
+    law = euler_on("small-tri", 2)
+    limiter = PositivityLimiter(law)
+    u = perturbed(law, limiter, smooth_state(law), size=2.0, seed=3)
+    g = torch.Generator().manual_seed(4)
+    d = torch.randn(u.shape, generator=g, dtype=DT)
+    w = torch.randn(u.shape, generator=g, dtype=DT)
+    hooked = stepper(law, limiter)
+    dt = 0.2 * float(limiter.time_step(limiter.limit(u)))
+
+    for f in (lambda v: (w * limiter.limit(v)).sum(), lambda v: (w * hooked.step(0.0, v, dt)).sum()):
+        x = u.clone().requires_grad_(True)
+        (grad,) = torch.autograd.grad(f(x), x)
+        assert bool(torch.isfinite(grad).all())
+        exact = float((grad * d).sum())
+        with torch.no_grad():
+            fd = [(float(f(u + h * d)) - float(f(u - h * d))) / (2 * h) for h in (1e-5, 1e-6)]
+        assert limiter.limited_cells > 0
+        assert fd[0] == pytest.approx(exact, rel=1e-7) and fd[1] == pytest.approx(exact, rel=1e-6)
+
+
+def test_memo_and_reset():
+    law = euler_on("tri", 1)
+    limiter = PositivityLimiter(law)
+    u = perturbed(law, limiter, smooth_state(law))
+    out = limiter(0.0, u)
+    assert limiter(0.1, out) is out and limiter.calls == 1                # the new state of the step before
+    out.add_(0.0)                                                         # an in-place change: checked again
+    limiter(0.1, out)
+    assert limiter.calls == 2
+    limiter.reset()
+    assert (limiter.calls, limiter.limited_cells, limiter._last) == (0, 0, None)
+
+
+# ======================================================================================
+# other laws, cells, precisions; errors
+# ======================================================================================
+def test_navier_stokes_and_float32():
+    V = FunctionSpace(R.fixture("tri"), "DG", 1)
+    ns = CompressibleNavierStokes.from_space(V, mu=1e-3, conditions={"boundary": CompressibleNavierStokes.wall()})
+    limiter = PositivityLimiter(ns)
+    u = perturbed(ns, limiter, smooth_state(ns))
+    assert ns.check_admissible(limiter(0.0, u))["pressure"] > 0
+    law = euler_on("tri", 2).float()
+    limiter = PositivityLimiter(law)
+    u = perturbed(law, limiter, smooth_state(law).float())
+    out = limiter(0.0, u)
+    assert out.dtype == torch.float32 and law.check_admissible(out)["pressure"] > 0
+
+
+def test_errors():
+    V = FunctionSpace(R.fixture("tri"), "DG", 1)
+    with pytest.raises(TypeError, match="CompressibleEuler"):
+        PositivityLimiter(LinearAdvection.from_space(V, velocity=[1.0, 0.0], inflow=0.0))
+    with pytest.raises(NotImplementedError, match="triangles"):
+        PositivityLimiter(euler_on("tet", 1))
+    law = euler_on("tri", 1)
+    with pytest.raises(ValueError, match=r"\(0, 1\)"):
+        PositivityLimiter(law, epsilon=0.0)
+    with pytest.raises(TypeError, match="real"):
+        PositivityLimiter(law, epsilon="1e-13")
+    with pytest.raises(ValueError, match="cfl"):
+        PositivityLimiter(law).time_step(smooth_state(law), cfl=0)
+    limiter = PositivityLimiter(law)
+    u = smooth_state(law)
+    with pytest.raises(RuntimeError, match="torch.func"):
+        torch.func.vmap(lambda v: limiter.limit(v))(torch.stack([u, u]))
+    assert "PositivityLimiter(CompressibleEuler" in repr(limiter)
+
+
+@pytest.mark.cuda
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="needs CUDA")
+def test_cuda_matches_cpu():
+    law = euler_on("tri", 2)
+    limiter = PositivityLimiter(law)
+    u = perturbed(law, limiter, smooth_state(law))
+    cpu = limiter(0.0, u)
+    gpu_law = euler_on("tri", 2).to("cuda")
+    gpu = PositivityLimiter(gpu_law)(0.0, u.to("cuda"))
+    assert torch.allclose(gpu.cpu(), cpu, rtol=0, atol=1e-12)
+    bad = _with_mean(law, u, 4, 0, -1.0).to("cuda")
+    report = pytest.raises(InadmissibleStateError, PositivityLimiter(gpu_law), 0.0, bad).value.report
+    assert (report.where, report.index) == ("cell mean", 4)
