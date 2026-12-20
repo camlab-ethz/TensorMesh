@@ -501,6 +501,37 @@ def test_system_cache_follows_update_points():
     p1.update_points(mesh.points.detach().clone())
 
 
+def test_in_place_change_of_the_points_needs_update_points():
+    # catches: columns, gram and profile_norms (and source, amplitudes, apply) kept their values after an in-place
+    # change of the points the port aliases (mesh.points), and PortSystem served its cached T_p (keyed by the port's
+    # generation only) for the old points: with one mode and remainder="first" the bordered matrix was that of the old
+    # points without an error. They raise until update_points() recomputes them
+    mesh = structured_box((0, 0, 0), (0.02, 0.01, 0.03), cells=(6, 3, 4))
+    vol = TimeHarmonicMaxwell.from_spaces({"E": FunctionSpace(mesh, "N1curl", 1)})
+    S = vol(func=CurlCurl.forward, scalar_data={"nu": 1.0})
+    M = vol(func=VectorMass.forward, scalar_data={"c": 1.0})
+    k0 = k0_of(10e9)
+    A_vol = S - k0 ** 2 * M
+    te10 = modes_of(0.02, 0.01, 1)[0]
+    port = MultiModeWavePort(vol, "zmin", [te10], remainder="first", dirichlet=WALLS)
+    assert port._asm._evaluators[0].points is mesh.points
+    system = PortSystem(S, [port])
+    system.matrix(A_vol, k0)                                                # T_p kept
+    with torch.no_grad():
+        mesh.points[:, 0] *= 1.01
+    E = torch.zeros(port.n_dofs, dtype=torch.complex128)
+    for read in (lambda: port.columns, lambda: port.gram, lambda: port.profile_norms, lambda: port.source(k0),
+                 lambda: port.amplitudes(E), lambda: port.apply(E, k0), lambda: system.matrix(A_vol, k0)):
+        with pytest.raises(ValueError, match="changed in place.*update_points"):
+            read()
+    port.update_points()
+    after = system.matrix(A_vol, k0).values
+    fresh = MultiModeWavePort(vol, "zmin", [te10], remainder="first", dirichlet=WALLS)
+    expected = A_vol.values.to(torch.complex128) + fresh.gamma(k0)[0] * fresh.operator(like=S).values
+    assert torch.allclose(after, expected, rtol=1e-13, atol=1e-18)
+    assert torch.allclose(port.gram, fresh.gram, rtol=1e-13, atol=0)
+
+
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA is not available")
 def test_port_and_system_on_cuda():
     vol, S, M, pec = small()
