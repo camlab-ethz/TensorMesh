@@ -37,8 +37,11 @@ class CompressibleEuler(ConservationLaw):
         One condition per boundary group: ``"wall"`` (the exterior state with
         the normal momentum reflected, ``(ρ, ρv − 2 (ρv · n) n, E)``), a
         constant exterior state (a sequence, array or tensor ``[C]``, stored
-        by group index under the rule for constants), or a callable ``(x, t)
-        → [..., C]`` (a far field, an exact solution). A law without boundary
+        under the rule for constants as ``_condition_i``, ``i`` the position
+        of the group; ``load_state_dict`` restores it by the name of the
+        group, see the notes on checkpoints of
+        :class:`~tensormesh.dg.ConservationLaw`), or a callable ``(x, t) →
+        [..., C]`` (a far field, an exact solution). A law without boundary
         groups needs none.
 
     Raises
@@ -165,9 +168,13 @@ class CompressibleEuler(ConservationLaw):
                     raise ValueError(f"a constant exterior state must have the shape [C] = [{C}], got {list(shape)} "
                                      f"for the group {name!r}")
                 kinds.append("state")
-                self._store_constant(f"_condition_{i}", condition)
+                self._store_group_constant(i, "condition", condition)
         self._condition_kinds = tuple(kinds)
         self._condition_functions = functions
+
+    def _boundary_kinds(self):
+        """The kinds of the conditions of the boundary groups, in order (checked by ``load_state_dict``)."""
+        return tuple(self._condition_kinds)
 
     # ------------------------------------------------------------------ #
     # conversions

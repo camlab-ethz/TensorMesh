@@ -233,7 +233,10 @@ class CompressibleNavierStokes(CompressibleEuler):
             number, a tensor of shape ``()`` or ``[1]``, or ``(x, t) → [...]``
             or ``[..., 1]``; ``None`` (default) for an adiabatic wall.
 
-        Values follow the parameter rule when a law stores them (per group).
+        Values follow the parameter rule when a law stores them (per group,
+        as ``_wall_velocity_i`` and ``_wall_temperature_i``, ``i`` the
+        position of the group; ``load_state_dict`` restores them by the name
+        of the group).
 
         Raises
         ------
@@ -313,8 +316,8 @@ class CompressibleNavierStokes(CompressibleEuler):
                         raise ValueError(f"a constant wall temperature must be a number or a tensor of shape () or "
                                          f"[1], got {list(shape)} for the group {name!r}")
                 kinds.append("isothermal" if temperature is not None else "adiabatic")
-                self._store_constant(f"_wall_velocity_{i}", velocity)
-                self._store_constant(f"_wall_temperature_{i}", temperature)
+                self._store_group_constant(i, "wall_velocity", velocity)
+                self._store_group_constant(i, "wall_temperature", temperature)
             elif isinstance(condition, str):
                 if condition == "wall":
                     raise ValueError(f"the slip wall 'wall' of CompressibleEuler is not a condition of "
@@ -333,7 +336,7 @@ class CompressibleNavierStokes(CompressibleEuler):
                     raise ValueError(f"a constant exterior state must have the shape [C] = [{C}], got {list(shape)} "
                                      f"for the group {name!r}")
                 kinds.append("state")
-                self._store_constant(f"_condition_{i}", condition)
+                self._store_group_constant(i, "condition", condition)
         self._condition_kinds = tuple(kinds)
         self._condition_functions = functions
 
