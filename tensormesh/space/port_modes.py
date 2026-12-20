@@ -846,7 +846,11 @@ class PortModes:
     r"""Numerical modes of a port's cross-section, from :func:`port_modes` (experimental).
 
     A read-only record of the ``K`` listed modes at one free-space
-    wavenumber ``k0``, built by :func:`port_modes` only. Every mode ``k`` is a
+    wavenumber ``k0`` and at the points of the mesh when :func:`port_modes`
+    ran, built by :func:`port_modes` only: it keeps a copy of the coordinates
+    of the port's vertices, and a
+    :class:`~tensormesh.space.MultiModeWavePort` refuses the modes at other
+    points, also after an in-place change of ``mesh.points``. Every mode ``k`` is a
     discrete field of the port's own trace space: its transverse electric
     field ``e_t,k`` is the trace of a DOF vector ``x_k`` of the 3-D
     ``"N1curl"`` field on the port's free DOFs (those on the closure of its
@@ -1491,12 +1495,16 @@ def port_modes(mesh, facets, k0, *, eps=None, mu=None, pec=None, natural=None, n
     ez2 = torch.zeros(K, section.space_z.n_dofs, dtype=cdtype).index_copy(1, free_z, Ez.T)
     kinds = _kinds(section, pencil, et2, ez2, beta, k_value, eps2, mu_inv2)
 
+    # a copy of the coordinates of the port's vertices, which the ports compare their own points with: the modes hold
+    # at these points, also after an in-place change of mesh.points (which `points` is)
+    with torch.inference_mode(False), torch.no_grad():
+        vertices = points[torch.from_numpy(section.verts).to(points.device)]
     device, dtype = mesh.points.device, mesh.points.dtype
     ctype = _complex_of(dtype)
     clusters = tuple(u for u in units if len(u) > 1)
     return PortModes(
         _k0=k_value, _k0_eps=k0_eps, _requested=n_modes, _degree=degree, _quadrature_order=quadrature_order,
-        _section=section, _mesh=mesh, _points=points, _p2=p2, _dtype=dtype, _device=device,
+        _section=section, _mesh=mesh, _points=points, _vertices=vertices, _p2=p2, _dtype=dtype, _device=device,
         _beta=beta.to(device=device, dtype=ctype), _beta2=beta, _gamma=gamma.to(device=device, dtype=ctype),
         _propagating=propagating.to(device), _kinds=kinds, _clusters=clusters,
         _N=N.to(device=device, dtype=ctype), _X=X.to(device=device, dtype=ctype), _R=R.to(device=device, dtype=ctype),
