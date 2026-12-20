@@ -22,8 +22,8 @@ from typing import Callable, Dict, Optional, Tuple
 import torch
 
 from .evaluate import EvaluatorBase
-from .tables import (CPU, Geometry, adjugate, embeds, geometry, jacobian, matvec, pull_derivative, pull_value,
-                     push_derivative, push_value, select_cells)
+from .tables import (CPU, Geometry, adjugate, embeds, geometry, jacobian, matvec, positive_order, pull_derivative,
+                     pull_value, push_derivative, push_value, select_cells)
 
 __all__ = ["TraceEvaluator", "SIDES"]
 
@@ -83,7 +83,10 @@ class TraceEvaluator(EvaluatorBase):
     quadrature_order : int, optional
         Exactness degree of the facet rule, ``get_quadrature`` of
         :class:`~tensormesh.Line` in 2-D and of
-        :class:`~tensormesh.Triangle` in 3-D. Default 2.
+        :class:`~tensormesh.Triangle` in 3-D. Default: ``max(2, 2 k)`` for a
+        space of degree ``k`` (raised to the lowest higher order whose rule
+        has only positive weights, should that rule have a negative one);
+        exact for products of two traces of the space on straight facets.
 
     Attributes
     ----------
@@ -196,7 +199,9 @@ class TraceEvaluator(EvaluatorBase):
         "_geo_plus_Jt", "_geo_plus_K", "_geo_plus_det",
     )
 
-    def __init__(self, space, facets, quadrature_order: int = 2):
+    def __init__(self, space, facets, quadrature_order: Optional[int] = None):
+        if quadrature_order is None:
+            quadrature_order = positive_order(space.cell.get_facet_type(), max(2, 2 * space.degree))
         super().__init__(space, quadrature_order)
         self._canonical = space._facet_tables(self.quadrature_order)      # ValueError for orders < 1
         self._affine = space.mesh_order == 1

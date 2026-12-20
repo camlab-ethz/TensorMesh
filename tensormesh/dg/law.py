@@ -43,7 +43,6 @@ import math
 import numbers
 import weakref
 from collections.abc import Mapping
-from functools import lru_cache
 from types import MappingProxyType
 from typing import Dict, List, Optional, Sequence, Tuple
 
@@ -53,6 +52,7 @@ import torch.nn as nn
 from ..space.evaluate import SpaceEvaluator, _version_counter
 from ..space.facet_assembler import _select_facets
 from ..space.space import FunctionSpace
+from ..space.tables import positive_order as _positive_order
 from .shock import ArtificialViscosity, modal_sensor, modal_table
 
 __all__ = ["ConservationLaw"]
@@ -99,26 +99,6 @@ class _Call:
 # ---------------------------------------------------------------------------
 # quadrature orders
 # ---------------------------------------------------------------------------
-@lru_cache(maxsize=None)
-def _positive_rule(element, order: int) -> bool:
-    """Whether ``element.get_quadrature(order)`` has only positive weights."""
-    with torch.inference_mode(False):
-        weights, _ = element.get_quadrature(order, torch.float64, torch.device("cpu"))
-        return bool((weights > 0).all())
-
-
-def _positive_order(element, q: int) -> int:
-    r"""``P(q)``: the smallest order ``>= max(1, q)`` whose rule of ``element`` has only positive weights.
-
-    Computed from the rules themselves (``element.get_quadrature``), not
-    from a table.
-    """
-    order = max(1, int(q))
-    while not _positive_rule(element, order):
-        order += 1
-    return order
-
-
 def _check_order(order, name: str) -> int:
     if isinstance(order, bool) or not isinstance(order, numbers.Integral) or order < 1:
         raise ValueError(f"{name} must be an integer >= 1, got {order!r}")

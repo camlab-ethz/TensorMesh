@@ -81,16 +81,20 @@ def volume_form(V):
 # ======================================================================================
 # defaults (2.5), evaluators, tabulate, traces
 # ======================================================================================
-# catches (2.5): default quadrature orders changed at k >= 2 -- FunctionSpace.evaluator() and .trace() keep 2, the
-# volume and facet assemblers and WavePort default to max(1, 2 max degree) = 2k
-@pytest.mark.parametrize("name, family, k", [("tri", "N1curl", 3), ("tet", "RT", 2), ("tet10c", "N1curl", 2)])
-def test_default_quadrature_orders(name, family, k):
+# catches (2.5): default quadrature orders that do not follow the degree, or a default cell rule with a negative
+# weight -- FunctionSpace.evaluator() and .trace() default to max(2, 2k), the volume and facet assemblers and WavePort
+# to max(1, 2 max degree) = 2k, each raised to the lowest order whose rule has only positive weights: the cell rule on
+# tetrahedra at k = 2 is that of order 5 (the order-4 rule has a negative weight), the triangle and facet rules of
+# order 2k have positive weights
+@pytest.mark.parametrize("name, family, k, cell_order",
+                         [("tri", "N1curl", 3, 6), ("tet", "RT", 2, 5), ("tet10c", "N1curl", 2, 5)])
+def test_default_quadrature_orders(name, family, k, cell_order):
     mesh = R.fixture(name)
     V = space(name, family, k)
-    assert V.evaluator().quadrature_order == 2
-    assert V.trace(mesh.entities.boundary_facets).quadrature_order == 2
+    assert V.evaluator().quadrature_order == cell_order
+    assert V.trace(mesh.entities.boundary_facets).quadrature_order == 2 * k
     vol = volume_form(V)
-    assert vol.quadrature_order == 2 * k
+    assert vol.quadrature_order == cell_order
     names, vec = names_of(family)
     bnd = R.facet_form_class([R.sfield(*names)], forward_vector=vec)
     assert bnd.from_spaces({names[0]: V}, facets="boundary_part").quadrature_order == 2 * k
