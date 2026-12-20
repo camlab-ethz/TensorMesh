@@ -545,3 +545,66 @@ python derham_timing.py --device cuda --n 8 16 32 --json timing.json
 
 The Betti numbers at \(k = 4\) on the 3-D domains need dense singular value
 decompositions of matrices with up to about 8,600 rows (about a minute each).
+
+## Results
+
+All checks at \(k = 1, \dots, 4\) on one CPU node (float64, PyTorch 2.10):
+
+* **complex**: at most 2.2e-14 in 3-D (387 tetrahedra) and 8.4e-15 in 2-D
+  (120 triangles), with and without essential conditions, and 0 at
+  \(k = 1\), where the matrices are the incidence matrices of the mesh (the
+  divergence scaled by \(1/|K|\)).
+* **exact**: at most 2.1e-13 (the gradient at \(k = 4\) in 3-D), the others
+  at most 3.3e-14.
+* **betti**: the dimensions are the Betti numbers at every degree, on every
+  domain, without and with conditions on the whole boundary:
+
+  | domain | without conditions | with conditions |
+  |---|---|---|
+  | square | 1, 0, 0 | 0, 0, 1 |
+  | square with a hole | 1, 1, 0 | 0, 1, 1 |
+  | cube | 1, 0, 0, 0 | 0, 0, 0, 1 |
+  | cube with a through-hole | 1, 1, 0, 0 | 0, 0, 1, 1 |
+  | cube with a cavity | 1, 0, 1, 0 | 0, 1, 0, 1 |
+
+* **commuting** (uniform meshes with `n` = 2, 4, 8 cells per side): the 3-D
+  curl and the divergence against the \(L^2\) projection commute to the
+  quadrature error of the moments, at most 1.2e-10 at `n = 8` (\(k = 4\);
+  below 2e-12 for \(k \le 3\)), falling at rates of about 6 to 7 until
+  round-off. The gradient commutes at \(k = 1\) (1e-15) and for \(k = 2, 3,
+  4\) differs from the interpolant of the gradient by an interpolation error,
+  2.5e-5, 1.1e-5 and 3.6e-7 at `n = 8`, at rates 3, 3 and 4 (the same rates
+  in 2-D). The divergence and the 2-D curl against the nodal `"DG"`
+  interpolant converge at rates 2, 2, 3 and 4.
+* **weak**: at most 1.2e-13.
+
+Assembly time and memory with `derham_timing.py` on the unit cube with
+`n = 32` (196,608 tetrahedra), float64, PyTorch 2.10: CPU on one AMD EPYC
+7H12 node (16 threads), GPU on one NVIDIA GeForce RTX 4090 (24 GB). Times
+are medians of three calls after the first; the first call, which also
+tabulates the reference blocks of the degree, takes 0.04 to 5.0 s on the CPU
+and 0.01 to 0.19 s on the GPU. Storage is that of the result, 24 bytes per
+non-zero (values and two int64 indices); the peak is the memory of the call
+above what was in use before it, result included.
+
+| \(k\) | map | rows | columns | non-zeros | CPU [s] | GPU [s] | storage [MiB] | CPU peak [MiB] | GPU peak [MiB] |
+|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| 1 | G | 238,688 | 35,937 | 477,376 | 0.016 | 0.003 | 11 | | 35 |
+| 1 | C | 399,360 | 238,688 | 1,198,080 | 0.029 | 0.004 | 27 | 82 | 78 |
+| 1 | D | 196,608 | 399,360 | 786,432 | 0.030 | 0.003 | 18 | 72 | 77 |
+| 2 | G | 1,276,096 | 274,625 | 4,388,320 | 0.133 | 0.010 | 100 | 217 | 259 |
+| 2 | C | 1,787,904 | 1,276,096 | 8,355,840 | 0.194 | 0.011 | 191 | 476 | 486 |
+| 2 | D | 786,432 | 1,787,904 | 8,257,536 | 0.227 | 0.009 | 189 | 417 | 488 |
+| 3 | G | 3,702,048 | 912,673 | 26,237,888 | 0.678 | 0.028 | 601 | 1,279 | 1,444 |
+| 3 | C | 4,755,456 | 3,702,048 | 36,864,000 | 0.896 | 0.031 | 844 | 1,696 | 2,055 |
+| 3 | D | 1,966,080 | 4,755,456 | 51,118,080 | 0.999 | 0.034 | 1,170 | 2,403 | 2,816 |
+| 4 | G | 8,106,368 | 2,146,689 | 108,027,392 | 2.117 | 0.071 | 2,473 | 4,991 | 5,855 |
+| 4 | C | 9,891,840 | 8,106,368 | 125,343,744 | 2.525 | 0.083 | 2,869 | 5,747 | 6,858 |
+| 4 | D | 3,932,160 | 9,891,840 | 207,224,832 | 4.590 | 0.122 | 4,743 | 9,550 | 11,248 |
+
+The cost is linear in the number of non-zeros, about 45 to 51 million per
+second on the CPU and 1.5 to 1.7 billion per second on the GPU at \(k = 4\),
+and the peak 2.0 (CPU) to 2.4 (GPU) times the storage, most of it the sort
+of the entries by row and column. The CPU peak is the growth of the
+high-water mark of the resident set size, which misses allocations served
+from memory the process already holds (the gradient at \(k = 1\)).

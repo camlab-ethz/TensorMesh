@@ -100,7 +100,7 @@ def run_case(n, degree, name, device, dtype, repeats, queue):
         queue.put(dict(n=n, cells=mesh.entities.n_cell, degree=degree, map=name, rows=A.shape[0],
                        cols=A.shape[1], nnz=int(A.nnz), first_s=first,
                        median_s=statistics.median(times) if times else first,
-                       storage_MB=storage / 2 ** 20, peak_MB=max(peak, 0) / 2 ** 20))
+                       storage_MiB=storage / 2 ** 20, peak_MiB=max(peak, 0) / 2 ** 20))
     except Exception as error:                   # reported by the parent, which carries on with the next case
         queue.put(f"{type(error).__name__}: {error}")
 
@@ -122,7 +122,7 @@ def main(argv=None):
     print(f"device {args.device} ({hardware}), {args.dtype}, torch {torch.__version__}, "
           f"{torch.get_num_threads()} CPU threads")
     print(f"{'n':>4} {'cells':>8} {'k':>2} {'map':>3} {'rows':>10} {'cols':>10} {'nnz':>11} {'first [s]':>10} "
-          f"{'median [s]':>10} {'storage MB':>11} {'peak MB':>9}")
+          f"{'median [s]':>10} {'storage MiB':>11} {'peak MiB':>9}")
     context = mp.get_context("spawn")
     results = []
     for n in args.n:
@@ -139,8 +139,8 @@ def main(argv=None):
                     results.append(dict(n=n, degree=degree, map=name, error=r))
                     continue
                 print(f"{r['n']:4d} {r['cells']:8d} {r['degree']:2d} {r['map']:>3} {r['rows']:10d} {r['cols']:10d} "
-                      f"{r['nnz']:11d} {r['first_s']:10.3f} {r['median_s']:10.3f} {r['storage_MB']:11.1f} "
-                      f"{r['peak_MB']:9.1f}")
+                      f"{r['nnz']:11d} {r['first_s']:10.3f} {r['median_s']:10.3f} {r['storage_MiB']:11.1f} "
+                      f"{r['peak_MiB']:9.1f}")
                 results.append(r)
     if args.json:
         with open(args.json, "w") as handle:
