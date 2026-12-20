@@ -84,8 +84,8 @@ from .tables import (FLOAT64, adjugate, embed, fold_sorted, geometry_tables, jac
 
 __all__ = ["discrete_derivative", "discrete_gradient", "discrete_curl", "discrete_rot", "discrete_divergence"]
 
-#: an entry of a reference block at most this times the largest entry of the block is a structural zero; the
-#: blocks are exact up to the round-off of the reference tables (about 1e-13 of their scale at degree 4)
+#: an entry of a reference block at most this times the largest entry of the block is a structural zero: at
+#: degrees 1 to 4 the kept entries are above 1e-3 of the largest and the round-off of the zeros below 1e-12
 ZERO_TOLERANCE = 1e-9
 
 _FAMILIES = (("Lagrange", LagrangeFamily), ("N1curl", N1curlFamily), ("RT", RTFamily), ("DG", DGFamily))
@@ -169,7 +169,7 @@ def _reference_block(source, target, op: str, d: int, loc: Tuple[int, ...], code
     return torch.einsum("iqs,qbs->ib", weights.reshape(k, n_q, -1), g.reshape(n_q, nb, -1))
 
 
-def _determinants(target, points_dtype_device) -> torch.Tensor:
+def _determinants(target) -> torch.Tensor:
     """``det J_K`` of every cell of an affine mesh, in the dtype and on the device of ``mesh.points``.
 
     Raises ``ValueError`` if a cell of a higher-order mesh is curved (its Jacobian differs between the
@@ -293,7 +293,7 @@ def discrete_derivative(source, target, *, essential=None, dtype: Optional[torch
         raise TypeError(f"dtype must be a real floating dtype, got {dtype!r}")
     device = points.device if device is None else torch.device(device)
     dim = source.dim
-    det = _determinants(target, points) if op == "div" or (op == "curl" and dim == 2) else None
+    det = _determinants(target) if op == "div" or (op == "curl" and dim == 2) else None
 
     cell_dofs = source.cell_dofs.to(device)
     family_key = (type(source.family), source.degree, type(target.family), target.degree, source.cell, op)
@@ -319,7 +319,7 @@ def discrete_derivative(source, target, *, essential=None, dtype: Optional[torch
                         i, j = torch.nonzero(keep, as_tuple=True)
                         _BLOCKS[family_key + key] = (i, j, block[i, j])
                     i, j, entries = _BLOCKS[family_key + key]
-                    blocks[key] = (i.to(device), j.to(device), entries)
+                    blocks[key] = (i.to(device), j.to(device), entries.to(device))
                 i, j, entries = blocks[key]
                 sel = codes == code
                 ent_ids, ent_cells = ids[sel].to(device), cells[sel].to(device)
@@ -327,11 +327,10 @@ def discrete_derivative(source, target, *, essential=None, dtype: Optional[torch
                 rows.append((target_dofs + i[None, :]).reshape(-1))
                 cols.append(cell_dofs[ent_cells][:, j].reshape(-1))
                 if det is None:
-                    values.append(entries.to(dtype=dtype, device=device).expand(ent_ids.shape[0], -1).reshape(-1))
+                    values.append(entries.to(dtype).expand(ent_ids.shape[0], -1).reshape(-1))
                 else:
                     scale = det[ent_cells.to(det.device)].to(device=device)
-                    values.append((entries.to(dtype=scale.dtype, device=device)[None, :] / scale[:, None])
-                                  .to(dtype).reshape(-1))
+                    values.append((entries.to(scale.dtype)[None, :] / scale[:, None]).to(dtype).reshape(-1))
     n_rows, n_cols = target.n_dofs, source.n_dofs
     row = torch.cat(rows) if rows else torch.zeros(0, dtype=torch.long, device=device)
     col = torch.cat(cols) if cols else torch.zeros(0, dtype=torch.long, device=device)
