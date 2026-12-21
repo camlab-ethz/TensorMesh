@@ -140,9 +140,9 @@ the exact wave, periodic:
 
 | `n`, `p`, `ν` | DOFs | explicit step | IMEX step | ratio | SSPRK3 error | ARS222 | ARS232 | ARK324L2SA | SSPRK3 at the IMEX step |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---|
-| 16, 3, 0.05 | 5120 | 1.96e-5 | 8.13e-4 | 41.4 | 2.33e-5 | 1.023 × | 1.000 × | 1.000 × | `max|u|` = 2.0e+7 after 4 of 123 steps |
-| 32, 2, 0.05 | 12288 | 1.37e-5 | 6.80e-4 | 49.7 | 6.33e-5 | 1.003 × | 1.000 × | 1.000 × | `max|u|` = 7.3e+9 after 4 of 147 steps |
-| 8, 4, 0.5 | 1920 | 3.56e-6 | 1.09e-3 | 305 | 6.02e-6 | 3.29 × | 2.74 × | 1.004 × | `max|u|` = 3.9e+6 after 2 of 46 steps |
+| 16, 3, 0.05 | 5120 | 1.96e-5 | 8.13e-4 | 41.4 | 2.33e-5 | 1.023 × | 1.000 × | 1.000 × | `max\|u\|` = 2.0e+7 after 4 of 123 steps |
+| 32, 2, 0.05 | 12288 | 1.37e-5 | 6.80e-4 | 49.7 | 6.33e-5 | 1.003 × | 1.000 × | 1.000 × | `max\|u\|` = 7.3e+9 after 4 of 147 steps |
+| 8, 4, 0.5 | 1920 | 3.56e-6 | 1.09e-3 | 305 | 6.02e-6 | 3.29 × | 2.74 × | 1.004 × | `max\|u\|` = 3.9e+6 after 2 of 46 steps |
 
 The IMEX errors are given as multiples of the SSPRK3 error: at 41 to 50 times
 the explicit step all three schemes match it; at 305 times it ARK324L2SA still
