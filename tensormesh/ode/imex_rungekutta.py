@@ -483,11 +483,12 @@ class ARS232(ImplicitExplicitRungeKutta):
       ``R(z_E, z_I) → -δ z_E`` as ``z_I → -∞`` (``|δ| = 0.943``). A mode
       that the diffusion damps strongly grows unless ``|z_E| < 1.06``, so
       the step must stay within the explicit limit also where the diffusion
-      dominates: by the spectral radius of the convective operator on the
-      periodic DG meshes above, ``cfl`` below 1.5 to 2.1 for ``p = 1`` to
-      5 (in ``examples/fluid/dg_imex``, ``p = 5``, ``ν = 0.05``: stable at
-      ``cfl = 2.5``, divergent at 5). :class:`ARS222` and
-      :class:`ARK324L2SA` damp these modes.
+      dominates. With the spectral radius of the convective operator on the
+      periodic DG meshes above, this scalar bound gives ``cfl`` below 1.5 to
+      2.1 for ``p = 1`` to 5 (in ``examples/fluid/dg_imex``, ``p = 5``,
+      ``ν = 0.05``, the scheme was still stable at ``cfl = 2.5`` and
+      diverged at 5). :class:`ARS222` and :class:`ARK324L2SA` damp these
+      modes.
 
     Parameters
     ----------
