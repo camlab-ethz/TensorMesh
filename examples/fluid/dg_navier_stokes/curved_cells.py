@@ -32,10 +32,19 @@ one :class:`~tensormesh.ode.SSPRK3` step at ``law.time_step(u)`` (``cfl =
 default penalty ``D + 2`` and the default quadrature orders, at twice the
 penalty, and with both quadrature orders raised by 6.
 
+``--penalties`` sweeps the penalty ``η`` on the most distorted single cell
+(``B``, ``b = 0.99``, scaled Jacobian 0.005) instead: the largest real part of
+the eigenvalues, the growth rate of the ``L²`` energy (the largest eigenvalue
+of the symmetric part of the operator in the inner product of the mass
+matrix; negative: every solution decays), the largest stable step of SSPRK3
+(from the eigenvalues), and that step relative to the one on the undistorted
+cell at the default penalty and to the step of ``law.time_step``.
+
 Usage::
 
     python curved_cells.py                 # every family, p = 1 to 4
     python curved_cells.py --degrees 3 --families A B
+    python curved_cells.py --penalties     # the penalty on the cell B, b = 0.99
 """
 import argparse
 import itertools
@@ -148,6 +157,52 @@ def largest_stable_cfl(eigenvalues: torch.Tensor, dt_per_cfl: float) -> float:
     return 8.0
 
 
+def largest_stable_step(eigenvalues: torch.Tensor) -> float:
+    """The largest step of SSPRK3 with ``|R(Δt λ)| <= 1`` for every eigenvalue (bisection); 0 if some ``Re λ > 0``."""
+    if float(eigenvalues.real.max()) > 1e-9 * float(eigenvalues.abs().max()):
+        return 0.0
+    low, high = 0.0, 10.0 / float(eigenvalues.abs().max())
+    for _ in range(100):
+        mid = 0.5 * (low + high)
+        low, high = (mid, high) if ssprk3_radius(mid * eigenvalues) <= 1 + 1e-12 else (low, mid)
+    return low
+
+
+def energy_rate(law) -> float:
+    """``max_u (u, R u)_M / (u, u)_M``: the largest eigenvalue of the symmetric part of the operator ``R`` in the
+    inner product of the mass matrix ``M`` (negative: the ``L²`` energy of every solution decays)."""
+    eye = torch.eye(law.n_dofs, dtype=law.dtype)[:, :, None]
+    R = law.rhs(eye, 0.0)[..., 0].T
+    M = law.mass(eye)[..., 0].T
+    A = M @ R                                                              # the bilinear form: (u, R v)_M = uᵀ A v
+    L_inv = torch.linalg.inv(torch.linalg.cholesky(0.5 * (M + M.T)))
+    return float(torch.linalg.eigvalsh(L_inv @ (0.5 * (A + A.T)) @ L_inv.T).max())
+
+
+def heat_law(mesh: Mesh, degree: int, penalty: float):
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")                  # the distortion warning: measured here
+        return LinearAdvection.from_space(FunctionSpace(mesh, "DG", degree), velocity=[0.0, 0.0], diffusion=1.0,
+                                          inflow=0.0, viscous_penalty=penalty)
+
+
+def penalties(degrees=(1, 2, 3, 4), values=(4, 6, 8, 12, 16, 24, 32, 48, 64)) -> None:
+    """The penalty sweep on the single cell ``B``, ``b = 0.99`` (``--penalties``)."""
+    torch.set_default_dtype(torch.float64)
+    print("| p | η | max Re λ | min Re λ | L² energy rate | stable step | / undistorted cell, η = 4 | "
+          "/ time_step |")
+    print("|---:|---:|---:|---:|---:|---:|---:|---:|")
+    for degree in degrees:
+        straight = largest_stable_step(spectrum(heat_law(mapped("B", 0.0, "cell"), degree, 4.0)))
+        for eta in values:
+            law = heat_law(mapped("B", 0.99, "cell"), degree, float(eta))
+            lam = spectrum(law)
+            step = largest_stable_step(lam)
+            dt = float(law.time_step(torch.zeros(law.n_dofs, 1, dtype=law.dtype)))
+            print(f"| {degree} | {eta} | {float(lam.real.max()):.4g} | {float(lam.real.min()):.4g} | "
+                  f"{energy_rate(law):.4g} | {step:.3g} | {step / straight:.3f} | {step / dt:.3f} |", flush=True)
+
+
 def measure(mesh: Mesh, degree: int, penalty_factor: float = 1.0, extra_order: int = 0) -> dict:
     space = FunctionSpace(mesh, "DG", degree)
     with warnings.catch_warnings():
@@ -203,5 +258,10 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--families", nargs="+", default=["A", "B", "bulge", "shear", "random"])
     parser.add_argument("--degrees", type=int, nargs="+", default=[1, 2, 3, 4])
+    parser.add_argument("--penalties", action="store_true",
+                        help="sweep the penalty on the single cell B, b = 0.99, instead")
     args = parser.parse_args()
-    main(families=tuple(args.families), degrees=tuple(args.degrees))
+    if args.penalties:
+        penalties(degrees=tuple(args.degrees))
+    else:
+        main(families=tuple(args.families), degrees=tuple(args.degrees))

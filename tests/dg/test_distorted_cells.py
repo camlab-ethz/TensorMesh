@@ -7,7 +7,8 @@
 * The heat equation (``LinearAdvection``, zero velocity, ``diffusion=1``, homogeneous Dirichlet data, ``"DG"`` of degree
   3, the default penalty and rules) on those single cells: map A (``a = 0.85``, scaled Jacobian 0.081) has every
   eigenvalue in the left half-plane, but one SSPRK3 step at ``time_step`` amplifies by 5.37; map B (``b = 0.99``,
-  0.005) has an eigenvalue with real part 2.6e4: no step is stable.
+  0.005) has an eigenvalue with real part 2.6e4: no step is stable. At ``p = 1`` a penalty three times the default
+  moves every eigenvalue into the left half-plane and makes the operator dissipate the ``L²`` energy.
 * The warning: a law with viscous terms on cells below ``distortion_warning`` warns once, at the line of the caller;
   an inviscid law, a straight mesh and a threshold of 0 do not; assigning shock capturing to an inviscid law on such
   cells warns; ``update_points`` onto such cells warns (once per law); collapsed cells and points that are not finite
@@ -43,11 +44,11 @@ def map_b(b):
     return lambda r, s: (r - b * r * (1 - r), s)
 
 
-def heat(mesh, degree=3):
+def heat(mesh, degree=3, **kwargs):
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", RuntimeWarning)
         return LinearAdvection.from_space(FunctionSpace(mesh, "DG", degree), velocity=[0.0, 0.0], diffusion=1.0,
-                                          inflow=0.0)
+                                          inflow=0.0, **kwargs)
 
 
 def collapsed_cell():
@@ -96,6 +97,29 @@ def test_heat_operator_on_map_b_has_growing_modes():
     lam = spectrum(law)
     assert float(lam.real.max()) == pytest.approx(2.598e4, rel=1e-3)                  # no step is stable
     assert float(lam.real.min()) == pytest.approx(-67956.37, rel=1e-6)
+
+
+def energy_rate(law):
+    """The largest eigenvalue of the symmetric part of the operator in the inner product of the mass matrix."""
+    eye = torch.eye(law.n_dofs, dtype=DT)[:, :, None]
+    R = law.rhs(eye, 0.0)[..., 0].T
+    M = law.mass(eye)[..., 0].T
+    A = M @ R
+    L_inv = torch.linalg.inv(torch.linalg.cholesky(0.5 * (M + M.T)))
+    return float(torch.linalg.eigvalsh(L_inv @ (0.5 * (A + A.T)) @ L_inv.T).max())
+
+
+def test_larger_penalty_stabilises_map_b():
+    mesh = one_cell(map_b(0.99))
+    default = heat(mesh, 1)
+    assert default.viscous_penalty == 4.0
+    assert float(spectrum(default).real.max()) == pytest.approx(1683.0, rel=1e-3)      # growing modes ...
+    assert energy_rate(default) == pytest.approx(2155.0, rel=1e-3)
+    law = heat(mesh, 1, viscous_penalty=12.0)
+    lam = spectrum(law)
+    assert float(lam.real.max()) == pytest.approx(-908.5, rel=1e-3)                    # ... none at three times it,
+    assert energy_rate(law) == pytest.approx(-365.2, rel=1e-3)                         # and the L² energy decays
+    assert float(lam.real.min()) == pytest.approx(-4540.0, rel=1e-3)                   # at the price of stiffness
 
 
 def test_distortion_warning():

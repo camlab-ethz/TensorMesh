@@ -500,8 +500,9 @@ class ConservationLaw(nn.Module):
         default ``D + 2``. On straight cells ``η > D + 1`` (the number of
         facets of a simplex) suffices for the viscous operator to be negative
         semi-definite (see the notes on the liftings); on curved cells no
-        penalty independent of the geometry is known to suffice. Validated on
-        every law.
+        penalty independent of the geometry is known to suffice (a larger
+        penalty can stabilise a distorted cell, with a much shorter stable
+        step: see the notes on the liftings). Validated on every law.
     shock_capturing : ArtificialViscosity, optional
         Shock capturing by artificial viscosity (keyword-only); default
         ``None``.
@@ -599,8 +600,17 @@ class ConservationLaw(nn.Module):
     the operator of the heat equation has eigenvalues with a positive real
     part for ``p = 1`` to 4 at the default penalty, for ``p = 1`` and 3 at
     twice the penalty, and for ``p = 1`` to 4 with both quadrature orders
-    raised by 6 (``examples/fluid/dg_navier_stokes/curved_cells.py``); a law
-    with viscous terms warns on such cells (:attr:`distortion_warning`).
+    raised by 6 (``examples/fluid/dg_navier_stokes/curved_cells.py``). A
+    larger penalty does stabilise that cell, at a price: its eigenvalues
+    lie in the left half-plane from ``η = 12`` (``p = 1, 3``) or 8
+    (``p = 2, 4``), three or two times the default, and the operator
+    dissipates the ``L²`` energy from ``η = 12, 16, 32, 24`` (``p = 1`` to
+    4); the largest stable step of :class:`~tensormesh.ode.SSPRK3` is then
+    7 % (``p = 1``) down to 1.1 % (``p = 4``) of the step on the
+    undistorted cell at the default penalty, and for ``p >= 2`` shorter
+    than the step of :meth:`time_step` (0.64, 0.30 and 0.17 of it;
+    ``curved_cells.py --penalties``). A law with viscous terms warns on
+    such cells (:attr:`distortion_warning`).
 
     *Developer notes (private hooks).* Every evaluation of the viscous flux
     and of the diffusivity inside the law goes through
@@ -1038,8 +1048,9 @@ class ConservationLaw(nn.Module):
             warnings.warn(f"{type(self).__name__}: {count} of {self._n_cells} curved cells have a scaled Jacobian "
                           f"(min det J / max det J) below {threshold:g} or not finite, the smallest "
                           f"{float(sj[worst]):.3g} (cell {worst}); on cells this distorted the default time step "
-                          f"was unstable for the heat equation in measured cases, and no BR2 penalty is known to "
-                          f"keep the viscous terms stable (see the notes of ConservationLaw.time_step)",
+                          f"was unstable for the heat equation in measured cases, and no BR2 penalty independent of "
+                          f"the geometry is known to keep the viscous terms stable (a larger viscous_penalty can, "
+                          f"with a much shorter stable step; see the notes of ConservationLaw.time_step)",
                           RuntimeWarning, stacklevel=_outside_stacklevel())
 
     @property
@@ -3236,7 +3247,9 @@ class ConservationLaw(nn.Module):
         changed it by −2 % to +6 %: neither brought any of the 45 unstable
         default steps (of 332 cases) back to stability, and on the most
         distorted cells they gave a stable step in some cases only (``cfl``
-        0.085 to 0.345).
+        0.085 to 0.345). Penalties two or three times the default make the
+        single cell of 0.005 stable, with a stable step 1 % to 7 % of that on
+        the undistorted cell (see the notes on the liftings).
         """
         viscous = self.has_viscous
         speeds = (not viscous or not self._has_physical_viscous()                # (shock capturing alone: inviscid)

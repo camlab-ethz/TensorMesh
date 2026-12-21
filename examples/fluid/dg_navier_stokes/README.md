@@ -204,6 +204,7 @@ distortion of the cells, and calibrates the warning of
 ```bash
 python curved_cells.py                     # every family, p = 1 to 4
 python curved_cells.py --families A B --degrees 3
+python curved_cells.py --penalties         # the penalty on the single cell B, b = 0.99
 ```
 
 ### Output
@@ -241,13 +242,36 @@ What the 332 cases with unfolded cells show:
   the degree. A law with viscous terms therefore warns when a cell is below
   `distortion_warning = 0.3`.
 - On the most distorted cells (`B`, `b = 0.99`) the operator has eigenvalues
-  with a positive real part, so that no step is stable: on the single cell
-  (0.005) for $p = 1$ to 4, on the patch (0.02) for $p = 1, 2$. At
-  $p = 3, 4$ the patch is stable below `cfl` 0.085 and 0.05.
+  with a positive real part at the default penalty, so that no step is
+  stable: on the single cell (0.005) for $p = 1$ to 4, on the patch (0.02)
+  for $p = 1, 2$. At $p = 3, 4$ the patch is stable below `cfl` 0.085 and
+  0.05.
 - Twice the penalty lowers the stable `cfl` by up to 14 %, and both
   quadrature orders raised by 6 change it by −2 % to +6 %: neither brings an
   unstable default step back, and on the most distorted cells they give a
   stable step in some cases only (0.085 to 0.345).
+- Larger penalties do stabilise the single cell `B`, `b = 0.99` (0.005;
+  `--penalties`, $\eta$ = 4, 6, 8, 12, 16, 24, 32, 48, 64), at a price in
+  step size. Its eigenvalues are in the left half-plane from $\eta = 12$ at
+  $p = 1, 3$ and from 8 at $p = 2, 4$, and its operator dissipates the
+  $L^2$ energy (the symmetric part of the operator in the inner product of
+  the mass matrix is negative definite) from $\eta = 12, 16, 32, 24$ at
+  $p = 1$ to 4. The largest stable step of `SSPRK3` at the smallest such
+  penalty, relative to the step on the undistorted cell at the default
+  penalty and to the step of `time_step` (`cfl = 0.5`) at that penalty:
+
+  | $p$ | $\eta$: Re λ < 0 | step / undistorted | step / `time_step` | $\eta$: $L^2$ decay | step / undistorted | step / `time_step` |
+  |---:|---:|---:|---:|---:|---:|---:|
+  | 1 | 12 | 0.073 | 1.34 | 12 | 0.073 | 1.34 |
+  | 2 | 8 | 0.047 | 0.64 | 16 | 0.022 | 0.61 |
+  | 3 | 12 | 0.014 | 0.30 | 32 | 0.005 | 0.28 |
+  | 4 | 8 | 0.011 | 0.17 | 24 | 0.003 | 0.16 |
+
+  Beyond, the stable step falls like $1 / \eta$. A penalty that grows with
+  the distortion would trade the growing modes for a step 14 to 300 times
+  shorter than on the undistorted cell, and at $p \ge 2$ the step of
+  `time_step` would still be unstable, so it is not implemented: the law
+  warns instead.
 - The scaled Jacobian does not see every distortion: the shear keeps
   $\det J = 1$, yet its stable `cfl` falls to 0.765 at `d = 4`; and the
   random square at 0.077 is still stable at $p = 4$ (0.525).

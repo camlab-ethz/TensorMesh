@@ -315,5 +315,10 @@ definiteness they have on straight cells, and the step of
 :meth:`ConservationLaw.time_step` can be unstable on strongly distorted
 cells. :attr:`ConservationLaw.scaled_jacobian` measures the distortion of
 every cell, ``min det J / max det J`` (1 on a straight cell, not positive
-on a folded one), and a law with viscous terms on a curved mesh warns once
-when a cell is below :attr:`ConservationLaw.distortion_warning` (0.3).
+on a folded or collapsed one), and a law with viscous terms on a curved
+mesh warns once when a cell is below
+:attr:`ConservationLaw.distortion_warning` (0.3) or its value is not
+finite, when it is built and after :meth:`ConservationLaw.update_points`.
+No penalty independent of the geometry is known to keep the viscous terms
+stable there; a larger ``viscous_penalty`` can, with a much shorter stable
+step (measured in the notes on the liftings of :class:`ConservationLaw`).
