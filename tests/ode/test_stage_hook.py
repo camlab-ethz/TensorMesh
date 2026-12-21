@@ -27,6 +27,16 @@ def clamp_hook(t, u, stage):
     return u.clamp(min=0.1)
 
 
+def overshooting(t0, dt):
+    """A right-hand side whose forward Euler steps of size dt overshoot: a relaxation at the rate 1.5 / dt to a target
+    that is low at t0 and t0 + dt and high at t0 + dt / 2 (the times of the slopes of SSPRK3), so that clamp_hook moves
+    stage values 1 and 2 of states that end the step above its floor."""
+    def f(t, u):
+        t = torch.as_tensor(t, dtype=u.dtype, device=u.device)
+        return -(1.5 / dt) * (u - 0.3) - (0.4 / dt) * torch.cos(2 * math.pi * (t - t0) / dt) + ode(t, u)
+    return f
+
+
 def shu_osher_limited(f, H, t, u, dt):
     u = H(t, u, None)
     u1 = H(t + dt, u + dt * f(t, u), None)
@@ -84,23 +94,74 @@ def test_a_check_sees_every_stage_value_and_changes_nothing(scheme, c, returns):
 
 # catches: replaced stage values that are ignored, used in the slope only (SSPRK3 must follow its Shu-Osher form, so
 # that the convex combinations keep what the hook enforces), a replaced u0 that is not the base of every stage, or a
-# final state that is not passed through the hook; RK4 (no Shu-Osher form) replaces only the evaluated values
+# final state that is not passed through the hook; RK4 (no Shu-Osher form) replaces only the evaluated values. The
+# hook moves the stage values 1 and 2 of states that end the step above its floor (the control), so that a change of
+# either that enters the later stages wrongly changes the result.
 @pytest.mark.parametrize("dt", [0.3, 0.05])
 def test_replaced_stage_values_follow_the_shu_osher_form(dt):
-    u0 = torch.tensor([0.9, -0.4, 1.3, 0.2, 0.05], dtype=DT)        # -0.4 and 0.05 are moved by the hook
+    u0 = torch.linspace(-0.5, 3.0, 36, dtype=DT)
     t0 = torch.tensor(0.4, dtype=DT)
-    got = SSPRK3(ode, stage_hook=clamp_hook).step(t0, u0, dt)
-    close(got, shu_osher_limited(ode, clamp_hook, t0, u0, dt), what="SSPRK3 with a limiter")
-    assert float((got - SSPRK3(ode).step(t0, u0, dt)).abs().max()) > 1e-3, "control: the hook acts"
-    close(RK4(ode, stage_hook=clamp_hook).step(t0, u0, dt), rk4_limited(ode, clamp_hook, t0, u0, dt),
-          what="RK4 with a limiter")
-    euler = ExplicitEuler(ode, stage_hook=clamp_hook).step(t0, u0, dt)
+    f = overshooting(t0, dt)
+    moved = {}
+
+    def hook(t, u, stage):
+        moved[stage.index] = u < 0.1
+        return clamp_hook(t, u, stage)
+    got = SSPRK3(f, stage_hook=hook).step(t0, u0, dt)
+    close(got, shu_osher_limited(f, clamp_hook, t0, u0, dt), what="SSPRK3 with a limiter")
+    above = got > 0.1
+    assert bool((moved[1] & above).any()) and bool((moved[2] & above).any()), \
+        "control: the hook moves stage values 1 and 2 of states that end the step above the floor"
+    assert float((got - SSPRK3(f).step(t0, u0, dt)).abs().max()) > 1e-3, "control: the hook acts"
+    moved.clear()
+    rk4 = RK4(f, stage_hook=hook).step(t0, u0, dt)
+    close(rk4, rk4_limited(f, clamp_hook, t0, u0, dt), what="RK4 with a limiter")
+    assert bool(moved[1].any()) and bool(moved[3].any()), "control: the hook moves inner stage values of RK4"
+    euler = ExplicitEuler(f, stage_hook=clamp_hook).step(t0, u0, dt)
     v = u0.clamp(min=0.1)
-    close(euler, (v + dt * ode(t0, v)).clamp(min=0.1), what="explicit Euler with a limiter")
+    close(euler, (v + dt * f(t0, v)).clamp(min=0.1), what="explicit Euler with a limiter")
 
 
-# catches: the propagation weights of the Shu-Osher form computed wrongly for a scheme given by its own alpha (a
-# two-stage SSP scheme, Heun's method in its convex form u1 = u0 + dt f(u0), u_new = 1/2 u0 + 1/2 (u1 + dt f(u1)))
+# catches: stage values evaluated in the Butcher form plus the changes of the hook (u^(2) = u0 + dt/4 (k0 + k1) + (ũ1 -
+# u1)/4, which adds and subtracts dt k0 / 4) instead of the Shu-Osher form u^(2) = 3/4 u0 + 1/4 (ũ1 + dt k1), in which
+# k0 does not appear: a slope much larger than a state near zero (a vacuum) wipes out its digits (2 % at |dt k0| =
+# 10, all of them at 1e3)
+@pytest.mark.parametrize("slope", [1e2, 1e4])
+def test_a_replaced_stage_keeps_the_digits_of_a_state_near_zero(slope):
+    def f(t, u):                                                     # a large slope at the start of the step only
+        return torch.full_like(u, -slope) if float(t) == 0.0 else torch.zeros_like(u)
+    seen = []
+
+    def floor(t, u, stage):
+        seen.append(float(u))
+        return u.clamp(min=1e-14)
+    out = SSPRK3(f, stage_hook=floor).step(0.0, torch.tensor([1e-14], dtype=DT), 0.1)
+    assert seen[1] < -1.0, "control: the first forward Euler step leaves the set by far"
+    for index, value in ((2, seen[2]), (3, seen[3]), ("the new state", float(out))):
+        assert abs(value - 1e-14) <= 1e-29, f"stage {index}: {value!r}, the Shu-Osher form gives 1e-14"
+
+
+# catches: the Shu-Osher form summed term by term, whose weights 1/3 and 2/3 sum to 1 - 5.6e-17 in float64: every step
+# with a replaced stage value then takes that much of the state away, and a conservative scheme drifts (1.6e-13 here
+# after 3000 steps; 2.3e-14 with the weights made to sum to one but the state rounded in every term)
+def test_a_replaced_stage_keeps_a_conservative_scheme_conservative():
+    def upwind(t, u):                                                # periodic differences: the sum of u is conserved
+        return 50.0 * (torch.roll(u, 1, -1) - u)
+    u0 = 1.0 + 0.5 * torch.rand(400, generator=torch.Generator().manual_seed(0), dtype=DT)
+
+    def run(hook):
+        stepper, u = SSPRK3(upwind, stage_hook=hook), u0
+        for i in range(3000):
+            u = stepper.step(0.01 * i, u, 0.01)
+        return u, abs(float(u.sum() - u0.sum())) / float(u0.sum())
+    (plain, drift_plain), (copied, drift) = run(None), run(lambda t, u, stage: u.clone())
+    assert not torch.equal(copied, plain), "control: a copy counts as replaced, the steps take the Shu-Osher form"
+    assert drift_plain < 2e-15, f"control: the Butcher form keeps the sum ({drift_plain:.1e})"
+    assert drift < 2e-15, f"the Shu-Osher form changed the sum by {drift:.1e} of it in 3000 steps"
+
+
+# catches: the Shu-Osher form (beta from the tableau) computed wrongly for a scheme given by its own alpha (a two-stage
+# SSP scheme, Heun's method in its convex form u1 = u0 + dt f(u0), u_new = 1/2 u0 + 1/2 (u1 + dt f(u1)))
 def test_a_custom_shu_osher_form():
     a = torch.tensor([[0.0, 0.0], [1.0, 0.0]], dtype=DT)
     b = torch.tensor([0.5, 0.5], dtype=DT)

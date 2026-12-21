@@ -216,6 +216,7 @@ def _dense_liftings(law, u):
     return local, L_int, L_bnd
 
 
+@pytest.mark.filterwarnings("ignore:.*curved cells have a scaled Jacobian:RuntimeWarning")   # random edge nodes: distorted or folded cells
 @pytest.mark.parametrize("dim,order,family", [(2, 1, "DG"), (2, 2, "DG"), (3, 1, "DG"), (3, 2, "DG"),
                                               (2, 1, "sorted"), (2, 2, "sorted"), (3, 1, "sorted"),
                                               (3, 2, "sorted")])
@@ -294,6 +295,7 @@ class _ChangedHeat(_Heat):
         return 2 * super().viscous_facet_residual(u, t)
 
 
+@pytest.mark.filterwarnings("ignore:.*curved cells have a scaled Jacobian:RuntimeWarning")   # random edge nodes: distorted cells
 @pytest.mark.parametrize("dim,order", [(2, 1), (2, 2), (3, 1)])
 def test_fused_and_split_paths(dim, order):
     mesh = _mesh(dim, order=order, n=2, seed=12, curved=0.1)
@@ -482,6 +484,7 @@ def test_validation_helpers():
         scalar("gamma", 1.0, 1.0)
 
 
+@pytest.mark.filterwarnings("ignore:.*curved cells have a scaled Jacobian:RuntimeWarning")   # random edge nodes: distorted or folded cells
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="needs CUDA")
 @pytest.mark.parametrize("dim,order,family", [(2, 1, "DG"), (2, 2, "DG"), (2, 1, "sorted"), (2, 2, "sorted"),
                                               (3, 1, "DG"), (3, 2, "DG"), (3, 1, "sorted")])
@@ -532,6 +535,7 @@ def _advection_diffusion(order=1, p=1, seed=21, **kwargs):
     return mesh, LinearAdvection.from_space(FunctionSpace(mesh, "DG", p), [1.0, 0.5], diffusion=0.1, **kwargs)
 
 
+@pytest.mark.filterwarnings("ignore:.*curved cells have a scaled Jacobian:RuntimeWarning")   # random edge nodes: folded cells
 def test_inference_tensors_forward_ad_and_torch_func():
     """The lifted gradients are summed out of place, so inference tensors outside inference mode,
     forward-mode tangents (on the state, or on a boundary constant only), torch.func.jvp and torch.func.vmap (over
@@ -661,6 +665,7 @@ def test_call_state_is_per_thread_and_restored():
     assert len(contexts) == 4                                                   # the copy computes its own
 
 
+@pytest.mark.filterwarnings("ignore:.*curved cells have a scaled Jacobian:RuntimeWarning")   # random edge nodes: folded cells
 def test_copied_context_holds_a_dead_entry():
     """B2: a context copied during a call (what asyncio.create_task does) holds a closed entry afterwards, with no
     tensor in it: run later, the law computes a new context (after a change of the diffusion too), another law runs
@@ -712,6 +717,7 @@ def test_copied_context_holds_a_dead_entry():
         _close(got, want, 1e-13)
 
 
+@pytest.mark.filterwarnings("ignore:.*curved cells have a scaled Jacobian:RuntimeWarning")   # random edge nodes: folded cells
 @pytest.mark.parametrize("mode", ["no_grad", "inference_mode"])
 def test_mass_factor_memo_follows_the_modes(mode):
     """A lifted gradient computed under no_grad / inference_mode inside a split method (same state and
@@ -749,6 +755,7 @@ def test_mass_factor_memo_follows_the_modes(mode):
     assert abs(float((g * d).sum()) - fd) <= 1e-6 * max(1.0, abs(fd)), (float((g * d).sum()), fd)
 
 
+@pytest.mark.filterwarnings("ignore:.*curved cells have a scaled Jacobian:RuntimeWarning")   # random edge nodes: folded cells
 def test_one_inverse_mass_factor_per_call(monkeypatch):
     """B4/C3: one ``_mass_factor(inverse=True)`` per outermost call on a curved mesh with two boundary groups, for
     residual, rhs and lifted_gradient, with a context that calls lifted_gradient, and with points that require grad
@@ -783,6 +790,7 @@ def test_one_inverse_mass_factor_per_call(monkeypatch):
                 assert calls.count(True) == 1, (cls.__name__, method, points.requires_grad, points.is_inference())
 
 
+@pytest.mark.filterwarnings("ignore:.*curved cells have a scaled Jacobian:RuntimeWarning")   # random edge nodes: folded cells
 def test_mass_factor_memo_follows_requires_grad():
     """B5: points that start to require grad during a call (``requires_grad_`` keeps the version counter) receive a
     factor with a graph: d residual / d points equals that of a law whose points required grad from the start."""

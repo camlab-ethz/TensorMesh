@@ -404,6 +404,32 @@ def test_laws_without_quantities_and_custom_quantities():
         Shaped.from_space(V, [0.6, -0.3], inflow=1.3).check_admissible(u)
 
 
+class _OutflowDepth(_PositiveAdvection):
+    """A positive quantity with an outflow flux on the boundary (no exterior state for the flux), whose diffusion sees
+    boundary_state all the same: the default viscous boundary state (the Dirichlet data)."""
+
+    def boundary_flux(self, name, u, n, x, t):
+        return (self.flux(u, x, t) * n[..., None, :]).sum(-1)
+
+
+# catches: the viscous exterior state of a law that overrides boundary_flux and boundary_state but not
+# viscous_boundary_state left unchecked (its viscous terms see boundary_state), or boundary_state checked for a law
+# that does not use it (no diffusion)
+def test_the_default_viscous_exterior_state_of_a_law_with_its_own_boundary_flux():
+    V = FunctionSpace(R.fixture("tri"), "DG", 1)
+    law = _OutflowDepth.from_space(V, [0.6, -0.3], inflow=-1.0, diffusion=0.1)
+    u = law.project(lambda x: 1.0 + 0.5 * torch.sin(3 * x[..., 0]))
+    with pytest.raises(InadmissibleStateError) as caught:
+        law.check_admissible(u)
+    report = caught.value.report
+    assert (report.quantity, report.where, report.value) == ("depth", "viscous exterior state", -1.0)
+    with pytest.raises(InadmissibleStateError):
+        law.time_step(u)
+    inviscid = _OutflowDepth.from_space(V, [0.6, -0.3], inflow=-1.0)
+    assert 0.4 < inviscid.check_admissible(u)["depth"] < 0.6
+    assert law.has_viscous and not inviscid.has_viscous
+
+
 # ======================================================================================
 # the stage hook
 # ======================================================================================
@@ -434,6 +460,67 @@ def test_admissibility_check_memo_minima_and_reset():
         AdmissibilityCheck(lambda t, u: u)
 
 
+# catches: a memo that skips the check of the state checked last at another time (a boundary state that depends on
+# t), on other points (update_points, or the points changed in place) or with other constants of the law (assigned or
+# changed in place), or for a time that requires grad
+def test_the_memo_follows_the_time_and_the_points():
+    good, bad = torch.tensor(LEFT, dtype=DT), torch.tensor((1.0, 0.0, 0.0, -1.0), dtype=DT)     # bad: p = -0.4
+
+    def by_time(x, t=0.0):                                         # admissible before t = 0.5, not after
+        return torch.where(torch.as_tensor(t) < 0.5, good.to(x), bad.to(x)).expand(*x.shape[:-1], 4)
+
+    def by_place(x, t=0.0):                                        # admissible for x < 2, not beyond
+        return torch.where(x[..., :1] < 2.0, good.to(x), bad.to(x))
+    law = euler_on("tri", 1, conditions={"boundary": by_time})
+    u = smooth_state(law)
+    check = AdmissibilityCheck(law)
+    check(0.0, u)
+    check(torch.tensor(0.0, dtype=DT), u, Stage(0, 3, 0.0, 0.1))
+    assert check.checks == 1                                       # the same state, time and points: skipped
+    with pytest.raises(InadmissibleStateError) as caught:
+        check(1.0, u)
+    assert (caught.value.report.where, caught.value.report.time) == ("exterior state", 1.0)
+    t = torch.tensor(0.25, dtype=DT, requires_grad=True)
+    check(t, u)
+    check(t, u)
+    assert check.checks == 3                                       # a time that requires grad: always checked
+
+    law = euler_on("tri", 1, conditions={"boundary": by_place})
+    u = smooth_state(law)
+    check = AdmissibilityCheck(law)
+    check(0.0, u)
+    points = law.evaluator.points.detach().clone()
+    shift = torch.tensor([5.0, 0.0], dtype=DT)
+    law.update_points(points + shift)
+    with pytest.raises(InadmissibleStateError) as caught:
+        check(0.0, u)
+    assert caught.value.report.where == "exterior state"
+    law.update_points(points)
+    check(0.0, u)
+    assert check.checks == 2
+    with torch.no_grad():
+        points.add_(shift)                                         # the points of the law, changed in place
+    with pytest.raises(InadmissibleStateError) as caught:
+        check(0.0, u)
+    assert caught.value.report.where == "exterior state"
+
+    V = FunctionSpace(R.fixture("tri"), "DG", 1)
+    law = _PositiveAdvection.from_space(V, [0.6, -0.3], inflow=1.3)
+    u = law.project(lambda x: 1.0 + 0.5 * torch.sin(3 * x[..., 0]))
+    check = AdmissibilityCheck(law)
+    check(0.0, u)
+    law.inflow = -1.0                                              # a constant of the law, assigned
+    with pytest.raises(InadmissibleStateError) as caught:
+        check(0.0, u)
+    assert caught.value.report.where == "exterior state"
+    law.inflow = 1.3
+    check(0.0, u)
+    with torch.no_grad():
+        law.inflow.fill_(-1.0)                                     # and changed in place
+    with pytest.raises(InadmissibleStateError):
+        check(0.0, u)
+
+
 # catches: a hook that detaches, copies or reorders the stage values (the graph of the step changes)
 def test_derivatives_through_a_checked_step():
     law = euler_on("tri", 1, shock_capturing=ArtificialViscosity(threshold=-3.0))
@@ -444,7 +531,7 @@ def test_derivatives_through_a_checked_step():
     def derivatives(hook):
         u = u0.clone().requires_grad_(True)
         step = stepper(law, hook)
-        u1 = step.step(0.0, step.step(0.0, u, dt), dt)
+        u1 = step.step(dt, step.step(0.0, u, dt), dt)
         loss = (u1 ** 2).sum()
         g, = torch.autograd.grad(loss, u, create_graph=True)
         hvp, = torch.autograd.grad((g * direction).sum(), u)
