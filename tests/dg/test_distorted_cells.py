@@ -2,15 +2,18 @@
 
 * ``scaled_jacobian``: 1 on straight cells; ``(1 − a) / (1 + a)`` for ``x = r + a r (1 − r − s)`` and ``(1 − b) / (1 +
   b)`` for ``x = r − b r (1 − r)`` on one ``triangle6`` (Gmsh node order, reordered); not positive on a folded cell;
-  blind to a shear with ``det J = 1``.
+  0 on a collapsed one (``det J = 0`` everywhere), NaN for points that are not finite; blind to a shear with ``det J =
+  1``.
 * The heat equation (``LinearAdvection``, zero velocity, ``diffusion=1``, homogeneous Dirichlet data, ``"DG"`` of degree
   3, the default penalty and rules) on those single cells: map A (``a = 0.85``, scaled Jacobian 0.081) has every
   eigenvalue in the left half-plane, but one SSPRK3 step at ``time_step`` amplifies by 5.37; map B (``b = 0.99``,
   0.005) has an eigenvalue with real part 2.6e4: no step is stable.
 * The warning: a law with viscous terms on cells below ``distortion_warning`` warns once, at the line of the caller;
   an inviscid law, a straight mesh and a threshold of 0 do not; assigning shock capturing to an inviscid law on such
-  cells warns; ``update_points`` onto such cells warns (once per law).
+  cells warns; ``update_points`` onto such cells warns (once per law); collapsed cells and points that are not finite
+  warn.
 """
+import math
 import warnings
 
 import meshio
@@ -47,6 +50,13 @@ def heat(mesh, degree=3):
                                           inflow=0.0)
 
 
+def collapsed_cell():
+    """One triangle6 with its six nodes on a line (vertices at x = 0, 1, 3, edge nodes at the midpoints)."""
+    v = np.array([[0.0, 0.0], [1.0, 0.0], [3.0, 0.0]])
+    nodes = np.concatenate([v, (v + v[[1, 2, 0]]) / 2])
+    return Mesh(meshio.Mesh(points=nodes, cells=[("triangle6", np.arange(6)[None])]), reorder=True)
+
+
 def spectrum(law):
     n = law.n_dofs
     columns = law.rhs(torch.eye(n, dtype=DT)[:, :, None], 0.0)[..., 0]               # [n (unit vector), n]
@@ -64,6 +74,7 @@ def test_scaled_jacobian():
         assert float(heat(one_cell(map_a(a)), 1).scaled_jacobian) == pytest.approx((1 - a) / (1 + a), rel=1e-12)
     assert float(heat(one_cell(map_b(0.99)), 1).scaled_jacobian) == pytest.approx(0.01 / 1.99, rel=1e-12)
     assert float(heat(one_cell(map_a(1.5)), 1).scaled_jacobian) < 0                  # folded: det J < 0 near r = 1
+    assert float(heat(collapsed_cell(), 1).scaled_jacobian) == 0.0                     # det J = 0 everywhere: not 0/0
     sheared = heat(one_cell(lambda r, s: (r + 1.0 * s * s, s)), 1)                    # det J = 1: not seen
     assert float(sheared.scaled_jacobian) == pytest.approx(1.0, rel=1e-12)
     law = heat(one_cell(map_a(0.85)), 1)
@@ -123,3 +134,15 @@ def test_distortion_warning_after_update_points():
         warnings.simplefilter("error")
         law.update_points(distorted.clone())                                          # once per law
 
+
+def test_collapsed_and_non_finite_cells_warn():
+    with pytest.warns(RuntimeWarning, match=r"scaled Jacobian .* the smallest 0 "):
+        heat_ = LinearAdvection.from_space(FunctionSpace(collapsed_cell(), "DG", 1), velocity=[0.0, 0.0],
+                                           diffusion=1.0, inflow=0.0)
+    assert float(heat_.scaled_jacobian) == 0.0
+    law = heat(one_cell(map_a(0.2)), 1)
+    points = law.evaluator.points.detach().clone()
+    points[4, 0] = float("nan")
+    with pytest.warns(RuntimeWarning, match=r"scaled Jacobian .* or not finite, the smallest nan"):
+        law.update_points(points)
+    assert math.isnan(float(law.scaled_jacobian))

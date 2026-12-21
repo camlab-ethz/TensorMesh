@@ -986,14 +986,16 @@ class ConservationLaw(nn.Module):
         Sampled at the equispaced lattice of degree ``2 D (m − 1)`` of the
         reference cell (its vertices included; ``m`` the order of the mesh),
         ``det J`` signed by the orientation of the cell, so that a folded cell
-        has a value ``<= 0``; without gradients, cached for the current
-        points. On curved cells the BR2 viscous terms lose the symmetry and
-        the definiteness they have on straight cells, and the step of
-        :meth:`time_step` can be unstable on strongly distorted cells: a law
-        with viscous terms warns when a cell is below
-        :attr:`distortion_warning` (0.3, calibrated in the notes of
-        :meth:`time_step`). The measure does not see every distortion: a
-        shear such as ``x = r + d s²`` keeps ``det J = 1``.
+        has a value ``<= 0`` and a collapsed one (``det J = 0`` at every
+        point) the value 0; NaN where the points are not finite; without
+        gradients, cached for the current points. On curved cells the BR2
+        viscous terms lose the symmetry and the definiteness they have on
+        straight cells, and the step of :meth:`time_step` can be unstable on
+        strongly distorted cells: a law with viscous terms warns when a cell
+        is below :attr:`distortion_warning` (0.3, calibrated in the notes of
+        :meth:`time_step`) or its value is not finite. The measure does not
+        see every distortion: a shear such as ``x = r + d s²`` keeps
+        ``det J = 1``.
         """
         return self._scaled_jacobian()
 
@@ -1013,13 +1015,14 @@ class ConservationLaw(nn.Module):
                 coords = points.detach()[ev.elements]                                   # [E, n_geom, D]
                 _, det = _adjugate(_jacobian(coords, dN.to(dtype=points.dtype, device=points.device)))   # [E, P]
                 det = torch.where(det.sum(-1, keepdim=True) < 0, -det, det)
-                value = det.amin(-1) / det.amax(-1)
+                low, high = det.amin(-1), det.amax(-1)                    # high >= 0 (or NaN) after the flip
+                value = torch.where(high == 0, torch.zeros_like(high), low / high)   # collapsed: 0, not 0 / 0
         self._derived_put("scaled_jacobian", value)
         return value
 
     def _warn_distortion(self) -> None:
-        """Warn once per law when it has viscous terms on cells below :attr:`distortion_warning`, at the line of the
-        user that built or changed the law."""
+        """Warn once per law when it has viscous terms on cells below :attr:`distortion_warning` (or with a scaled
+        Jacobian that is not finite), at the line of the user that built or changed the law."""
         self._distortion_checked = True
         if self._affine or self._n_cells == 0 or not self.has_viscous or self.__dict__.get("_distortion_warned"):
             return
@@ -1027,17 +1030,17 @@ class ConservationLaw(nn.Module):
         if not threshold > 0:
             return
         sj = self._scaled_jacobian()
-        bad = sj < threshold
+        bad = ~(sj >= threshold)                                                    # NaN warns too
         count = int(bad.sum())
         if count:
             self._distortion_warned = True
-            worst = int(sj.argmin())
+            worst = int(sj.argmin())                                                # a NaN first
             warnings.warn(f"{type(self).__name__}: {count} of {self._n_cells} curved cells have a scaled Jacobian "
-                          f"(min det J / max det J) below {threshold:g}, the smallest {float(sj[worst]):.3g} (cell "
-                          f"{worst}); on cells this distorted the default time step was unstable for the heat "
-                          f"equation in measured cases, and no BR2 penalty is known to keep the viscous terms "
-                          f"stable (see the notes of ConservationLaw.time_step)", RuntimeWarning,
-                          stacklevel=_outside_stacklevel())
+                          f"(min det J / max det J) below {threshold:g} or not finite, the smallest "
+                          f"{float(sj[worst]):.3g} (cell {worst}); on cells this distorted the default time step "
+                          f"was unstable for the heat equation in measured cases, and no BR2 penalty is known to "
+                          f"keep the viscous terms stable (see the notes of ConservationLaw.time_step)",
+                          RuntimeWarning, stacklevel=_outside_stacklevel())
 
     @property
     def has_viscous(self) -> bool:
