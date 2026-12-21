@@ -216,6 +216,7 @@ def _dense_liftings(law, u):
     return local, L_int, L_bnd
 
 
+@pytest.mark.filterwarnings("ignore:.*curved cells have a scaled Jacobian:RuntimeWarning")   # random edge nodes: folded cells
 @pytest.mark.parametrize("dim,order,family", [(2, 1, "DG"), (2, 2, "DG"), (3, 1, "DG"), (3, 2, "DG"),
                                               (2, 1, "sorted"), (2, 2, "sorted"), (3, 1, "sorted"),
                                               (3, 2, "sorted")])
@@ -294,6 +295,7 @@ class _ChangedHeat(_Heat):
         return 2 * super().viscous_facet_residual(u, t)
 
 
+@pytest.mark.filterwarnings("ignore:.*curved cells have a scaled Jacobian:RuntimeWarning")   # random edge nodes: folded cells
 @pytest.mark.parametrize("dim,order", [(2, 1), (2, 2), (3, 1)])
 def test_fused_and_split_paths(dim, order):
     mesh = _mesh(dim, order=order, n=2, seed=12, curved=0.1)
@@ -532,6 +534,7 @@ def _advection_diffusion(order=1, p=1, seed=21, **kwargs):
     return mesh, LinearAdvection.from_space(FunctionSpace(mesh, "DG", p), [1.0, 0.5], diffusion=0.1, **kwargs)
 
 
+@pytest.mark.filterwarnings("ignore:.*curved cells have a scaled Jacobian:RuntimeWarning")   # random edge nodes: folded cells
 def test_inference_tensors_forward_ad_and_torch_func():
     """The lifted gradients are summed out of place, so inference tensors outside inference mode,
     forward-mode tangents (on the state, or on a boundary constant only), torch.func.jvp and torch.func.vmap (over
@@ -661,6 +664,7 @@ def test_call_state_is_per_thread_and_restored():
     assert len(contexts) == 4                                                   # the copy computes its own
 
 
+@pytest.mark.filterwarnings("ignore:.*curved cells have a scaled Jacobian:RuntimeWarning")   # random edge nodes: folded cells
 def test_copied_context_holds_a_dead_entry():
     """B2: a context copied during a call (what asyncio.create_task does) holds a closed entry afterwards, with no
     tensor in it: run later, the law computes a new context (after a change of the diffusion too), another law runs

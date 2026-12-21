@@ -42,6 +42,8 @@ import hashlib
 import json
 import math
 import numbers
+import os
+import sys
 import warnings
 import weakref
 from collections.abc import Mapping
@@ -264,6 +266,19 @@ def _check_penalty(value) -> float:
     if not (math.isfinite(penalty) and penalty > 0):
         raise ValueError(f"viscous_penalty must be a finite positive real number, got {value!r}")
     return penalty
+
+
+#: the directory of the package, with a trailing separator (frames inside it are not the user's)
+_PACKAGE = os.path.dirname(os.path.dirname(os.path.abspath(__file__))) + os.sep
+
+
+def _outside_stacklevel() -> int:
+    """The ``stacklevel`` of ``warnings.warn``, called by the caller of this function, that names the first frame
+    outside ``tensormesh``: the line of the user that built the law or changed it."""
+    frame, level = sys._getframe(1), 1                    # level 1: the frame that calls warnings.warn
+    while frame.f_back is not None and os.path.abspath(frame.f_code.co_filename).startswith(_PACKAGE):
+        frame, level = frame.f_back, level + 1
+    return level
 
 
 def _scalar_constant(name: str, value, minimum: float, strict: bool = True):
@@ -1003,7 +1018,8 @@ class ConservationLaw(nn.Module):
         return value
 
     def _warn_distortion(self) -> None:
-        """Warn once per law when it has viscous terms on cells below :attr:`distortion_warning`."""
+        """Warn once per law when it has viscous terms on cells below :attr:`distortion_warning`, at the line of the
+        user that built or changed the law."""
         self._distortion_checked = True
         if self._affine or self._n_cells == 0 or not self.has_viscous or self.__dict__.get("_distortion_warned"):
             return
@@ -1020,7 +1036,8 @@ class ConservationLaw(nn.Module):
                           f"(min det J / max det J) below {threshold:g}, the smallest {float(sj[worst]):.3g} (cell "
                           f"{worst}); on cells this distorted the default time step was unstable for the heat "
                           f"equation in measured cases, and no BR2 penalty is known to keep the viscous terms "
-                          f"stable (see the notes of ConservationLaw.time_step)", RuntimeWarning, stacklevel=3)
+                          f"stable (see the notes of ConservationLaw.time_step)", RuntimeWarning,
+                          stacklevel=_outside_stacklevel())
 
     @property
     def has_viscous(self) -> bool:
@@ -1070,7 +1087,9 @@ class ConservationLaw(nn.Module):
         r"""New geometry, same topology, for every evaluator of the law (one shared tensor).
 
         The cached mass factors and ``h`` follow. Points that require grad
-        are used as they are.
+        are used as they are. A law with viscous terms checks the distortion
+        of the new cells (:attr:`scaled_jacobian`) and warns, once per law,
+        as when it was built.
 
         Raises
         ------
@@ -1084,6 +1103,8 @@ class ConservationLaw(nn.Module):
         shared = evaluators[0].points
         for evaluator in evaluators[1:]:
             evaluator.update_points(shared)
+        if "_distortion_checked" in self.__dict__:                                  # built: check the new cells
+            self._warn_distortion()
 
     def _own_points(self) -> None:
         """Every evaluator at one detached clone of the points (before a load that copies in place)."""

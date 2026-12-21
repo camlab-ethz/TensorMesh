@@ -7,8 +7,9 @@
   3, the default penalty and rules) on those single cells: map A (``a = 0.85``, scaled Jacobian 0.081) has every
   eigenvalue in the left half-plane, but one SSPRK3 step at ``time_step`` amplifies by 5.37; map B (``b = 0.99``,
   0.005) has an eigenvalue with real part 2.6e4: no step is stable.
-* The warning: a law with viscous terms on cells below ``distortion_warning`` warns once; an inviscid law, a straight
-  mesh and a threshold of 0 do not; assigning shock capturing to an inviscid law on such cells warns.
+* The warning: a law with viscous terms on cells below ``distortion_warning`` warns once, at the line of the caller;
+  an inviscid law, a straight mesh and a threshold of 0 do not; assigning shock capturing to an inviscid law on such
+  cells warns; ``update_points`` onto such cells warns (once per law).
 """
 import warnings
 
@@ -89,8 +90,9 @@ def test_heat_operator_on_map_b_has_growing_modes():
 def test_distortion_warning():
     distorted = one_cell(map_a(0.85))                                                 # 0.081
     V = FunctionSpace(distorted, "DG", 1)
-    with pytest.warns(RuntimeWarning, match=r"1 of 1 curved cells have a scaled Jacobian .* below 0\.3"):
+    with pytest.warns(RuntimeWarning, match=r"1 of 1 curved cells have a scaled Jacobian .* below 0\.3") as caught:
         law = LinearAdvection.from_space(V, velocity=[0.0, 0.0], diffusion=1.0, inflow=0.0)
+    assert [w.filename for w in caught if "scaled Jacobian" in str(w.message)] == [__file__]   # the caller's line
     with warnings.catch_warnings():
         warnings.simplefilter("error")
         law._warn_distortion()                                                        # once per law
@@ -102,5 +104,22 @@ def test_distortion_warning():
             distortion_warning = 0.0
         Quiet.from_space(V, velocity=[0.0, 0.0], diffusion=1.0, inflow=0.0)
         gas = CompressibleEuler.from_space(V, conditions={"boundary": "wall"})
-    with pytest.warns(RuntimeWarning, match="scaled Jacobian"):
+    with pytest.warns(RuntimeWarning, match="scaled Jacobian") as caught:
         gas.shock_capturing = ArtificialViscosity()                                   # now viscous
+    assert [w.filename for w in caught if "scaled Jacobian" in str(w.message)] == [__file__]
+
+
+def test_distortion_warning_after_update_points():
+    mild = FunctionSpace(one_cell(map_a(0.2)), "DG", 1)                               # 0.667: no warning
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        law = LinearAdvection.from_space(mild, velocity=[0.0, 0.0], diffusion=1.0, inflow=0.0)
+        law.update_points(law.evaluator.points.detach() * 2.0)                       # still 0.667
+    distorted = one_cell(map_a(0.85)).points.to(law.evaluator.points)
+    with pytest.warns(RuntimeWarning, match=r"scaled Jacobian .* the smallest 0\.081") as caught:
+        law.update_points(distorted)
+    assert [w.filename for w in caught if "scaled Jacobian" in str(w.message)] == [__file__]
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        law.update_points(distorted.clone())                                          # once per law
+
