@@ -187,6 +187,7 @@ def test_modal_table(dim, p):
     _close(T[:, n_low:].transpose(0, 1) @ low, torch.zeros(n - n_low, low.shape[1], dtype=DT), 1e-12)
 
 
+@pytest.mark.filterwarnings("ignore:.*curved cells have a scaled Jacobian:RuntimeWarning")   # random edge nodes: folded cells
 @pytest.mark.parametrize("dim,order,p", [(2, 1, 1), (2, 1, 2), (2, 1, 3), (2, 2, 2), (3, 1, 1), (3, 1, 2)])
 def test_sensor_against_my_projection(dim, order, p):
     mesh = _mesh(dim, order=order, n=2, seed=3 + p, curved=0.15 if order == 2 else 0.0)
@@ -471,6 +472,7 @@ def _frozen(law, holder, seed):
     holder["g"] = 1 + c[:, None] * psi_top
 
 
+@pytest.mark.filterwarnings("ignore:.*curved cells have a scaled Jacobian:RuntimeWarning")   # random edge nodes: folded cells
 @pytest.mark.parametrize("dim,order,p", [(2, 1, 1), (2, 1, 2), (2, 2, 2), (3, 1, 1), (3, 1, 2), (3, 2, 1)])
 def test_artificial_terms_are_br2_with_neumann(dim, order, p):
     mesh = _mesh(dim, order=order, n=2, seed=10 + p, curved=0.1 if order == 2 else 0.0)
