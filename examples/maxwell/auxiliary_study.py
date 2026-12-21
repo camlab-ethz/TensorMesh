@@ -229,7 +229,7 @@ def run_case(spec, queue):
                 solver = auxiliary_factory(spec["aux_solver"], spec["aux_options"])
             preconditioner = (AMS if spec["family"] == "N1curl" else ADS)(
                 A, space, essential=True, solver=solver, smoother=spec.get("smoother", "chebyshev"),
-                sweeps=spec.get("sweeps", 2))
+                sweeps=spec.get("sweeps", 2), vector=spec.get("vector", "components"))
             if spec.get("summed"):
                 sum_components(preconditioner)
             _sync(device)
@@ -351,10 +351,10 @@ def _timing(record):
 
 
 def default_cycle(record):
-    """Whether a record has the default cycle (the comparisons of ``--summed``, ``--smoother`` and ``--sweeps`` are
-    left out of the tables)."""
+    """Whether a record has the default cycle (the comparisons of ``--summed``, ``--smoother``, ``--sweeps`` and
+    ``--vector`` are left out of the tables)."""
     return (not record.get("summed") and record.get("smoother", "chebyshev") == "chebyshev"
-            and record.get("sweeps", 2) == 2)
+            and record.get("sweeps", 2) == 2 and record.get("vector", "components") == "components")
 
 
 def report(paths, min_dofs=30000):
@@ -427,7 +427,11 @@ def main(argv=None):
                         help="aux, aux-exact: the degree of the Chebyshev smoother or the number of l1-Jacobi sweeps")
     parser.add_argument("--summed", action="store_true",
                         help="aux, aux-exact: sum the corrections of the components of the interpolation in one step "
-                             "instead of taking them in turn (left out of --report, as are --smoother and --sweeps)")
+                             "instead of taking them in turn (left out of --report, as are --smoother, --sweeps and "
+                             "--vector)")
+    parser.add_argument("--vector", default="components", choices=["components", "block"],
+                        help="aux, aux-exact: the vector option of AMS and ADS ('block' needs exact auxiliary "
+                             "solves, aux-exact)")
     parser.add_argument("--device", default="cpu")
     parser.add_argument("--rtol", type=float, default=1e-8)
     parser.add_argument("--maxiter", type=int, default=20000)
@@ -474,7 +478,7 @@ def main(argv=None):
                     spec = dict(family=args.family, degree=degree, h=h, case=case, method=method,
                                 device=args.device, rtol=args.rtol, maxiter=args.maxiter, cache=args.cache,
                                 aux_solver=args.aux_solver, aux_options=args.aux_options, summed=args.summed,
-                                smoother=args.smoother, sweeps=args.sweeps)
+                                smoother=args.smoother, sweeps=args.sweeps, vector=args.vector)
                     dofs = sizes.get((degree, h))
                     if method in limits and dofs is not None and dofs > limits[method]:
                         record = dict(spec, dofs=dofs, error=f"skipped: more than {limits[method]} DOFs")

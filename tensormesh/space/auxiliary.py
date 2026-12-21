@@ -87,10 +87,12 @@ does not enlarge the error either.
 ``"direct"``, ``"auto"`` or a callable that receives an auxiliary matrix
 (:class:`~tensormesh.sparse.SparseMatrix`) and returns a callable
 ``r ↦ z ≈ A_aux⁻¹ r`` on vectors of its device and dtype. ``"amg"`` is a
-V-cycle of classical AMG (Ruge–Stüben coarsening with the second pass) of
-torch-sla's PyAMG hierarchy (the hierarchy is built by PyAMG on the CPU, the
-cycle runs with ``torch.sparse`` on the device of the matrix; it needs the
-optional dependency ``pyamg``; see
+V-cycle of classical AMG (Ruge–Stüben coarsening with the second pass) with
+an l1-Jacobi sweep before and after the coarse-grid correction on every
+level and the inverse of the coarsest matrix computed once, a fixed
+symmetric positive definite map (the hierarchy is built by PyAMG on the
+CPU, the cycle runs with ``torch.sparse`` on the device of the matrix; it
+needs the optional dependency ``pyamg``; see
 :func:`~tensormesh.space.auxiliary.amg_solver`). ``"direct"`` is a sparse
 factorization (torch-sla's ``SparseTensor.factorize``: SuperLU on the CPU,
 cuDSS on a GPU; SciPy's SuperLU where torch-sla has no ``factorize``), exact
@@ -117,7 +119,9 @@ conjugate gradients live here for now.
 """
 import importlib.util
 import json
+import math
 import time
+import types
 import warnings
 from typing import Callable, Dict, Optional, Union
 
@@ -238,6 +242,37 @@ def _galerkin(P: SparseMatrix, A: SparseMatrix) -> SparseMatrix:
     return SparseMatrix(values[order], row[order], col[order], shape=(Ps[1], Ps[1]))
 
 
+def _auxiliary_matrix(P: SparseMatrix, A: SparseMatrix, name: str, cause: str) -> SparseMatrix:
+    """``Pᵀ A P``, checked against the round-off of its products.
+
+    Every column of ``P`` is a nonzero vector that a positive definite ``A`` does not annihilate, so the diagonal
+    is positive. A Galerkin matrix that vanishes in exact arithmetic (``Gᵀ A G`` and ``Cᵀ A C`` at ``β = 0``) is
+    the round-off of the products, mostly with diagonal entries of both signs, which no auxiliary solver can take
+    for a positive definite matrix: a ``ValueError`` that gives ``cause``. Its diagonal can also come out positive
+    (where ``A`` is assembled from products of rounded values, ``cᵀ A c`` is a sum of squares): a diagonal
+    no larger than the bound ``eps · max|P| · max(|P|ᵀ l1)`` of that round-off (``l1`` the row sums of ``|A|``)
+    warns, as it may also be a very small ``β``.
+    """
+    Q = _galerkin(P, A)
+    values, row, col, shape = _parts(Q)
+    on = row == col
+    diagonal = torch.zeros(shape[0], dtype=values.dtype, device=values.device).index_add_(0, row[on], values[on])
+    bad = int((~(diagonal > 0)).sum())
+    if bad:
+        raise ValueError(f"the auxiliary matrix {name} is not positive definite: {bad} of its {shape[0]} diagonal "
+                         f"entries are not positive (they lie in [{float(diagonal.min()):.2e}, "
+                         f"{float(diagonal.max()):.2e}]). {cause}")
+    Av, Ar, _, As = _parts(A)
+    Pv, Pr, Pc, Ps = _parts(P)
+    l1 = torch.zeros(As[0], dtype=Av.dtype, device=Av.device).index_add_(0, Ar, Av.abs())
+    weights = torch.zeros(Ps[1], dtype=Pv.dtype, device=Pv.device).index_add_(0, Pc, Pv.abs() * l1[Pr])
+    bound = torch.finfo(values.dtype).eps * float(Pv.abs().max()) * float(weights.max())
+    if float(diagonal.max()) <= bound:
+        warnings.warn(f"the auxiliary matrix {name} is no larger than the round-off of its products (diagonal "
+                      f"entries up to {float(diagonal.max()):.2e}, round-off up to {bound:.2e}). {cause}")
+    return Q
+
+
 def _columns(P: SparseMatrix, start: int, step: int) -> SparseMatrix:
     """The columns ``start::step`` of ``P``, renumbered."""
     values, row, col, (n_rows, n_cols) = _parts(P)
@@ -253,8 +288,99 @@ def _pyamg_available() -> bool:
     return importlib.util.find_spec("pyamg") is not None
 
 
-def amg_solver(method: str = "ruge_stuben", **options) -> Callable:
+def _scipy_csr(matrix, dtype: torch.dtype, device: torch.device) -> torch.Tensor:
+    """A SciPy sparse matrix as a ``torch.sparse_csr_tensor`` (duplicates summed, column indices sorted)."""
+    import numpy as np
+
+    matrix = matrix.tocsr(copy=True)
+    matrix.sum_duplicates()
+    matrix.sort_indices()
+    return torch.sparse_csr_tensor(torch.from_numpy(matrix.indptr.astype(np.int64)),
+                                   torch.from_numpy(matrix.indices.astype(np.int64)),
+                                   torch.from_numpy(np.ascontiguousarray(matrix.data, dtype=np.float64)),
+                                   size=matrix.shape).to(dtype=dtype, device=device)
+
+
+def _coarse_inverse(dense: torch.Tensor) -> torch.Tensor:
+    """The inverse of a symmetric positive (semi)definite dense matrix, in float64: from its Cholesky factor, or,
+    when that fails, the pseudo-inverse from its eigenvalues (a singular coarsest matrix); symmetric."""
+    factor, info = torch.linalg.cholesky_ex(dense)
+    if int(info) == 0:
+        inverse = torch.cholesky_inverse(factor)
+    else:
+        w, V = torch.linalg.eigh(dense)
+        keep = w > w.abs().max() * dense.shape[0] * torch.finfo(dense.dtype).eps
+        inverse = (V[:, keep] / w[keep]) @ V[:, keep].T
+    return (inverse + inverse.T) / 2
+
+
+class _AMGCycle:
+    """One symmetric V-cycle over the levels of an algebraic multigrid hierarchy of PyAMG.
+
+    ``sweeps`` l1-Jacobi sweeps ``x += D_l1⁻¹ (b - A_l x)`` before and after the coarse-grid correction, the
+    transpose of the interpolation as restriction, and on the coarsest level the product with an inverse
+    computed once at the setup. Every step reduces the error in the energy norm (the spectrum of
+    ``D_l1⁻¹ A_l`` lies in ``(0, 1]`` for every symmetric positive definite ``A_l``), so the cycle is a fixed
+    symmetric positive definite linear map for every matrix and degree.
+    """
+
+    #: The size up to which the coarsest level is inverted as a dense matrix; a larger one is factored sparse.
+    DENSE_COARSE = 4096
+
+    def __init__(self, hierarchy, dtype: torch.dtype, device: torch.device, sweeps: int):
+        import numpy as np
+
+        self.sweeps = sweeps
+        self.levels = []                                    # (A_l, P_l, P_lᵀ, D_l1⁻¹) above the coarsest level
+        for level in hierarchy.levels[:-1]:
+            l1 = np.asarray(abs(level.A).sum(axis=1), dtype=np.float64).ravel()
+            dinv = torch.from_numpy(np.where(l1 > 0, 1.0 / np.where(l1 > 0, l1, 1.0), 0.0))
+            self.levels.append((_scipy_csr(level.A, dtype, device), _scipy_csr(level.P, dtype, device),
+                                _scipy_csr(level.P.T, dtype, device), dinv.to(dtype=dtype, device=device)))
+        coarse = hierarchy.levels[-1].A
+        self.sizes = [int(level.A.shape[0]) for level in hierarchy.levels]
+        if coarse.shape[0] <= self.DENSE_COARSE:
+            dense = torch.from_numpy(np.asarray(coarse.toarray(), dtype=np.float64))
+            self._coarse = _coarse_inverse(dense).to(dtype=dtype, device=device)
+            self._coarse_solve = None
+        else:
+            values = torch.from_numpy(np.asarray(coarse.tocoo().data, dtype=np.float64)).to(dtype=dtype, device=device)
+            row = torch.from_numpy(coarse.tocoo().row.astype(np.int64)).to(device)
+            col = torch.from_numpy(coarse.tocoo().col.astype(np.int64)).to(device)
+            self._coarse_solve = direct_solver(SparseMatrix(values, row, col, shape=tuple(coarse.shape)))
+
+    def __call__(self, r: torch.Tensor) -> torch.Tensor:
+        return self._cycle(0, r)
+
+    def _cycle(self, index: int, b: torch.Tensor) -> torch.Tensor:
+        if index == len(self.levels):
+            return self._coarse @ b if self._coarse_solve is None else self._coarse_solve(b)
+        A, P, Pt, dinv = self.levels[index]
+        x = dinv * b
+        for _ in range(self.sweeps - 1):
+            x = x + dinv * (b - _mv(A, x))
+        x = x + _mv(P, self._cycle(index + 1, _mv(Pt, b - _mv(A, x))))
+        for _ in range(self.sweeps):
+            x = x + dinv * (b - _mv(A, x))
+        return x
+
+    def __repr__(self) -> str:
+        return f"_AMGCycle(sizes={self.sizes}, sweeps={self.sweeps})"
+
+
+def amg_solver(method: str = "ruge_stuben", *, sweeps: int = 1, **options) -> Callable:
     r"""A factory of algebraic multigrid V-cycles for auxiliary matrices (experimental).
+
+    PyAMG builds the hierarchy (the coarse matrices and the interpolations)
+    on the CPU; the V-cycle runs here, with ``torch.sparse`` on the device
+    and in the dtype of the matrix: ``sweeps`` l1-Jacobi sweeps
+    ``x += D_l1⁻¹ (b - A_l x)`` before and after the coarse-grid
+    correction, the transpose of the interpolation as restriction, and on
+    the coarsest level the product with its inverse, computed once at the
+    setup. The spectrum of ``D_l1⁻¹ A_l`` lies in ``(0, 1]`` for every
+    symmetric positive definite matrix, so every sweep reduces the error in
+    the energy norm and the cycle is a fixed symmetric positive definite
+    linear map, whatever the degree of the auxiliary space.
 
     Parameters
     ----------
@@ -262,44 +388,40 @@ def amg_solver(method: str = "ruge_stuben", **options) -> Callable:
         The coarsening of PyAMG. Default ``"ruge_stuben"``: classical AMG with
         the second pass of the Ruge–Stüben splitting
         (``CF=("RS", {"second_pass": True})`` unless ``CF`` is given;
-        ``CF="RS"`` is the first pass alone). Smoothed aggregation with
-        torch-sla's defaults takes up to about four times as many iterations
-        on the matrices ``Π_cᵀ A Π_c``, whose curl part has no derivative
-        along ``x_c``.
+        ``CF="RS"`` is the first pass alone).
+    sweeps : int, optional
+        The l1-Jacobi sweeps before and after the coarse-grid correction on
+        every level. Default 1.
     **options
-        Passed to torch-sla's ``PyAMGHierarchy.from_scipy_csr`` (and on to
-        PyAMG), e.g. ``max_coarse``, ``strength`` (a threshold),
-        ``num_pre_smooth``, ``CF``.
+        Passed to PyAMG's ``ruge_stuben_solver`` or
+        ``smoothed_aggregation_solver``, e.g. ``max_coarse`` (default 64),
+        ``max_levels`` (default 10), ``strength`` (a threshold of the
+        classical, or for smoothed aggregation the symmetric, strength of
+        connection, default 0.25; or a strength option of PyAMG) and ``CF``.
+        PyAMG's smoother and coarse-solver options build its own cycle,
+        which is not used.
 
     Notes
     -----
-    torch-sla's cycle smooths with weighted Jacobi (``ω = 2/3``), and PyAMG's
-    classical interpolation reaches the neighbours only. With the first pass
-    of the splitting alone, the iteration counts of
-    :class:`~tensormesh.space.AMS` grow from 16 to 26 between 38,114 and
-    317,111 DOFs (``"N1curl"`` 1, ``β = 1``, unstructured tetrahedra), and
-    those of :class:`~tensormesh.space.ADS` from 17 to 27 between 70,072 and
-    564,395 DOFs (``"RT"`` 1). The second pass, which gives every pair of
-    strongly connected fine points a common coarse point, keeps them at 12
-    and 14 (11 and 13 with exact auxiliary solves); on the finest meshes of
-    degrees 1 to 3 setup and solve together took 0.7 to 1.4 times as long
-    and 0.9 to 1.6 times the memory (``examples/maxwell/README.md``).
-
-    At jumps of the coefficients the V-cycles leave near-null modes of the
-    auxiliary problems almost uncorrected (with ``β`` jumping by ``10⁶``, one
-    eigenvalue of the preconditioned gradient problem is ``8·10⁻⁵``, the
-    others lie in ``[0.61, 1]``). The iteration counts then rise under
-    refinement, and vary between runs, where those with exact auxiliary
-    solves stay level; AmgX (``"amgx"``, distance-two interpolation) or
-    ``"direct"`` do better there.
+    PyAMG's classical interpolation reaches the neighbours only. With the
+    first pass of the Ruge–Stüben splitting alone the iteration counts grow
+    under refinement on unstructured tetrahedral meshes; the second pass,
+    which gives every pair of strongly connected fine points a common coarse
+    point, keeps them nearly level (``examples/maxwell/README.md`` has the
+    measurements). torch-sla's own cycle of the PyAMG hierarchy smooths with
+    point Jacobi of the fixed weight ``2/3``, which diverges on the levels of
+    the auxiliary matrices of degree 3 and 4 (``2/3 · λ_max(D⁻¹ A_l)`` up to
+    6), and solves the coarsest level by a least-squares solve in every
+    cycle, whose result varies between calls with Intel MKL: neither is a
+    fixed positive definite preconditioner for conjugate gradients, so it is
+    not used.
 
     Returns
     -------
     Callable
         ``factory(A) -> cycle``: for a :class:`~tensormesh.sparse.SparseMatrix`
-        ``A``, the hierarchy of PyAMG (built on the CPU) as torch-sla's
-        ``PyAMGHierarchy``, whose call runs one V-cycle with weighted-Jacobi
-        smoothing on the device and in the dtype of ``A``.
+        ``A``, the cycle on its hierarchy, a callable ``r ↦ z`` on vectors
+        of the device and dtype of ``A``.
 
     Raises
     ------
@@ -308,6 +430,14 @@ def amg_solver(method: str = "ruge_stuben", **options) -> Callable:
     """
     if method not in ("smoothed_aggregation", "ruge_stuben"):
         raise ValueError(f"method must be 'ruge_stuben' or 'smoothed_aggregation', got {method!r}")
+    if not isinstance(sweeps, int) or isinstance(sweeps, bool) or sweeps < 1:
+        raise ValueError(f"sweeps must be a positive integer, got {sweeps!r}")
+    strength_kind = "classical" if method == "ruge_stuben" else "symmetric"
+    options.setdefault("max_levels", 10)
+    options.setdefault("max_coarse", 64)
+    strength = options.setdefault("strength", 0.25)
+    if isinstance(strength, (int, float)) and not isinstance(strength, bool):
+        options["strength"] = (strength_kind, {"theta": float(strength)})
     if method == "ruge_stuben":
         options.setdefault("CF", ("RS", {"second_pass": True}))
 
@@ -315,12 +445,14 @@ def amg_solver(method: str = "ruge_stuben", **options) -> Callable:
         if not _pyamg_available():
             raise ImportError("the 'amg' auxiliary solver needs PyAMG: pip install pyamg (or the extra "
                               "tensormesh-fem[pyamg]); or pass solver='direct' or a callable")
-        from torch_sla.backends.pyamg_backend import PyAMGHierarchy
+        import pyamg
 
         values = A.values.detach()
-        return PyAMGHierarchy.from_scipy_csr(A.to_scipy_coo().tocsr(), method=method, device=values.device,
-                                             dtype=values.dtype, **options)
+        matrix = A.to_scipy_coo().tocsr().astype("float64")
+        create = pyamg.ruge_stuben_solver if method == "ruge_stuben" else pyamg.smoothed_aggregation_solver
+        return _AMGCycle(create(matrix, **options), values.dtype, values.device, sweeps)
 
+    build.options = dict(options, method=method, sweeps=sweeps)
     return build
 
 
@@ -331,14 +463,21 @@ def amg_solver(method: str = "ruge_stuben", **options) -> Callable:
 #: the smoother and the coarsening to AmgX's defaults, which does not make a fixed symmetric cycle for
 #: conjugate gradients. The residual is monitored with tolerance 0 (one cycle, never fewer):
 #: torch-amgx reads the residual history after each solve, and AmgX reports an error there when there
-#: is none.
-AMGX_CONFIG = {
+#: is none. Read-only: pass changes to :func:`~tensormesh.space.auxiliary.amgx_solver`.
+AMGX_CONFIG = types.MappingProxyType({
     "solver": "AMG", "scope": "main", "algorithm": "CLASSICAL", "selector": "PMIS", "interpolator": "D2",
     "max_iters": 1, "cycle": "V", "presweeps": 1, "postsweeps": 1, "max_levels": 50, "min_coarse_rows": 32,
     "coarse_solver": "DENSE_LU_SOLVER", "monitor_residual": 1, "store_res_history": 1, "tolerance": 0.0,
     "convergence": "ABSOLUTE", "norm": "L2", "print_solve_stats": 0,
-    "smoother": {"scope": "smoother", "solver": "JACOBI_L1"},
-}
+    "smoother": types.MappingProxyType({"scope": "smoother", "solver": "JACOBI_L1"}),
+})
+
+
+def _plain(config):
+    """A configuration as plain, independent dicts (for JSON and for changes that must not reach the original)."""
+    if isinstance(config, (dict, types.MappingProxyType)):
+        return {key: _plain(value) for key, value in config.items()}
+    return config
 
 
 def amgx_solver(config: Union[None, dict, str] = None) -> Callable:
@@ -371,21 +510,21 @@ def amgx_solver(config: Union[None, dict, str] = None) -> Callable:
     """
     if isinstance(config, str):
         text = config
-    elif config is None or isinstance(config, dict):
-        text = json.dumps({"config_version": 2, "solver": {**AMGX_CONFIG, **(config or {})}})
+    elif config is None or isinstance(config, (dict, types.MappingProxyType)):
+        text = json.dumps({"config_version": 2, "solver": {**_plain(AMGX_CONFIG), **_plain(config or {})}})
     else:
         raise TypeError(f"config must be None, a dict or an AmgX configuration string, got {type(config).__name__}")
     if "config_version" not in text:
         raise ValueError("an AmgX configuration string must set config_version (use 2)")
 
     def build(A: SparseMatrix):
-        from torch_sla.backends.amgx_backend import amgx_preconditioner, is_amgx_available
-
         values = A.values.detach()
         if values.device.type != "cuda":
             raise ValueError("the AmgX auxiliary solver needs a CUDA matrix; use solver='amg' or 'direct' on the CPU")
-        if not is_amgx_available():
+        if not _amgx_available():
             raise ImportError("the 'amgx' auxiliary solver needs torch-amgx (pip install torch-amgx) and CUDA")
+        from torch_sla.backends.amgx_backend import amgx_preconditioner     # not exported by torch-sla (0.4)
+
         return amgx_preconditioner(values, A.row_indices, A.col_indices, tuple(int(n) for n in A.shape), method=text)
 
     build.config = text
@@ -407,8 +546,14 @@ def direct_solver(A: SparseMatrix) -> Callable:
         try:
             factors = matrix.factorize(matrix_type="spd")
             return lambda r: factors.solve(r)
-        except Exception:                   # no cuDSS for a GPU matrix, or an older backend: SuperLU on the CPU
-            pass
+        except Exception as error:          # only a backend that is not there falls back, with a warning
+            if not _unavailable(error):
+                raise
+            warnings.warn(f"the sparse factorization of torch-sla is not available for this matrix ({error}); "
+                          "SciPy's SuperLU factors it on the CPU instead")
+    elif values.device.type != "cpu":
+        warnings.warn("this torch-sla has no SparseTensor.factorize: SciPy's SuperLU factors the auxiliary matrix "
+                      "on the CPU, and every solve moves the vectors there and back")
     import numpy as np
     from scipy.sparse.linalg import splu
 
@@ -421,13 +566,20 @@ def direct_solver(A: SparseMatrix) -> Callable:
     return apply
 
 
+def _unavailable(error: BaseException) -> bool:
+    """Whether ``error`` says that a backend is not installed or not supported (cuDSS for a CUDA matrix, an older
+    torch-sla), rather than that the factorization failed (a singular matrix, out of memory)."""
+    return isinstance(error, (ImportError, NotImplementedError, AttributeError)) or (
+        isinstance(error, RuntimeError) and "not available" in str(error))
+
+
 def _amgx_available() -> bool:
     if importlib.util.find_spec("torch_amgx") is None:
         return False
     try:
-        from torch_sla.backends.amgx_backend import is_amgx_available
+        from torch_sla import is_amgx_available
         return bool(is_amgx_available())
-    except Exception:                       # an older torch-sla without the AmgX backend
+    except ImportError:                     # an older torch-sla without the AmgX backend
         return False
 
 
@@ -460,32 +612,64 @@ def _solver_factory(solver):
 # ---------------------------------------------------------------------------
 def _pcg(matvec, b: torch.Tensor, precond, x0: Optional[torch.Tensor], rtol: float, atol: float,
          maxiter: int) -> Dict:
-    """Preconditioned conjugate gradients, stopping at ``||r||_2 <= max(atol, rtol ||b||_2)``."""
+    """Preconditioned conjugate gradients, stopping at ``||r||_2 <= max(atol, rtol ||b||_2)``.
+
+    ``b = 0`` gives ``x = 0`` (``A`` is nonsingular), whatever ``x0``. The iteration stops early, not converged,
+    on a breakdown, which ``breakdown`` describes: a residual that is not finite, ``pᵀ A p <= 0`` (``A`` not
+    positive definite) or ``rᵀ z <= 0`` (the preconditioner not positive definite).
+    """
+    b_norm = float(torch.linalg.vector_norm(b))
+    tol = max(float(atol), float(rtol) * b_norm) if math.isfinite(b_norm) else float(atol)
+    if b_norm == 0.0:
+        return dict(x=torch.zeros_like(b), iterations=0, converged=True, residual_norms=[0.0], tolerance=tol,
+                    breakdown=None)
     x = torch.zeros_like(b) if x0 is None else x0.detach().clone()
     r = b.clone() if x0 is None else b - matvec(x)
-    tol = max(float(atol), float(rtol) * float(torch.linalg.vector_norm(b)))
     norms = [float(torch.linalg.vector_norm(r))]
-    converged = norms[0] <= tol
-    iterations = 0
-    if not converged:
+    converged, breakdown, iterations = norms[0] <= tol, None, 0
+    if not math.isfinite(norms[0]):
+        converged, breakdown = False, "the initial residual is not finite"
+    if not converged and breakdown is None:
         z = precond(r)
-        p = z.clone()
         rz = torch.dot(r, z)
-        while iterations < maxiter:
+        if not float(rz) > 0:
+            breakdown = f"rᵀ z = {float(rz):.3e} for the first residual: the preconditioner is not positive definite"
+        p = z.clone()
+        while breakdown is None and iterations < maxiter:
             q = matvec(p)
-            alpha = rz / torch.dot(p, q)
+            pq = torch.dot(p, q)
+            if not float(pq) > 0:
+                breakdown = (f"pᵀ A p = {float(pq):.3e} in iteration {iterations + 1}: A is not positive definite "
+                             "(or the iteration reached the round-off of A)")
+                break
+            alpha = rz / pq
             x = x + alpha * p
             r = r - alpha * q
             iterations += 1
             norms.append(float(torch.linalg.vector_norm(r)))
+            if not math.isfinite(norms[-1]):
+                breakdown = f"the residual is not finite after iteration {iterations}"
+                break
             if norms[-1] <= tol:
                 converged = True
                 break
             z = precond(r)
             rz_new = torch.dot(r, z)
+            if not float(rz_new) > 0:
+                breakdown = (f"rᵀ z = {float(rz_new):.3e} after iteration {iterations}: the preconditioner is not "
+                             "positive definite")
+                break
             p = z + (rz_new / rz) * p
             rz = rz_new
-    return dict(x=x, iterations=iterations, converged=converged, residual_norms=norms, tolerance=tol)
+    return dict(x=x, iterations=iterations, converged=converged, residual_norms=norms, tolerance=tol,
+                breakdown=breakdown)
+
+
+def _not_converged(what: str, out: Dict, maxiter: int) -> str:
+    if out.get("breakdown"):
+        return f"{what} broke down after {out['iterations']} iterations: {out['breakdown']}"
+    return (f"{what} did not converge in {maxiter} iterations (residual {out['residual_norms'][-1]:.3e}, "
+            f"tolerance {out['tolerance']:.3e})")
 
 
 class _CGSolve(torch.autograd.Function):
@@ -495,7 +679,8 @@ class _CGSolve(torch.autograd.Function):
     def forward(ctx, values, row, col, shape, b, x0, precond, options, report):
         A = precond._system(values, row, col, shape)
         out = _pcg(lambda v: _mv(A, v), b.detach(), precond, x0, **options)
-        report.update({key: out[key] for key in ("iterations", "converged", "residual_norms", "tolerance")})
+        report.update({key: out[key] for key in ("iterations", "converged", "residual_norms", "tolerance",
+                                                 "breakdown")})
         ctx.save_for_backward(row, col, out["x"])
         ctx.A, ctx.precond, ctx.options, ctx.report = A, precond, options, report
         return out["x"]
@@ -504,9 +689,22 @@ class _CGSolve(torch.autograd.Function):
     @torch.autograd.function.once_differentiable
     def backward(ctx, grad_x):
         row, col, x = ctx.saved_tensors
-        adjoint = _pcg(lambda v: _mv(ctx.A, v), grad_x.contiguous(), ctx.precond, None, **ctx.options)
-        ctx.report["adjoint_iterations"] = adjoint["iterations"]
-        lam = adjoint["x"]
+        # The adjoint system for the unit vector ∂L/∂x / ||∂L/∂x||, scaled back after (as torch-sla's adjoint
+        # solves do), to the relative tolerance rtol of the forward solve: an absolute tolerance does not scale
+        # with ∂L/∂x and would end the iteration before the first step (zero gradients) once ||∂L/∂x|| <= atol,
+        # and early above. atol only where rtol is 0, then relative to ||∂L/∂x||.
+        norm = float(torch.linalg.vector_norm(grad_x))
+        options = dict(ctx.options, atol=0.0 if ctx.options["rtol"] > 0 else ctx.options["atol"])
+        if norm == 0.0:
+            lam, adjoint = torch.zeros_like(grad_x), dict(iterations=0, converged=True, breakdown=None)
+        else:
+            adjoint = _pcg(lambda v: _mv(ctx.A, v), (grad_x / norm).contiguous(), ctx.precond, None, **options)
+            lam = adjoint["x"] * norm
+        ctx.report.update(adjoint_iterations=adjoint["iterations"], adjoint_converged=adjoint["converged"],
+                          adjoint_breakdown=adjoint["breakdown"])
+        if not adjoint["converged"]:
+            warnings.warn(_not_converged("the adjoint conjugate gradients of the backward pass (for ∂L/∂x scaled "
+                                         "to norm 1)", adjoint, options["maxiter"]))
         grad_values = -lam[row] * x[col] if ctx.needs_input_grad[0] else None
         grad_b = lam if ctx.needs_input_grad[4] else None
         return grad_values, None, None, None, grad_b, None, None, None, None
@@ -543,13 +741,18 @@ class _AuxiliarySpace:
         self._dinv = 1.0 / torch.where(l1 > 0, l1, torch.ones_like(l1))
         if smoother == "chebyshev":
             # the spectrum of D_l1⁻¹ A lies in (0, 1]; a few power steps tighten the upper end
-            v = torch.randn(self.n, dtype=values.dtype, device=values.device,
-                            generator=torch.Generator(device=values.device).manual_seed(0))
             top = 1.0
-            for _ in range(12):
-                w = self._dinv * _mv(self._A, v)
-                top = float(torch.dot(v, w / self._dinv) / torch.dot(v, v / self._dinv))
-                v = w / torch.linalg.vector_norm(w)
+            if self.n:
+                v = torch.randn(self.n, dtype=values.dtype, device=values.device,
+                                generator=torch.Generator(device=values.device).manual_seed(0))
+                for _ in range(12):
+                    w = self._dinv * _mv(self._A, v)
+                    top = float(torch.dot(v, w / self._dinv) / torch.dot(v, v / self._dinv))
+                    v = w / torch.linalg.vector_norm(w)
+                if not (math.isfinite(top) and top > 0):
+                    raise ValueError(f"the power iteration on D_l1⁻¹ A gives the Rayleigh quotient {top:.3e} for "
+                                     "the top of its spectrum, which lies in (0, 1] for a symmetric positive "
+                                     "definite A: A is not symmetric positive definite")
             self._bounds = (0.3 * min(1.0, 1.1 * top), min(1.0, 1.1 * top))
         if self.device.type == "cuda" and isinstance(solver, str) and solver in ("amgx", "direct"):
             # AmgX and cuDSS allocate outside PyTorch: release the blocks the sparse products left in its cache
@@ -610,6 +813,9 @@ class _AuxiliarySpace:
         if not isinstance(r, torch.Tensor) or r.dim() != 1 or r.shape[0] != self.n:
             raise ValueError(f"expected a vector of length {self.n}, got "
                              f"{tuple(r.shape) if isinstance(r, torch.Tensor) else type(r).__name__}")
+        if r.is_complex():
+            raise TypeError(f"r must be real, got {r.dtype}: AMS and ADS are for real symmetric positive definite "
+                            "matrices")
         r = r.detach().to(dtype=self.dtype, device=self.device)
         if self.cycle == "additive":
             z = self._smooth(r)
@@ -646,30 +852,52 @@ class _AuxiliarySpace:
             Default ``max(100, n)``.
         return_info : bool
             Also return a dict with ``iterations``, ``converged``,
-            ``residual_norms`` (``[iterations + 1]``) and ``tolerance``;
-            ``adjoint_iterations`` is added once a backward pass has run.
+            ``residual_norms`` (``[iterations + 1]``), ``tolerance`` and
+            ``breakdown`` (``None``, or why the iteration stopped early: a
+            residual that is not finite, ``pᵀ A p <= 0`` or ``rᵀ z <= 0``);
+            a backward pass adds ``adjoint_iterations``,
+            ``adjoint_converged`` and ``adjoint_breakdown``.
 
         Returns
         -------
         torch.Tensor or (torch.Tensor, dict)
             ``x``, differentiable with respect to ``b`` and the values of the
-            matrix given to the constructor (the backward pass solves with
-            ``A`` to the same tolerance). A run that does not converge warns.
+            matrix given to the constructor. The backward pass solves
+            ``A λ = ∂L/∂x`` for ``∂L/∂x`` scaled to norm 1, to the relative
+            tolerance ``rtol`` (``atol`` where ``rtol`` is 0), and scales
+            ``λ`` back, so that the gradients are as accurate for small as
+            for large ``∂L/∂x``. A solve, forward or adjoint, that does not
+            converge or breaks down warns.
         """
         A = self._matrix
         if not isinstance(b, torch.Tensor) or b.dim() != 1 or b.shape[0] != self.n:
             raise ValueError(f"b must be a vector of length {self.n}")
+        if x0 is not None and (not isinstance(x0, torch.Tensor) or x0.dim() != 1 or x0.shape[0] != self.n):
+            raise ValueError(f"x0 must be a vector of length {self.n}")
+        for name, vector in (("b", b), ("x0", x0)):
+            if vector is not None and vector.is_complex():
+                raise TypeError(f"{name} must be real, got {vector.dtype}: AMS and ADS are for real symmetric "
+                                "positive definite matrices")
+        tolerances = {}
+        for name, value in (("rtol", rtol), ("atol", atol)):
+            try:
+                tolerances[name] = float(value)
+            except (TypeError, ValueError):
+                tolerances[name] = math.nan
+            if not (math.isfinite(tolerances[name]) and tolerances[name] >= 0):
+                raise ValueError(f"{name} must be a finite number >= 0, got {value!r}")
         maxiter = max(100, self.n) if maxiter is None else int(maxiter)
+        if maxiter < 0:
+            raise ValueError(f"maxiter must be >= 0, got {maxiter}")
         report: Dict = {}
-        options = dict(rtol=rtol, atol=atol, maxiter=maxiter)
+        options = dict(tolerances, maxiter=maxiter)
         values = A.values
         x = _CGSolve.apply(values, A.row_indices, A.col_indices, (self.n, self.n),
                            b.to(dtype=values.dtype, device=values.device),
                            None if x0 is None else x0.to(dtype=values.dtype, device=values.device),
                            self, options, report)
         if not report["converged"]:
-            warnings.warn(f"conjugate gradients did not converge in {maxiter} iterations (residual "
-                          f"{report['residual_norms'][-1]:.3e}, tolerance {report['tolerance']:.3e})")
+            warnings.warn(_not_converged("conjugate gradients", report, maxiter))
         return (x, report) if return_info else x
 
     def _check_matrix(self, A, space, family, name):
@@ -681,6 +909,13 @@ class _AuxiliarySpace:
             raise ValueError(f"A must be square, got the shape {shape}")
         if not values.is_floating_point() or values.is_complex():
             raise TypeError(f"A must have real floating values, got {values.dtype}")
+        if not bool(torch.isfinite(values).all()):
+            raise ValueError("A has values that are not finite")
+        on = row == col
+        diagonal = torch.zeros(shape[0], dtype=values.dtype, device=values.device).index_add_(0, row[on], values[on])
+        negative = int((diagonal < 0).sum())
+        if negative:
+            raise ValueError(f"A has {negative} negative diagonal entries: it is not symmetric positive definite")
         self._matrix = A
 
 
@@ -780,20 +1015,26 @@ class AMS(_AuxiliarySpace):
         solver = self.auxiliary_solver = _resolve(solver, device, vector)
         factory = _solver_factory(solver)
         t0 = time.perf_counter()
-        transfers, order = [], []
         dim = space.dim
-        if self.gradient:
-            A_G = _galerkin(self.G, matrix)
-            transfers.append(("G", self.G, _bind(factory, A_G)))
-            order.append("G")
+        maps = [("G", self.G, factory)] if self.gradient else []
         if vector == "components":
-            for c in range(dim):
-                Pc = _columns(self.Pi, c, dim)
-                transfers.append((f"Pi{c}", Pc, _bind(factory, _galerkin(Pc, matrix))))
-                order.append(f"Pi{c}")
+            maps += [(f"Pi{c}", _columns(self.Pi, c, dim), factory) for c in range(dim)]
         else:
-            transfers.append(("Pi", self.Pi, _bind(_block_factory(solver, factory), _galerkin(self.Pi, matrix))))
-            order.append("Pi")
+            maps.append(("Pi", self.Pi, _block_factory(solver, factory)))
+        if self.gradient:
+            causes = {"G": "Gᵀ A G is the matrix of (β ∇φ, ∇ψ): β = 0, or β / α below the precision of "
+                           f"{dtype}, leaves it zero up to round-off and A singular. Add a mass term β > 0, or "
+                           "pass gradient=False to precondition a singular curl-curl matrix (for consistent "
+                           "right-hand sides)", "Pi": "A is not symmetric positive definite"}
+        else:
+            causes = {"Pi": "A is not symmetric positive semidefinite, or its values are of the order of their "
+                            "round-off (inside ADS: β = 0, or β / α below the precision of the dtype)"}
+        transfers, order = [], []
+        for name, P, build in maps:
+            if shape[0] and P.shape[1]:                     # an empty space needs no correction
+                Q = _auxiliary_matrix(P, matrix, f"{_label(name)}ᵀ A {_label(name)}", causes[name[:2]])
+                transfers.append((name, P, _bind(build, Q)))
+                order.append(name)
         self.timings["galerkin"] = time.perf_counter() - t0
         self._setup(A, transfers, solver, smoother, sweeps, cycle)
         self._steps = order
@@ -833,8 +1074,9 @@ class ADS(_AuxiliarySpace):
         The interpolation (restricted with ``essential``).
     auxiliary_solver : str or collections.abc.Callable
         The auxiliary solver in use (``"auto"`` resolved).
-    inner : AMS
-        The cycle that approximates ``(Cᵀ A C)⁻¹``.
+    inner : AMS or None
+        The cycle that approximates ``(Cᵀ A C)⁻¹`` (``None`` for an empty
+        matrix).
     timings : dict
         As for :class:`AMS`, with ``"curl"`` for the inner cycle.
     """
@@ -866,24 +1108,33 @@ class ADS(_AuxiliarySpace):
         matrix = SparseMatrix(values, row, col, shape=shape)
         solver = self.auxiliary_solver = _resolve(solver, device, vector)
         factory = _solver_factory(solver)
+        transfers, order, self.inner = [], [], None
+        self.timings["galerkin"] = self.timings["curl"] = 0.0
+        if shape[0] and self.C.shape[1]:                    # an empty space needs no correction
+            t0 = time.perf_counter()
+            A_C = _auxiliary_matrix(
+                self.C, matrix, "Cᵀ A C",
+                "Cᵀ A C is the matrix of (β curl u, curl v): β = 0, or β / α below the precision of "
+                f"{dtype}, leaves it zero up to round-off and A singular. Add a mass term β > 0")
+            self.timings["galerkin"] = time.perf_counter() - t0
+            t1 = time.perf_counter()
+            self.inner = AMS(A_C, edges, essential=essential, solver=solver, smoother=smoother, sweeps=sweeps,
+                             cycle=cycle, vector=vector, gradient=False)
+            self.timings["curl"] = time.perf_counter() - t1
+            transfers.append(("C", self.C, lambda: self.inner))
+            order.append("C")
         t0 = time.perf_counter()
-        A_C = _galerkin(self.C, matrix)
-        self.timings["galerkin"] = time.perf_counter() - t0
-        t1 = time.perf_counter()
-        self.inner = AMS(A_C, edges, essential=essential, solver=solver, smoother=smoother, sweeps=sweeps,
-                         cycle=cycle, vector=vector, gradient=False)
-        self.timings["curl"] = time.perf_counter() - t1
-        t0 = time.perf_counter()
-        transfers = [("C", self.C, lambda: self.inner)]
         dim = space.dim
         if vector == "components":
-            for c in range(dim):
-                Pc = _columns(self.Pi, c, dim)
-                transfers.append((f"Pi{c}", Pc, _bind(factory, _galerkin(Pc, matrix))))
-            order = ["C"] + [f"Pi{c}" for c in range(dim)]
+            maps = [(f"Pi{c}", _columns(self.Pi, c, dim), factory) for c in range(dim)]
         else:
-            transfers.append(("Pi", self.Pi, _bind(_block_factory(solver, factory), _galerkin(self.Pi, matrix))))
-            order = ["C", "Pi"]
+            maps = [("Pi", self.Pi, _block_factory(solver, factory))]
+        for name, P, build in maps:
+            if shape[0] and P.shape[1]:
+                Q = _auxiliary_matrix(P, matrix, f"{_label(name)}ᵀ A {_label(name)}",
+                                      "A is not symmetric positive definite")
+                transfers.append((name, P, _bind(build, Q)))
+                order.append(name)
         self.timings["galerkin"] += time.perf_counter() - t0
         self._setup(A, transfers, solver, smoother, sweeps, cycle)
         self._steps = order
@@ -897,10 +1148,15 @@ def _bind(factory, matrix):
     return lambda: factory(matrix)
 
 
+def _label(name: str) -> str:
+    """The symbol of a correction in messages: ``"Pi0"`` is ``Π_0``."""
+    return "Π" + (f"_{name[2:]}" if name[2:] else "") if name.startswith("Pi") else name
+
+
 def _block_factory(solver, factory):
     """The solver of the vector matrix ``Πᵀ A Π``: ``"auto"`` is ``"direct"``; algebraic multigrid is refused."""
     if solver in ("amg", "amgx"):
-        raise ValueError("vector='block' needs solver='direct' or a callable: the algebraic multigrid of "
-                         "PyAMG through torch-sla (scalar coarsening) does not keep the iteration counts of the "
-                         "vector matrix level; use vector='components' for 'amg'")
+        raise ValueError("vector='block' needs solver='direct' or a callable: the scalar coarsening of 'amg' "
+                         "(PyAMG) and 'amgx' (AmgX) does not keep the iteration counts of the vector matrix level; "
+                         "use vector='components' with them")
     return factory
