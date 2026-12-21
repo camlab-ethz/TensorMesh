@@ -219,8 +219,8 @@ def test_admissible_state_returned_bitwise():
 
 
 def test_one_unlimited_sod_step_limited():
-    """The C1 failure (one unlimited step from the jump on facets, HLLC, artificial viscosity): negative pressure on
-    facet traces, admissible means; limited, admissible at every point with the same means."""
+    """The failure of the sharp start (one unlimited step from the jump on facets, HLLC, artificial viscosity):
+    negative pressure on facet traces, admissible means; limited, admissible at every point with the same means."""
     law, u0 = sod(1, riemann="hllc", shock_capturing=ArtificialViscosity())
     u1 = stepper(law).step(0.0, u0, float(law.time_step(u0)))
     with pytest.raises(InadmissibleStateError, match="pressure"):
@@ -304,7 +304,7 @@ def test_inadmissible_mean_rejected():
     limiter = PositivityLimiter(law)
     u = smooth_state(law)
     stage = Stage(2, 3, 0.25, 0.01)
-    bad = _with_mean(law, u, 5, 0, -0.5)                         # density mean -0.5 (P1: nodal mean = cell mean)
+    bad = _with_mean(law, u, 5, 0, -0.5)                         # density mean -0.5 (p = 1: nodal mean = cell mean)
     with pytest.raises(InadmissibleStateError) as info:
         limiter(0.3, bad, stage)
     report = info.value.report
