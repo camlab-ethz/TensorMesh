@@ -537,13 +537,14 @@ def test_distorted_cells():
 def test_cuda(backend):
     law = advection(box(4, False), 2, dirichlet=True)
     u0 = law.project(wave(0.05))
-    ref = run(law, ARS232, ImplicitDiffusion(law), u0, 0.0, 0.01, 3)
+    implicit = ImplicitDiffusion(law)
+    ref = [run(law, ARS232, implicit, v, 0.0, 0.01, 3) for v in (u0, 2 * u0)]     # affine in u0: Dirichlet data
     gpu = law.to("cuda")
     implicit = ImplicitDiffusion(gpu, backend=backend)
     v0 = torch.stack([u0, 2 * u0]).cuda().requires_grad_()
     u = run(gpu, ARS232, implicit, v0, 0.0, 0.01, 3)
     assert u.device.type == "cuda"
-    close(u[0].cpu(), ref, 1e-11, f"cuda {backend}")
-    close(u[1].cpu(), 2 * ref, 1e-11, f"cuda {backend}, batch")
+    close(u[0].cpu(), ref[0], 1e-11, f"cuda {backend}")
+    close(u[1].cpu(), ref[1], 1e-11, f"cuda {backend}, batch")
     (g,) = torch.autograd.grad((u ** 2).sum(), v0)
     assert g.device.type == "cuda" and bool(torch.isfinite(g).all())
