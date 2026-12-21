@@ -44,6 +44,22 @@ Base classes
     :members:
     :show-inheritance:
 
+Stage hooks
+-----------
+
+The explicit schemes take ``stage_hook=``, a callable ``hook(t, u, stage)``
+called with every stage value before the right-hand side is evaluated at it
+and with the new state; it may return a replacement, as a limiter does.
+:class:`Stage` says which value it sees.
+
+.. autoclass:: tensormesh.ode.Stage
+    :members:
+    :exclude-members: index, count, start, step
+
+.. autofunction:: tensormesh.ode.stages.check_stage_hook
+
+.. autofunction:: tensormesh.ode.stages.call_stage_hook
+
 Built-in schemes
 ----------------
 

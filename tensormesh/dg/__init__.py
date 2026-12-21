@@ -16,8 +16,15 @@ exterior states) and :class:`CompressibleNavierStokes` (no-slip adiabatic
 and isothermal walls, exterior states). Shock capturing without limiters:
 :class:`ArtificialViscosity`, a cell-wise artificial viscosity switched on by
 a modal smoothness sensor, for any law of degree ``p >= 1``
-(``shock_capturing=`` of :meth:`ConservationLaw.from_space`). Time stepping:
-:class:`tensormesh.ode.SSPRK3` or :class:`tensormesh.ode.RK4`.
+(``shock_capturing=`` of :meth:`ConservationLaw.from_space`). Admissible
+states: :meth:`ConservationLaw.check_admissible` checks the quantities a law
+declares positive (:meth:`ConservationLaw.admissibility`; the density and
+the pressure of the compressible laws) at every point the residual
+evaluates, and raises :class:`InadmissibleStateError` with an
+:class:`AdmissibilityReport` of the worst point; :meth:`ConservationLaw.time_step`
+of such a law checks its state first, and :class:`AdmissibilityCheck` checks
+every stage value of a time step as the stage hook of an integrator. Time
+stepping: :class:`tensormesh.ode.SSPRK3` or :class:`tensormesh.ode.RK4`.
 
 .. code-block:: python
 
@@ -35,16 +42,21 @@ a modal smoothness sensor, for any law of degree ``p >= 1``
         dt = law.time_step(u, t)
         u, t = stepper.step(t, u, dt), t + float(dt)
 
+    # a compressible law: check every stage value (InadmissibleStateError where one fails)
+    gas = tensormesh.dg.CompressibleEuler.from_space(V, riemann="hllc", conditions={"boundary": "wall"})
+    stepper = SSPRK3(lambda t, u: gas.rhs(u, t), stage_hook=tensormesh.dg.AdmissibilityCheck(gas))
+
 The subpackage is imported explicitly (``import tensormesh.dg``); it is not
 part of the top-level namespace.
 
 **Experimental:** the interface may still change.
 """
 from .shock import ArtificialViscosity
+from .admissibility import AdmissibilityCheck, AdmissibilityReport, InadmissibleStateError
 from .law import ConservationLaw
 from .advection import LinearAdvection
 from .euler import CompressibleEuler
 from .navier_stokes import CompressibleNavierStokes
 
 __all__ = ["ConservationLaw", "LinearAdvection", "CompressibleEuler", "CompressibleNavierStokes",
-           "ArtificialViscosity"]
+           "ArtificialViscosity", "AdmissibilityCheck", "AdmissibilityReport", "InadmissibleStateError"]

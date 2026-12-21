@@ -322,3 +322,30 @@ finite, when it is built and after :meth:`ConservationLaw.update_points`.
 No penalty independent of the geometry is known to keep the viscous terms
 stable there; a larger ``viscous_penalty`` can, with a much shorter stable
 step (measured in the notes on the liftings of :class:`ConservationLaw`).
+
+
+Admissibility
+-------------
+
+A law declares the quantities that must stay positive,
+:meth:`ConservationLaw.admissibility` (the density and the pressure of
+:class:`CompressibleEuler` and :class:`CompressibleNavierStokes`).
+:meth:`ConservationLaw.check_admissible` evaluates them at every point the
+residual evaluates (the cell quadrature points, both sides of every facet
+and the exterior states) and raises :class:`InadmissibleStateError` with an
+:class:`AdmissibilityReport` of the worst point.
+:meth:`ConservationLaw.time_step` of such a law checks its state first
+(``check=False`` turns this off), and :class:`AdmissibilityCheck` checks
+every stage value of a time step as the stage hook of an integrator of
+:mod:`tensormesh.ode` (``stage_hook=``, :class:`tensormesh.ode.Stage`).
+
+.. autoclass:: tensormesh.dg.AdmissibilityCheck
+    :members: reset
+    :special-members: __call__
+
+.. autoclass:: tensormesh.dg.AdmissibilityReport
+    :members:
+    :exclude-members: quantity, value, where, index, cell, side, group, point, x, batch, time, stage, minima
+
+.. autoexception:: tensormesh.dg.InadmissibleStateError
+    :members:
