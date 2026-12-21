@@ -26,21 +26,27 @@ in nodal spaces of the same degree ``k``: with the discrete gradient ``G``
 matrices ``A_G = Gᵀ A G`` (the H1 form ``(β ∇φ, ∇ψ)``) and ``A_Π = Πᵀ A Π``
 (close to the vector form ``(α ∇u, ∇v) + (β u, v)``) are H1-elliptic, and
 the auxiliary solvers ``B_G ≈ A_G⁻¹`` and ``B_Π ≈ A_Π⁻¹`` are scalable
-solvers for them, algebraic multigrid V-cycles by default. The
-multiplicative cycle (``"01210"`` in hypre's notation) is
+solvers for them, algebraic multigrid V-cycles by default. ``Π`` is taken
+by components, ``Π_c = Π[:, c::D]`` (the vector DOFs are node-major), each
+with a solver ``B_c`` of the scalar matrix ``Π_cᵀ A Π_c``, and the
+multiplicative cycle takes the corrections one after another and back
+(hypre's cycle ``"013454310"`` in 3-D):
 
 .. code-block:: text
 
     x = S r
-    x += G B_G Gᵀ (r - A x)
-    x += Π B_Π Πᵀ (r - A x)
-    x += G B_G Gᵀ (r - A x)
+    for P, B in (G, B_G), (Π_0, B_0), (Π_1, B_1), (Π_2, B_2), (Π_1, B_1), (Π_0, B_0), (G, B_G):
+        x += P B Pᵀ (r - A x)
     x += S (r - A x)
 
-and is symmetric positive definite when ``S``, ``B_G`` and ``B_Π`` are, so
-that its condition number with ``A`` is bounded independently of the mesh
-size and of ``β / α`` (Hiptmair and Xu, 2007), given auxiliary solvers that
-are uniform themselves. ``"additive"`` sums the three terms instead.
+It is symmetric, and positive definite when every step reduces the error in
+the energy norm (as the smoothers, exact solves and the V-cycles here do),
+so that its condition number with ``A`` is bounded independently of the
+mesh size and of ``β / α`` (Hiptmair and Xu, 2007), given auxiliary solvers
+that are uniform themselves. Summing the corrections of the components in
+one step instead (hypre's ``"01(3+4+5)10"``) saves ``D - 1`` auxiliary
+solves per cycle, but took 1.2 to 1.9 times as many iterations in our
+measurements, the most at coefficient jumps. ``"additive"`` sums all terms.
 
 *Degree k > 1.* ``G`` comes from the ``"Lagrange"`` space of degree ``k``:
 its range is the whole kernel of the curl in ``"N1curl"`` ``k``, which the
@@ -65,7 +71,11 @@ fixed mesh size.
 smoother is a curl plus the interpolant of a smooth field. ``Cᵀ A C`` is
 the matrix of the singular H(curl) form ``(β curl u, curl v)``, which the
 auxiliary solver of ``C`` approximates with an :class:`AMS` cycle without
-gradient correction (its gradient matrix ``Gᵀ Cᵀ A C G`` vanishes).
+gradient correction (its gradient matrix ``Gᵀ Cᵀ A C G`` vanishes). The
+outer cycle takes ``C``, ``Π_0``, ``Π_1``, ``Π_2`` one after another and
+back; the inner one sums the corrections of its components in one step,
+which saves solves at about the same iteration count (hypre's ADS cycle 11
+with the AMS cycle 14 inside, as MFEM sets them).
 
 *Auxiliary solvers* are pluggable: ``solver`` is ``"amg"``, ``"amgx"``,
 ``"direct"``, ``"auto"`` or a callable that receives an auxiliary matrix
@@ -619,10 +629,10 @@ class AMS(_AuxiliarySpace):
     cycle : 'multiplicative' or 'additive', optional
         Default ``"multiplicative"``.
     vector : 'components' or 'block', optional
-        ``"components"`` (default): the vector correction is the sum of the
-        corrections of the ``D`` components, ``Σ_c Π_c B_c Π_cᵀ`` with
-        ``Π_c = Π[:, c::D]`` and ``B_c`` the solver of ``Π_cᵀ A Π_c`` (``D``
-        scalar auxiliary problems). ``"block"``: one solver for the vector
+        ``"components"`` (default): one correction per component,
+        ``Π_c B_c Π_cᵀ`` with ``Π_c = Π[:, c::D]`` and ``B_c`` the solver of
+        ``Π_cᵀ A Π_c`` (``D`` scalar auxiliary problems), taken one after
+        another (see the module notes). ``"block"``: one solver for the vector
         matrix ``Πᵀ A Π`` (node-major), ``"direct"`` or a callable only
         (``"auto"`` is ``"direct"``): it takes fewer iterations with exact
         solves, but needs a systems AMG to scale, which torch-sla does not
@@ -693,7 +703,7 @@ class AMS(_AuxiliarySpace):
             for c in range(dim):
                 Pc = _columns(self.Pi, c, dim)
                 transfers.append((f"Pi{c}", Pc, _bind(factory, _galerkin(Pc, matrix))))
-            order.append(tuple(f"Pi{c}" for c in range(dim)))
+                order.append(f"Pi{c}")
         else:
             transfers.append(("Pi", self.Pi, _bind(_block_factory(solver, factory), _galerkin(self.Pi, matrix))))
             order.append("Pi")
@@ -712,9 +722,10 @@ class ADS(_AuxiliarySpace):
     For the matrix ``A`` of ``(α div u, div v) + (β u, v)`` with ``α > 0``,
     ``β > 0`` in 3-D (see :mod:`tensormesh.space.auxiliary`): the smoother of
     :class:`AMS`, the correction ``C B_C Cᵀ`` with the discrete curl ``C`` and
-    an :class:`AMS` cycle (without gradient correction) of ``Cᵀ A C`` as
-    ``B_C``, and the correction ``Π B_Π Πᵀ`` with the interpolation ``Π`` of
-    vector ``"Lagrange"`` fields of the same degree.
+    an :class:`AMS` cycle (without gradient correction, its components summed)
+    of ``Cᵀ A C`` as ``B_C``, and the corrections ``Π_c B_c Π_cᵀ`` of the
+    components of the interpolation ``Π`` of vector ``"Lagrange"`` fields of
+    the same degree, in the order ``C, Π_0, Π_1, Π_2, Π_1, Π_0, C``.
 
     Parameters
     ----------
@@ -774,6 +785,9 @@ class ADS(_AuxiliarySpace):
         t1 = time.perf_counter()
         self.inner = AMS(A_C, edges, essential=essential, solver=solver, smoother=smoother, sweeps=sweeps,
                          cycle=cycle, vector=vector, gradient=False)
+        if vector == "components":
+            # the inner cycle sums its components in one step: fewer solves for about the same count
+            self.inner._steps = [tuple(self.inner._steps)]
         self.timings["curl"] = time.perf_counter() - t1
         t0 = time.perf_counter()
         transfers = [("C", self.C, lambda: self.inner)]
@@ -782,7 +796,7 @@ class ADS(_AuxiliarySpace):
             for c in range(dim):
                 Pc = _columns(self.Pi, c, dim)
                 transfers.append((f"Pi{c}", Pc, _bind(factory, _galerkin(Pc, matrix))))
-            order = ["C", tuple(f"Pi{c}" for c in range(dim))]
+            order = ["C"] + [f"Pi{c}" for c in range(dim)]
         else:
             transfers.append(("Pi", self.Pi, _bind(_block_factory(solver, factory), _galerkin(self.Pi, matrix))))
             order = ["C", "Pi"]
