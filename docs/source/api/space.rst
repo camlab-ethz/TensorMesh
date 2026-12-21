@@ -117,6 +117,8 @@ factorization or a callable.
 .. automodule:: tensormesh.space.auxiliary
     :no-members:
 
+.. currentmodule:: tensormesh.space
+
 .. autoclass:: tensormesh.space.AMS
     :members: solve
     :inherited-members:

@@ -1,20 +1,21 @@
 r"""Auxiliary-space preconditioners for H(curl) and H(div) problems (experimental).
 
-:class:`AMS` preconditions the matrix ``A`` of the coercive H(curl) form
+:class:`~tensormesh.space.AMS` preconditions the matrix ``A`` of the coercive
+H(curl) form
 
 .. code-block:: text
 
     a(u, v) = (α curl u, curl v) + (β u, v),        α > 0, β > 0,
 
-on an ``"N1curl"`` space, :class:`ADS` the matrix of the coercive H(div) form
-``(α div u, div v) + (β u, v)`` on an ``"RT"`` space, with ``α`` and ``β``
-(piecewise) positive functions, for conjugate gradients. They are the
-auxiliary-space preconditioners of Hiptmair and Xu (Nodal auxiliary space
-preconditioning in H(curl) and H(div) spaces, SIAM J. Numer. Anal. 45, 2007)
-in the form of Kolev and Vassilevski (Parallel auxiliary space AMG for
-H(curl) problems, J. Comput. Math. 27, 2009; Parallel auxiliary space AMG
-solver for H(div) problems, SIAM J. Sci. Comput. 34, 2012), the AMS and ADS
-of hypre.
+on an ``"N1curl"`` space, :class:`~tensormesh.space.ADS` the matrix of the
+coercive H(div) form ``(α div u, div v) + (β u, v)`` on an ``"RT"`` space,
+with ``α`` and ``β`` (piecewise) positive functions, for conjugate
+gradients. They are the auxiliary-space preconditioners of Hiptmair and Xu
+(Nodal auxiliary space preconditioning in H(curl) and H(div) spaces, SIAM J.
+Numer. Anal. 45, 2007) in the form of Kolev and Vassilevski (Parallel
+auxiliary space AMG for H(curl) problems, J. Comput. Math. 27, 2009;
+Parallel auxiliary space AMG solver for H(div) problems, SIAM J. Sci.
+Comput. 34, 2012), the AMS and ADS of hypre.
 
 *AMS.* A point smoother ``S`` on ``A`` handles the oscillatory part of the
 error; what it leaves is, by the regular decomposition of H(curl), a
@@ -70,8 +71,9 @@ fixed mesh size.
 ``k``) in place of ``G`` and ``Π`` into ``"RT"``: the error left by the
 smoother is a curl plus the interpolant of a smooth field. ``Cᵀ A C`` is
 the matrix of the singular H(curl) form ``(β curl u, curl v)``, which the
-auxiliary solver of ``C`` approximates with an :class:`AMS` cycle without
-gradient correction (its gradient matrix ``Gᵀ Cᵀ A C G`` vanishes). The
+auxiliary solver of ``C`` approximates with an
+:class:`~tensormesh.space.AMS` cycle without gradient correction (its
+gradient matrix ``Gᵀ Cᵀ A C G`` vanishes). The
 outer cycle takes ``C``, ``Π_0``, ``Π_1``, ``Π_2`` one after another and
 back; the inner one sums the corrections of its components in one step,
 which saves solves at about the same iteration count (hypre's ADS cycle 11
@@ -89,8 +91,9 @@ the CPU, cuDSS on a GPU; SciPy's SuperLU where torch-sla has no
 ``factorize``), exact but of superlinear cost. ``"amgx"`` is a V-cycle of
 NVIDIA AmgX with PMIS coarsening, distance-two interpolation and l1-Jacobi
 smoothing, set up and run on the GPU (torch-sla's AmgX backend; needs
-``torch-amgx`` and CUDA matrices; see :func:`amgx_solver`). ``"auto"``
-(default) takes ``"amgx"`` for CUDA matrices where it is installed,
+``torch-amgx`` and CUDA matrices; see
+:func:`~tensormesh.space.auxiliary.amgx_solver`). ``"auto"`` (default) takes
+``"amgx"`` for CUDA matrices where it is installed,
 ``"amg"`` where PyAMG is installed, and ``"direct"`` otherwise. With exact
 auxiliary solves the iteration counts stay nearly level under refinement and
 in ``β``; with V-cycles they grow as fast as those of the V-cycles on the
@@ -217,9 +220,10 @@ def amg_solver(method: str = "ruge_stuben", **options) -> Callable:
     torch-sla's cycle smooths with weighted Jacobi (``ω = 2/3``), and PyAMG's
     classical interpolation reaches the neighbours only: on unstructured
     tetrahedral meshes the iteration counts of the auxiliary problems grow
-    slowly under refinement, and with them those of :class:`AMS` and
-    :class:`ADS`. Ruge–Stüben's second pass (``CF=("RS", {"second_pass":
-    True})``) halves the counts at about four times the operator complexity.
+    slowly under refinement, and with them those of
+    :class:`~tensormesh.space.AMS` and :class:`~tensormesh.space.ADS`.
+    Ruge–Stüben's second pass (``CF=("RS", {"second_pass": True})``) halves
+    the counts at about four times the operator complexity.
 
     Returns
     -------
@@ -250,7 +254,7 @@ def amg_solver(method: str = "ruge_stuben", **options) -> Callable:
     return build
 
 
-#: The AmgX configuration of :func:`amgx_solver` (the solver block of a ``config_version`` 2
+#: The AmgX configuration of :func:`~tensormesh.space.auxiliary.amgx_solver` (the solver block of a ``config_version`` 2
 #: configuration): one V-cycle of classical AMG with PMIS coarsening, distance-two interpolation and one
 #: l1-Jacobi sweep before and after, a symmetric positive definite cycle. The configuration torch-sla
 #: builds for ``method="amg"`` is not a usable preconditioner here (hundreds of iterations, and no
@@ -277,7 +281,7 @@ def amgx_solver(config: Union[None, dict, str] = None) -> Callable:
     ----------
     config : dict or str, optional
         A dict updates the entries of the solver block of
-        :data:`AMGX_CONFIG` (e.g. ``{"presweeps": 2, "postsweeps": 2}``); a
+        :data:`~tensormesh.space.auxiliary.AMGX_CONFIG` (e.g. ``{"presweeps": 2, "postsweeps": 2}``); a
         string is a complete AmgX configuration (``config_version`` 2) and
         is used as it is. Keep the cycle symmetric (as many sweeps of a
         symmetric smoother before as after, one iteration): conjugate
