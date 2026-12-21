@@ -153,40 +153,58 @@ does, the second-order schemes are within a factor 3.3.
 `t_end = 0.1`, periodic. SSPRK3 runs at its own step; every IMEX scheme takes
 the largest step of the ladder `s₀ · 1.25ᵏ` (`s₀` steps of the convective
 bound) whose error is at most 1.1 times the SSPRK3 error. The IMEX time
-includes the assembly of `ImplicitDiffusion` (0.04 to 0.3 s, 7 colours) and
-the factorisation. The table gives the speed-up, the SSPRK3 time over the
-IMEX time (below 1: IMEX is slower).
+includes the assembly of `ImplicitDiffusion` (0.06 to 0.3 s on the CPU,
+0.05 s on the GPU, 7 colours) and the factorisation. Every time is the
+median of repeated runs, each IMEX run from scratch: at least three, then
+more until 10 s are spent, at most 15. The CPU runs used 16 cores of a
+shared node, one job per `ν`; the GPU runs one GPU of a shared node. The
+table gives the speed-up, the SSPRK3 time over the IMEX time (below 1: IMEX
+is slower).
 
 | `ν` | `n` | `p` | DOFs | IMEX step / explicit step | SSPRK3 steps | CPU: SSPRK3 | ARS222 | ARS232 | ARK324L2SA | GPU: SSPRK3 | ARS222 | ARS232 | ARK324L2SA |
 |---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| 0.001 | 16 | 1 | 1536 | 1.2 | 46 | 1.16 s | 2.11 | 1.89 | 1.14 | 0.50 s | 1.21 | 1.07 | **0.65** |
-| 0.001 | 16 | 3 | 5120 | 1.8 | 222 | 3.78 s | 1.20 | 1.10 | **0.62** | 2.27 s | 1.66 | 1.47 | **0.87** |
-| 0.001 | 32 | 1 | 6144 | 1.5 | 110 | 2.23 s | 1.22 | 1.12 | **0.68** | 1.13 s | 1.37 | 1.21 | **0.70** |
-| 0.001 | 32 | 3 | 20480 | 2.6 ¹ | 643 | 19.5 s | **0.70** | 1.00 | **0.64** | 6.62 s | 1.48 | 2.04 | 1.22 |
-| 0.01 | 16 | 1 | 1536 | 3.4 | 127 | 2.90 s | 4.63 | 4.54 | 2.75 | 1.38 s | 3.33 | 2.94 | 1.79 |
-| 0.01 | 16 | 3 | 5120 | 9.1 | 1117 | 20.7 s | 6.22 | 5.66 | 3.37 | 11.6 s | 8.12 | 7.41 | 4.40 |
-| 0.01 | 32 | 1 | 6144 | 5.8 | 432 | 9.56 s | 4.94 | 4.67 | 2.84 | 4.48 s | 5.35 | 4.74 | 2.85 |
-| 0.01 | 32 | 3 | 20480 | 17.2 ¹ | 4224 | 134 s | 3.97 | 4.78 | 3.99 | 44.0 s | 9.75 | 13.4 | 8.01 |
-| 0.05 | 16 | 1 | 1536 | 13.1 | 485 | 7.14 s | 12.4 | 11.1 | 6.70 | 5.03 s | 12.1 | 10.7 | 6.51 |
-| 0.05 | 16 | 3 | 5120 | 41.4 | 5096 | 95.0 s | 28.0 | 25.6 | 16.1 | 53.1 s | 38.3 | 33.7 | 20.1 |
-| 0.05 | 32 | 1 | 6144 | 25.2 | 1864 | 39.8 s | 20.5 | 18.3 | 11.3 | 19.4 s | 23.2 | 20.5 | 12.3 |
-| 0.05 | 32 | 3 | 20480 | 82.2 ¹ | 20139 | 630 s | 17.1 | 29.5 | 14.0 | 210 s | 46.5 | 64.0 | 37.7 |
+| 0.001 | 16 | 1 | 1536 | 1.2 | 46 | 0.67 s | 1.17 | 1.03 | **0.63** | 0.49 s | 1.18 | 1.05 | **0.64** |
+| 0.001 | 16 | 3 | 5120 | 1.8 | 222 | 4.38 s | 1.20 | 1.12 | **0.71** | 2.28 s | 1.65 | 1.46 | **0.87** |
+| 0.001 | 32 | 1 | 6144 | 1.5 | 110 | 2.30 s | 1.22 | 1.11 | **0.68** | 1.13 s | 1.35 | 1.19 | **0.72** |
+| 0.001 | 32 | 3 | 20480 | 2.6 ¹ | 643 | 18.4 s | **0.54** | **0.73** | **0.46** | 6.64 s | 1.47 | 2.04 | 1.22 |
+| 0.01 | 16 | 1 | 1536 | 3.4 | 127 | 1.83 s | 3.24 | 2.87 | 1.74 | 1.30 s | 3.11 | 2.76 | 1.69 |
+| 0.01 | 16 | 3 | 5120 | 9.1 | 1117 | 20.3 s | 6.17 | 5.52 | 3.47 | 11.5 s | 8.32 | 7.35 | 4.39 |
+| 0.01 | 32 | 1 | 6144 | 5.8 | 432 | 8.72 s | 4.88 | 4.34 | 2.69 | 4.43 s | 5.30 | 4.70 | 2.83 |
+| 0.01 | 32 | 3 | 20480 | 17.2 ¹ | 4224 | 125 s | 3.83 | 5.84 | 3.76 | 43.4 s | 9.70 | 13.3 | 7.96 |
+| 0.05 | 16 | 1 | 1536 | 13.1 | 485 | 7.30 s | 12.5 | 11.1 | 6.99 | 4.96 s | 11.9 | 10.5 | 6.41 |
+| 0.05 | 16 | 3 | 5120 | 41.4 | 5096 | 114 s | 31.8 | 29.0 | 18.1 | 52.2 s | 37.9 | 33.5 | 20.0 |
+| 0.05 | 32 | 1 | 6144 | 25.2 | 1864 | 39.5 s | 20.8 | 18.8 | 11.5 | 19.2 s | 22.9 | 20.3 | 12.2 |
+| 0.05 | 32 | 3 | 20480 | 82.2 ¹ | 20139 | 618 s | 19.5 | 29.3 | 17.6 | 208 s | 46.0 | 63.4 | 38.0 |
 
 ¹ ARS222 needs 384 instead of 245 steps there (its step is 0.64 times the
 others'); every other run takes the convective bound.
 
-Where IMEX does not pay off: when the explicit step is close to the convective
-bound. At `ν = 0.001` the explicit step is only 1.2 to 2.6 times smaller, and
-ARK324L2SA (four explicit evaluations and three solves a step) is slower than
-SSPRK3 in six of the eight runs; ARS222 is slower on the CPU at `n = 32`,
-`p = 3`, where it needs more steps, and ARS232 only breaks even there. On the
-CPU a step of ARS232 costs about 1.6 SSPRK3 steps at `n = 16`, `p = 3` and 2.6
-to 3.6 at `n = 32`, `p = 3` (the direct solves grow faster with the mesh than
-the residual), a step of ARK324L2SA 2.5 to 2.8 and 4 to 6; on the GPU 1.2 to
-1.3 and 2.0 to 2.1. The second-order schemes pay off once the diffusive limit
-is a few times below the convective one, and the gain grows with that ratio:
-17 to 64 times at `ν = 0.05` on the larger mesh. ARK324L2SA needs a larger
-ratio, or a tight accuracy target (the `ν = 0.5`, `p = 4` case above).
+How precise the numbers are: within a job, the fastest and the slowest run
+of a time are within 10 % of each other for 38 of the 48 times on the CPU
+and within 5 % for 38 of the 48 on the GPU, and the median is at most 12 %
+(CPU) and 1.2 % (GPU) above the fastest run. Single CPU runs took up to
+three times the median, though, and the SSPRK3 runs at `ν = 0.001`,
+`n = 16`, `p = 1` took 0.67 to 1.07 s: one run alone can be far off. Between
+jobs, on other nodes of the same type, the CPU times differ by up to about
+20 %: an SSPRK3 step at `n = 16`, `p = 3` took 18 to 22 ms, and the 245
+steps of ARS232 at `n = 32`, `p = 3` took 21.1, 21.4 and 25.1 s in the three
+jobs. The CPU speed-ups are good to about 20 %, the GPU ones to a few
+percent.
+
+Where IMEX does not pay off: when the explicit step is close to the
+convective bound. At `ν = 0.001` the explicit step is only 1.2 to 2.6 times
+smaller: ARK324L2SA (four explicit evaluations and three solves a step) is
+slower than SSPRK3 in seven of the eight runs, the second-order schemes gain
+at most 1.22 on the CPU and 2.04 on the GPU, and on the CPU at `n = 32`,
+`p = 3`, where ARS222 also needs more steps, all three are slower. On the
+CPU a step of ARS232 costs 1.4 to 1.6 SSPRK3 steps at `n = 16`, `p = 3` and
+2.8 to 3.6 at `n = 32`, `p = 3` (the direct solves grow faster with the mesh
+than the residual), a step of ARK324L2SA 2.3 to 2.6 and 4.6 to 5.7; on the
+GPU 1.2 to 1.3 and 2.0 to 2.2 throughout. The second-order schemes pay off
+once the diffusive limit is a few times below the convective one, and the
+gain grows with that ratio: 19 to 63 times at `ν = 0.05` on the larger mesh.
+ARK324L2SA needs a larger ratio, or a tight accuracy target (the `ν = 0.5`,
+`p = 4` case above).
 
 ### Conservation (`conservation.py`)
 
