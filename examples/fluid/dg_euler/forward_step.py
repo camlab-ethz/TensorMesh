@@ -113,7 +113,8 @@ class StepFlow(CompressibleEuler):
     state of the cell itself, which grows without bound; the state of a wall
     (the condition ``"wall"`` of the group, mirrored normal momentum) lets
     nothing enter there. The flux is continuous where the normal velocity
-    changes sign.
+    changes sign. This closure is specific to this example, not a general
+    outflow condition: it reflects any flow that turns back.
     """
 
     def boundary_state(self, name, u, n, x, t):

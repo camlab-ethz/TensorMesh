@@ -332,7 +332,11 @@ it tests the positivity limiter (experimental, like the DG solver).
   a numerical solution turns back there (near the top of the step), that
   state would let mass enter at a rate proportional to the state of the
   cell itself, which then grows without bound, so the exterior state at
-  such points is that of a wall.
+  such points is that of a wall. This closure belongs to the example
+  (`StepFlow`) and is no standard outflow condition: it suits this problem,
+  whose exact solution leaves at supersonic speed, and it reflects any flow
+  that turns back (see Results). A subsonic outflow needs a condition of its
+  own, a prescribed pressure, say.
 - **Final time**: $t = 4$, the time of the figures of Woodward and Colella.
 - **Mesh**: squares of side $h = 1/n$ ($n$ a multiple of 5), each split into
   two triangles along its $(1, 1)$ diagonal: 32256 triangles at $n = 80$,
@@ -403,7 +407,14 @@ pressure is the floor of the limiter):
 
 The run at $p = 1$ with the Rusanov flux is given at $t = 3$: it then slowed
 down, and had not reached $t = 3.5$ when it was stopped 30 min later (the
-half unit of time before took 13 min).
+half unit of time before took 13 min). A rerun with diagnostics shows why
+(its steps differ, 94337 to $t = 3$, as the steps of this run depend on the
+round-off): at points next to the top of the step ($y = 0.2$ to 0.213,
+$x = 1.5$ to 2.3) the limiter holds the pressure at its floor, and the
+largest velocity there, which it does not bound, grew from 8.2 at
+$t = 2.75$ to 103 at $t = 3.2$, so that `limiter.time_step` fell from 7.4e-5 to 5.9e-6 and
+`law.time_step` to 2.6e-5. At $h = 1/40$ such an episode (a velocity of 61
+at $t = 2.5$) passed by $t = 3$, and that run reached $t = 4$.
 
 With HLLC and the artificial viscosity the density stays above 0.14 at
 every point, and the limiter acts in a few cells per call. At $t = 4$ the
