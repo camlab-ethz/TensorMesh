@@ -42,6 +42,8 @@ import hashlib
 import json
 import math
 import numbers
+import os
+import sys
 import warnings
 import weakref
 from collections.abc import Mapping
@@ -54,6 +56,9 @@ import torch.nn as nn
 from ..space.evaluate import SpaceEvaluator, _version_counter
 from ..space.facet_assembler import _select_facets
 from ..space.space import FunctionSpace
+from ..space.tables import adjugate as _adjugate
+from ..space.tables import geometry_tables as _geometry_tables
+from ..space.tables import jacobian as _jacobian
 from ..space.tables import positive_order as _positive_order
 from .shock import ArtificialViscosity, modal_sensor, modal_table
 
@@ -263,6 +268,19 @@ def _check_penalty(value) -> float:
     return penalty
 
 
+#: the directory of the package, with a trailing separator (frames inside it are not the user's)
+_PACKAGE = os.path.dirname(os.path.dirname(os.path.abspath(__file__))) + os.sep
+
+
+def _outside_stacklevel() -> int:
+    """The ``stacklevel`` of ``warnings.warn``, called by the caller of this function, that names the first frame
+    outside ``tensormesh``: the line of the user that built the law or changed it."""
+    frame, level = sys._getframe(1), 1                    # level 1: the frame that calls warnings.warn
+    while frame.f_back is not None and os.path.abspath(frame.f_code.co_filename).startswith(_PACKAGE):
+        frame, level = frame.f_back, level + 1
+    return level
+
+
 def _scalar_constant(name: str, value, minimum: float, strict: bool = True):
     r"""Validate a scalar constant of a ready-made law (a viscosity, a ratio, a temperature).
 
@@ -330,6 +348,16 @@ def _neighbour_max(values: torch.Tensor, table: torch.Tensor) -> torch.Tensor:
     """
     gathered = values.index_select(-1, table.reshape(-1))
     return gathered.reshape(tuple(values.shape[:-1]) + tuple(table.shape)).amax(-1)
+
+
+def _lattice(dim: int, degree: int) -> torch.Tensor:
+    """``[P, D]`` float64: the equispaced lattice of ``degree`` on the reference simplex, vertices included."""
+    k = max(1, int(degree))
+    if dim == 2:
+        pts = [(i / k, j / k) for i in range(k + 1) for j in range(k + 1 - i)]
+    else:
+        pts = [(i / k, j / k, l / k) for i in range(k + 1) for j in range(k + 1 - i) for l in range(k + 1 - i - j)]
+    return torch.tensor(pts, dtype=torch.float64)
 
 
 class ConservationLaw(nn.Module):
@@ -469,8 +497,12 @@ class ConservationLaw(nn.Module):
         ``P(max(2p + 1, p + (D - 1)(m - 1)))``.
     viscous_penalty : float, optional
         The BR2 penalty ``η``, a finite positive real number (keyword-only);
-        default ``D + 2``, above the sufficient threshold ``D + 1`` (the
-        number of facets of a simplex). Validated on every law.
+        default ``D + 2``. On straight cells ``η > D + 1`` (the number of
+        facets of a simplex) suffices for the viscous operator to be negative
+        semi-definite (see the notes on the liftings); on curved cells no
+        penalty independent of the geometry is known to suffice (a larger
+        penalty can stabilise a distorted cell, with a much shorter stable
+        step: see the notes on the liftings). Validated on every law.
     shock_capturing : ArtificialViscosity, optional
         Shock capturing by artificial viscosity (keyword-only); default
         ``None``.
@@ -559,8 +591,26 @@ class ConservationLaw(nn.Module):
     |det J_K|``. No ``[F, Qf, nb]`` or ``[F, Qf, Qf]`` tensor is formed. For a
     viscous flux linear in the gradient with constant coefficients the
     viscous operator is symmetric on straight cells (with the default rules)
-    and negative semi-definite for ``η > D + 1``; it is not symmetric on
-    curved cells.
+    and negative semi-definite for ``η > D + 1``. On curved cells the
+    physical gradient of a mapped polynomial is not in the lifting space, so
+    the volume term of the lifting no longer equals the facet term it stands
+    for: the operator is not symmetric, and no penalty independent of the
+    geometry is known to make it semi-definite. On a single quadratic
+    triangle with :attr:`scaled_jacobian` 0.005 (``x = r − 0.99 r (1 − r)``)
+    the operator of the heat equation has eigenvalues with a positive real
+    part for ``p = 1`` to 4 at the default penalty, for ``p = 1`` and 3 at
+    twice the penalty, and for ``p = 1`` to 4 with both quadrature orders
+    raised by 6 (``examples/fluid/dg_navier_stokes/curved_cells.py``). A
+    larger penalty does stabilise that cell, at a price: its eigenvalues
+    lie in the left half-plane from ``η = 12`` (``p = 1, 3``) or 8
+    (``p = 2, 4``), three or two times the default, and the operator
+    dissipates the ``L²`` energy from ``η = 12, 16, 32, 24`` (``p = 1`` to
+    4); the largest stable step of :class:`~tensormesh.ode.SSPRK3` is then
+    7 % (``p = 1``) down to 1.1 % (``p = 4``) of the step on the
+    undistorted cell at the default penalty, and for ``p >= 2`` shorter
+    than the step of :meth:`time_step` (0.64, 0.30 and 0.17 of it;
+    ``curved_cells.py --penalties``). A law with viscous terms warns on
+    such cells (:attr:`distortion_warning`).
 
     *Developer notes (private hooks).* Every evaluation of the viscous flux
     and of the diffusivity inside the law goes through
@@ -705,6 +755,9 @@ class ConservationLaw(nn.Module):
     components: Optional[int] = None
     #: ``c_v``, the constant of the diffusive term of :meth:`time_step` (see its notes for the measurements)
     viscous_step_factor: float = 1.25
+    #: a law with viscous terms on a curved mesh warns when a cell has a :attr:`scaled_jacobian` below this value
+    #: (calibrated in the notes of :meth:`time_step`; ``0`` never warns)
+    distortion_warning: float = 0.3
     #: attributes that follow the parameter rule of the ready-made laws (see :meth:`_store_constant`)
     _CONSTANTS: Tuple[str, ...] = ()
     #: the named sensors of shock capturing the law evaluates (:meth:`_named_indicator`)
@@ -770,6 +823,7 @@ class ConservationLaw(nn.Module):
                                       f"degree 0")
         if shock_capturing is not None:
             self.shock_capturing = shock_capturing       # validated by __setattr__
+        self._warn_distortion()
 
     @classmethod
     def from_space(cls, space, *args, boundary=None, quadrature_order: Optional[int] = None,
@@ -936,6 +990,70 @@ class ConservationLaw(nn.Module):
         return self._cell_size()
 
     @property
+    def scaled_jacobian(self) -> torch.Tensor:
+        r"""``[E]``: ``min det J / max det J`` of every cell, a measure of its distortion; 1 on straight cells.
+
+        Sampled at the equispaced lattice of degree ``2 D (m − 1)`` of the
+        reference cell (its vertices included; ``m`` the order of the mesh),
+        ``det J`` signed by the orientation of the cell, so that a folded cell
+        has a value ``<= 0`` and a collapsed one (``det J = 0`` at every
+        point) the value 0; NaN where the points are not finite; without
+        gradients, cached for the current points. On curved cells the BR2
+        viscous terms lose the symmetry and the definiteness they have on
+        straight cells, and the step of :meth:`time_step` can be unstable on
+        strongly distorted cells: a law with viscous terms warns when a cell
+        is below :attr:`distortion_warning` (0.3, calibrated in the notes of
+        :meth:`time_step`) or its value is not finite. The measure does not
+        see every distortion: a shear such as ``x = r + d s²`` keeps
+        ``det J = 1``.
+        """
+        return self._scaled_jacobian()
+
+    def _scaled_jacobian(self) -> torch.Tensor:
+        value = self._derived_get("scaled_jacobian")
+        if value is not None:
+            return value
+        ev = self.evaluator
+        points = ev.points
+        with torch.no_grad():
+            if self._affine or self._n_cells == 0:
+                value = torch.ones(self._n_cells, dtype=points.dtype, device=points.device)
+            else:
+                dim, m = self.space.dim, self.space.mesh_order
+                ref = _lattice(dim, 2 * dim * (m - 1))
+                _, dN = _geometry_tables(self.space.cell, m, ref)
+                coords = points.detach()[ev.elements]                                   # [E, n_geom, D]
+                _, det = _adjugate(_jacobian(coords, dN.to(dtype=points.dtype, device=points.device)))   # [E, P]
+                det = torch.where(det.sum(-1, keepdim=True) < 0, -det, det)
+                low, high = det.amin(-1), det.amax(-1)                    # high >= 0 (or NaN) after the flip
+                value = torch.where(high == 0, torch.zeros_like(high), low / high)   # collapsed: 0, not 0 / 0
+        self._derived_put("scaled_jacobian", value)
+        return value
+
+    def _warn_distortion(self) -> None:
+        """Warn once per law when it has viscous terms on cells below :attr:`distortion_warning` (or with a scaled
+        Jacobian that is not finite), at the line of the user that built or changed the law."""
+        self._distortion_checked = True
+        if self._affine or self._n_cells == 0 or not self.has_viscous or self.__dict__.get("_distortion_warned"):
+            return
+        threshold = float(self.distortion_warning)
+        if not threshold > 0:
+            return
+        sj = self._scaled_jacobian()
+        bad = ~(sj >= threshold)                                                    # NaN warns too
+        count = int(bad.sum())
+        if count:
+            self._distortion_warned = True
+            worst = int(sj.argmin())                                                # a NaN first
+            warnings.warn(f"{type(self).__name__}: {count} of {self._n_cells} curved cells have a scaled Jacobian "
+                          f"(min det J / max det J) below {threshold:g} or not finite, the smallest "
+                          f"{float(sj[worst]):.3g} (cell {worst}); on cells this distorted the default time step "
+                          f"was unstable for the heat equation in measured cases, and no BR2 penalty independent of "
+                          f"the geometry is known to keep the viscous terms stable (a larger viscous_penalty can, "
+                          f"with a much shorter stable step; see the notes of ConservationLaw.time_step)",
+                          RuntimeWarning, stacklevel=_outside_stacklevel())
+
+    @property
     def has_viscous(self) -> bool:
         r"""Whether the law has viscous terms: a physical viscous flux or shock capturing.
 
@@ -983,7 +1101,9 @@ class ConservationLaw(nn.Module):
         r"""New geometry, same topology, for every evaluator of the law (one shared tensor).
 
         The cached mass factors and ``h`` follow. Points that require grad
-        are used as they are.
+        are used as they are. A law with viscous terms checks the distortion
+        of the new cells (:attr:`scaled_jacobian`) and warns, once per law,
+        as when it was built.
 
         Raises
         ------
@@ -997,6 +1117,8 @@ class ConservationLaw(nn.Module):
         shared = evaluators[0].points
         for evaluator in evaluators[1:]:
             evaluator.update_points(shared)
+        if "_distortion_checked" in self.__dict__:                                  # built: check the new cells
+            self._warn_distortion()
 
     def _own_points(self) -> None:
         """Every evaluator at one detached clone of the points (before a load that copies in place)."""
@@ -1347,6 +1469,8 @@ class ConservationLaw(nn.Module):
                 raise ValueError(f"{type(self).__name__}: the sensor component {sensor} is out of range for "
                                  f"{self.components} components")
         self._modules["shock_capturing"] = value
+        if value is not None and "_distortion_checked" in self.__dict__:
+            self._warn_distortion()
 
     def _check_constant(self, name: str, value):
         """Validate the new value of a constant; override in laws with constants. Returns the value to store."""
@@ -3103,6 +3227,29 @@ class ConservationLaw(nn.Module):
         1.32 to 3.9 with an advection at cell Péclet numbers ``|a| h / ν``
         from about 0.5 to 50), so the default ``cfl = 0.5`` is stable with a
         margin of at least 2.4 in all these cases.
+
+        The step is a heuristic, calibrated on straight and mildly sheared
+        cells. On curved cells the stable step falls with the distortion: for
+        the heat equation on quadratic triangles (single cells and patches of
+        16 cells mapped by four families of maps, and a unit square of 32
+        cells with edge nodes moved at random; ``p = 1`` to 4;
+        ``examples/fluid/dg_navier_stokes/curved_cells.py``) the largest
+        stable ``cfl`` of :class:`~tensormesh.ode.SSPRK3` was at least 0.6
+        on every mesh whose smallest :attr:`scaled_jacobian` was at least
+        0.3, and fell below the default 0.5 from 0.26 down (``p = 4``: 0.48
+        at 0.26, 0.29 at 0.15, 0.05 at 0.02; lower degrees less); a law with
+        viscous terms warns below :attr:`distortion_warning` ``= 0.3``. On
+        the most distorted cells the operator had eigenvalues with a
+        positive real part, so that no step was stable: on the single cell of
+        0.005 for ``p = 1`` to 4, on the patch of 0.02 for ``p = 1`` and 2
+        (see the notes on the liftings). Twice the penalty lowered the
+        stable ``cfl`` by up to 14 % and both quadrature orders raised by 6
+        changed it by −2 % to +6 %: neither brought any of the 45 unstable
+        default steps (of 332 cases) back to stability, and on the most
+        distorted cells they gave a stable step in some cases only (``cfl``
+        0.085 to 0.345). Penalties two or three times the default make the
+        single cell of 0.005 stable, with a stable step 1 % to 7 % of that on
+        the undistorted cell (see the notes on the liftings).
         """
         viscous = self.has_viscous
         speeds = (not viscous or not self._has_physical_viscous()                # (shock capturing alone: inviscid)
