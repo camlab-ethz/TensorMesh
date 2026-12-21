@@ -472,7 +472,7 @@ def _frozen(law, holder, seed):
     holder["g"] = 1 + c[:, None] * psi_top
 
 
-@pytest.mark.filterwarnings("ignore:.*curved cells have a scaled Jacobian:RuntimeWarning")   # random edge nodes: folded cells
+@pytest.mark.filterwarnings("ignore:.*curved cells have a scaled Jacobian:RuntimeWarning")   # random edge nodes: distorted or folded cells
 @pytest.mark.parametrize("dim,order,p", [(2, 1, 1), (2, 1, 2), (2, 2, 2), (3, 1, 1), (3, 1, 2), (3, 2, 1)])
 def test_artificial_terms_are_br2_with_neumann(dim, order, p):
     mesh = _mesh(dim, order=order, n=2, seed=10 + p, curved=0.1 if order == 2 else 0.0)

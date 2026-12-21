@@ -216,7 +216,7 @@ def _dense_liftings(law, u):
     return local, L_int, L_bnd
 
 
-@pytest.mark.filterwarnings("ignore:.*curved cells have a scaled Jacobian:RuntimeWarning")   # random edge nodes: folded cells
+@pytest.mark.filterwarnings("ignore:.*curved cells have a scaled Jacobian:RuntimeWarning")   # random edge nodes: distorted or folded cells
 @pytest.mark.parametrize("dim,order,family", [(2, 1, "DG"), (2, 2, "DG"), (3, 1, "DG"), (3, 2, "DG"),
                                               (2, 1, "sorted"), (2, 2, "sorted"), (3, 1, "sorted"),
                                               (3, 2, "sorted")])
@@ -295,7 +295,7 @@ class _ChangedHeat(_Heat):
         return 2 * super().viscous_facet_residual(u, t)
 
 
-@pytest.mark.filterwarnings("ignore:.*curved cells have a scaled Jacobian:RuntimeWarning")   # random edge nodes: folded cells
+@pytest.mark.filterwarnings("ignore:.*curved cells have a scaled Jacobian:RuntimeWarning")   # random edge nodes: distorted cells
 @pytest.mark.parametrize("dim,order", [(2, 1), (2, 2), (3, 1)])
 def test_fused_and_split_paths(dim, order):
     mesh = _mesh(dim, order=order, n=2, seed=12, curved=0.1)
