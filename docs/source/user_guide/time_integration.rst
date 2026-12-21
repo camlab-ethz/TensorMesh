@@ -535,6 +535,77 @@ into ``f[boundary]`` instead of zero, or overwrite the boundary
 slots of ``u`` between ``step()`` calls.
 
 
+.. _ti-imex:
+
+Implicit-explicit schemes
+-------------------------
+
+When the right-hand side is the sum of a non-stiff and a stiff part,
+:math:`\dot u = f_E(t, u) + f_I(t, u)` — convection and diffusion — an
+implicit-explicit (IMEX) Runge–Kutta scheme treats :math:`f_E` explicitly
+and :math:`f_I` implicitly, so that the step is bounded by the explicit
+part alone. :class:`~tensormesh.ode.ImplicitExplicitRungeKutta` takes the
+two parts and the stage solve ``solve(t, h, r)``, which returns :math:`U`
+with :math:`U - h f_I(t, U) = r`. Three schemes are built in:
+
+.. list-table::
+   :header-rows: 1
+   :widths: 24 8 34 34
+
+   * - Class
+     - Order
+     - Implicit part
+     - Explicit part
+   * - :class:`~tensormesh.ode.ARS232`
+     - 2
+     - L-stable, stiffly accurate
+     - not SSP; the stability region of SSPRK3
+   * - :class:`~tensormesh.ode.ARK324L2SA`
+     - 3
+     - L-stable, stiffly accurate
+     - not SSP
+   * - :class:`~tensormesh.ode.ARS222`
+     - 2
+     - L-stable, stiffly accurate
+     - not SSP; unstable on the imaginary axis
+
+Each has equal diagonal entries, so with a fixed step one factorisation
+serves every solve. For the DG laws of :mod:`tensormesh.dg`,
+:meth:`~tensormesh.dg.ConservationLaw.convective_rhs` is the explicit part
+and :class:`~tensormesh.dg.ImplicitDiffusion` the implicit part of
+advection–diffusion, whose diffusive terms are linear; the step is the
+convective bound alone:
+
+.. code-block:: python
+
+   import tensormesh.dg
+   from tensormesh.ode import ARS232
+
+   diffusion = tensormesh.dg.ImplicitDiffusion(law)   # the BR2 operator, assembled once
+   stepper = ARS232(lambda t, u: law.convective_rhs(u, t), diffusion)
+   dt = float(law.convective_time_step(u, cfl=0.5))   # not limited by the diffusion
+   for _ in range(n_steps):
+       u, t = stepper.step(t, u, dt), t + dt
+
+The stage hooks of the explicit schemes (``stage_hook=``) are called at
+every stage value after its solve. Gradients go through the solves by the
+adjoint. The step must stay within the stability limit of the explicit
+part (see the notes of each scheme; for :class:`~tensormesh.ode.ARS232`
+also where the diffusion dominates). With time-dependent boundary data the
+observed order of :class:`~tensormesh.ode.ARK324L2SA` falls to between 2
+and 2.5 at steps far above the explicit diffusive limit (order reduction);
+measurements, the cost against :class:`~tensormesh.ode.SSPRK3` and the
+limits on distorted curved cells are in ``examples/fluid/dg_imex``.
+
+For steps above about ``cfl = 1.5`` where the diffusion dominates, use
+:class:`~tensormesh.ode.ARK324L2SA`, or :class:`~tensormesh.ode.ARS222`
+when second order with two solves suffices and the convection is weak.
+With :class:`~tensormesh.ode.ARS232` the modes that the diffusion damps
+strongly grow at such steps, and no scheme of its form (three stages, two
+solves) damps them and keeps its stable segment of the imaginary axis as
+well (see its notes).
+
+
 Differentiability
 -----------------
 

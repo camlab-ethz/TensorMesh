@@ -109,11 +109,13 @@ msgid ""
 msgstr ":mod:`tensormesh.ode` 提供了三种具体格式以及两个可扩展的基类："
 
 #: ../../source/user_guide/time_integration.rst:53
+#: ../../source/user_guide/time_integration.rst:555
 #: 4e15cc6cdcf6412f8f268fe0f1701bf6
 msgid "Class"
 msgstr "类"
 
 #: ../../source/user_guide/time_integration.rst:54
+#: ../../source/user_guide/time_integration.rst:556
 #: f2cc333510844a36ad87fd919981735f
 msgid "Order"
 msgstr "阶数"
@@ -174,6 +176,8 @@ msgid ":class:`~tensormesh.ode.MidPointLinearEuler`"
 msgstr ":class:`~tensormesh.ode.MidPointLinearEuler`"
 
 #: ../../source/user_guide/time_integration.rst:66
+#: ../../source/user_guide/time_integration.rst:560
+#: ../../source/user_guide/time_integration.rst:568
 #: 7618f5496be447b8ad2120f613f145fd
 msgid "2"
 msgstr "2"
@@ -906,19 +910,146 @@ msgstr ""
 ":math:`\\dot u_{\\text{b}}(t)` 写入 ``f[boundary]`` 而非零，或在两次 ``step()`` 调用之间覆盖"
 " ``u`` 的边界位置。"
 
-#: ../../source/user_guide/time_integration.rst:539
+#: ../../source/user_guide/time_integration.rst:541
+#: 510a6bb86f0c4d0c82c96c589bfc9e27
+msgid "Implicit-explicit schemes"
+msgstr "隐式-显式格式"
+
+#: ../../source/user_guide/time_integration.rst:543
+#: aedde1670b914e47a70bae2ceb8cf1c1
+msgid ""
+"When the right-hand side is the sum of a non-stiff and a stiff part, "
+":math:`\\dot u = f_E(t, u) + f_I(t, u)` — convection and diffusion — an "
+"implicit-explicit (IMEX) Runge–Kutta scheme treats :math:`f_E` explicitly"
+" and :math:`f_I` implicitly, so that the step is bounded by the explicit "
+"part alone. :class:`~tensormesh.ode.ImplicitExplicitRungeKutta` takes the"
+" two parts and the stage solve ``solve(t, h, r)``, which returns "
+":math:`U` with :math:`U - h f_I(t, U) = r`. Three schemes are built in:"
+msgstr ""
+"当右端项是非刚性部分与刚性部分之和 :math:`\\dot u = f_E(t, u) + f_I(t, u)`\\ "
+"（例如对流与扩散）时，隐式-显式（IMEX）龙格-库塔格式显式地处理 :math:`f_E`\\ 、隐式地处理 :math:`f_I`\\ "
+"，因此时间步长只受显式部分的限制。:class:`~tensormesh.ode.ImplicitExplicitRungeKutta` "
+"接受这两部分以及级求解 ``solve(t, h, r)``\\ ，后者返回满足 :math:`U - h f_I(t, U) = r` 的 "
+":math:`U`\\ 。内置了三种格式："
+
+#: ../../source/user_guide/time_integration.rst:557
+#: a8bde6bca4384fd0a285ef265127ffa1
+msgid "Implicit part"
+msgstr "隐式部分"
+
+#: ../../source/user_guide/time_integration.rst:558
+#: 308a576b4115463887d31c1bf148e999
+msgid "Explicit part"
+msgstr "显式部分"
+
+#: ../../source/user_guide/time_integration.rst:559
+#: db21177bfc754fd4a0000610320bc0da
+msgid ":class:`~tensormesh.ode.ARS232`"
+msgstr ":class:`~tensormesh.ode.ARS232`"
+
+#: ../../source/user_guide/time_integration.rst:561
+#: ../../source/user_guide/time_integration.rst:565
+#: ../../source/user_guide/time_integration.rst:569
+#: fded89477f55489091801fa28f446d27 50cb1b3d3cfb45c48f88bb5512c4c78f
+#: 728ec6773abd42d097d8e9d0f3424dc2
+msgid "L-stable, stiffly accurate"
+msgstr "L-稳定，刚性精确"
+
+#: ../../source/user_guide/time_integration.rst:562
+#: 67bfaea9399b4f26b201471ac3087311
+msgid "not SSP; the stability region of SSPRK3"
+msgstr "非 SSP；稳定域与 SSPRK3 相同"
+
+#: ../../source/user_guide/time_integration.rst:563
+#: c799f60e00a74d618965fd0af145cd72
+msgid ":class:`~tensormesh.ode.ARK324L2SA`"
+msgstr ":class:`~tensormesh.ode.ARK324L2SA`"
+
+#: ../../source/user_guide/time_integration.rst:564
+#: 453a9f115a14418eb4cfb882874dfe53
+msgid "3"
+msgstr "3"
+
+#: ../../source/user_guide/time_integration.rst:566
+#: 2cd527ae8eaa49c3a89636592190b419
+msgid "not SSP"
+msgstr "非 SSP"
+
+#: ../../source/user_guide/time_integration.rst:567
+#: 30ebdc614ebc44629e6b86062d2e37d5
+msgid ":class:`~tensormesh.ode.ARS222`"
+msgstr ":class:`~tensormesh.ode.ARS222`"
+
+#: ../../source/user_guide/time_integration.rst:570
+#: bee9fa9077794d74b66336e88a419b89
+msgid "not SSP; unstable on the imaginary axis"
+msgstr "非 SSP；在虚轴上不稳定"
+
+#: ../../source/user_guide/time_integration.rst:572
+#: 732c6df92d3b491caa4043f3f85c61ca
+msgid ""
+"Each has equal diagonal entries, so with a fixed step one factorisation "
+"serves every solve. For the DG laws of :mod:`tensormesh.dg`, "
+":meth:`~tensormesh.dg.ConservationLaw.convective_rhs` is the explicit "
+"part and :class:`~tensormesh.dg.ImplicitDiffusion` the implicit part of "
+"advection–diffusion, whose diffusive terms are linear; the step is the "
+"convective bound alone:"
+msgstr ""
+"三者的对角元素都相等，因此在固定步长下，一次分解即可用于所有求解。对于 :mod:`tensormesh.dg` 的 DG "
+"守恒律，:meth:`~tensormesh.dg.ConservationLaw.convective_rhs` "
+"是显式部分，:class:`~tensormesh.dg.ImplicitDiffusion` "
+"是对流-扩散问题（其扩散项是线性的）的隐式部分；步长仅由对流界限决定："
+
+#: ../../source/user_guide/time_integration.rst:590
+#: f5fbdfafdb6e426384ae92101325fc95
+msgid ""
+"The stage hooks of the explicit schemes (``stage_hook=``) are called at "
+"every stage value after its solve. Gradients go through the solves by the"
+" adjoint. The step must stay within the stability limit of the explicit "
+"part (see the notes of each scheme; for :class:`~tensormesh.ode.ARS232` "
+"also where the diffusion dominates). With time-dependent boundary data "
+"the observed order of :class:`~tensormesh.ode.ARK324L2SA` falls to "
+"between 2 and 2.5 at steps far above the explicit diffusive limit (order "
+"reduction); measurements, the cost against "
+":class:`~tensormesh.ode.SSPRK3` and the limits on distorted curved cells "
+"are in ``examples/fluid/dg_imex``."
+msgstr ""
+"显式格式的级钩子（\\ ``stage_hook=``\\ "
+"）会在每个级值求解之后被调用。梯度通过伴随方法穿过各次求解。时间步长必须保持在显式部分的稳定性限制之内（见各格式的说明；对于 "
+":class:`~tensormesh.ode.ARS232`\\ "
+"，即使在扩散占主导的情形下也是如此）。当边界数据随时间变化且步长远大于显式扩散限制时，:class:`~tensormesh.ode.ARK324L2SA`"
+" 的实测阶数会降至 2 到 2.5 之间（阶数下降）；测量结果、与 :class:`~tensormesh.ode.SSPRK3` "
+"的开销对比以及在畸变曲边单元上的局限，见 ``examples/fluid/dg_imex``\\ 。"
+
+#: ../../source/user_guide/time_integration.rst:600
+#: 45bc99098efa47228d209beceebe6c70
+msgid ""
+"For steps above about ``cfl = 1.5`` where the diffusion dominates, use "
+":class:`~tensormesh.ode.ARK324L2SA`, or :class:`~tensormesh.ode.ARS222` "
+"when second order with two solves suffices and the convection is weak. "
+"With :class:`~tensormesh.ode.ARS232` the modes that the diffusion damps "
+"strongly grow at such steps, and no scheme of its form (three stages, two"
+" solves) damps them and keeps its stable segment of the imaginary axis as"
+" well (see its notes)."
+msgstr ""
+"当扩散占主导且步长超过约 ``cfl = 1.5`` 时，请使用 :class:`~tensormesh.ode.ARK324L2SA`\\ "
+"；若二阶精度、每步两次求解已经足够且对流较弱，也可使用 :class:`~tensormesh.ode.ARS222`\\ "
+"。在这样的步长下，:class:`~tensormesh.ode.ARS232` "
+"会使被扩散强烈衰减的模态增长，而同一形式（三级、两次求解）的格式都无法在衰减这些模态的同时保留其在虚轴上的稳定区间（见其说明）。"
+
+#: ../../source/user_guide/time_integration.rst:610
 #: 2223c685e7374bd688ac60bec805266a
 msgid "Differentiability"
 msgstr "可微性"
 
-#: ../../source/user_guide/time_integration.rst:541
+#: ../../source/user_guide/time_integration.rst:612
 #: 0e3c48c97ac2477295bbb76dedddc6bd
 msgid ""
 "Every step is built on a differentiable solve (see :doc:`linear_solvers`), "
 "so back-propagation through a transient simulation is a no-op:"
 msgstr "每一步都建立在可微的求解之上（参见 :doc:`linear_solvers`\\ ），因此对一次瞬态模拟进行反向传播是一件水到渠成的事："
 
-#: ../../source/user_guide/time_integration.rst:553
+#: ../../source/user_guide/time_integration.rst:624
 #: d5c415e02c1847f89574099fbc08d32e
 msgid ""
 "This is what makes transient inverse problems, parameter identification, and"
@@ -928,31 +1059,31 @@ msgstr ""
 "正是这一点使得瞬态反问题、参数辨识以及基于梯度的偏微分方程设计在 TensorMesh 中变得直截了当 —— 完整的来龙去脉请参见 "
 ":doc:`differentiability`\\ 。"
 
-#: ../../source/user_guide/time_integration.rst:559
+#: ../../source/user_guide/time_integration.rst:630
 #: c9a47988581f498bae91032d116e32fa
 msgid "What's next"
 msgstr "下一步"
 
-#: ../../source/user_guide/time_integration.rst:561
+#: ../../source/user_guide/time_integration.rst:632
 #: cf2dde0b1a974730bf69bce86480e62a
 msgid ":doc:`linear_solvers` — the solver behind every step."
 msgstr ":doc:`linear_solvers` —— 每一步背后的求解器。"
 
-#: ../../source/user_guide/time_integration.rst:562
+#: ../../source/user_guide/time_integration.rst:633
 #: d333f26fa1b044cf9572d1ce78766a97
 msgid ""
 ":doc:`differentiability` — backprop through a transient solve to optimise "
 "parameters or initial conditions."
 msgstr ":doc:`differentiability` —— 通过一次瞬态求解进行反向传播，以优化参数或初始条件。"
 
-#: ../../source/user_guide/time_integration.rst:564
+#: ../../source/user_guide/time_integration.rst:635
 #: 41e4c36087034dbdac84965be8cc5247
 msgid ""
 ":doc:`batched_workflows` — batched initial conditions or parameters with the"
 " same transient driver."
 msgstr ":doc:`batched_workflows` —— 用同一个瞬态驱动器处理批量的初始条件或参数。"
 
-#: ../../source/user_guide/time_integration.rst:566
+#: ../../source/user_guide/time_integration.rst:637
 #: ccb0928d36a84f4886430ec49184f52e
 msgid ""
 ":doc:`../example_gallery/index` — heat, wave, and transient elasticity demos"

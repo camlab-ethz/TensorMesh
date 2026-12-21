@@ -214,7 +214,8 @@ Conservation laws
     :members:
     :special-members: __post_init__
     :exclude-members: numerical_flux, boundary_state, boundary_flux, viscous_boundary_state, boundary_viscous_flux,
-        time_step, extra_repr, components, viscous_penalty, has_viscous, n_dofs, degree, mesh, boundary, h
+        time_step, extra_repr, components, viscous_penalty, has_viscous, n_dofs, degree, mesh, boundary, h,
+        convective_time_step, convective_residual, diffusive_residual, convective_rhs, diffusive_rhs
 
 .. autoclass:: tensormesh.dg.LinearAdvection
     :show-inheritance:
@@ -303,8 +304,83 @@ diffusion gets ``inf``. Choose ``cfl`` for the integrator and limit the step
 yourself for a source and to end at a final time. Use it with an explicit
 scheme of :mod:`tensormesh.ode`, as in the quick start:
 ``SSPRK3(lambda t, u: law.rhs(u, t)).step(t, u, law.time_step(u, t))``.
+For an implicit treatment of the viscous terms,
+:meth:`ConservationLaw.convective_time_step` is the convective bound alone
+(see `Implicit-explicit time stepping`_); :meth:`ConservationLaw.time_step`
+does not change with it.
 
 .. automethod:: tensormesh.dg.ConservationLaw.time_step
+
+.. automethod:: tensormesh.dg.ConservationLaw.convective_time_step
+
+
+Implicit-explicit time stepping
+-------------------------------
+
+With BR2 diffusion the explicit step shrinks like ``h²`` and faster with
+the degree. An implicit-explicit scheme of :mod:`tensormesh.ode`
+(:class:`~tensormesh.ode.ARS232`, :class:`~tensormesh.ode.ARK324L2SA`,
+:class:`~tensormesh.ode.ARS222`) treats the diffusive terms implicitly and
+steps at the convective bound :meth:`ConservationLaw.convective_time_step`.
+The residual splits into :meth:`ConservationLaw.convective_residual` (the
+convective terms and the source) and
+:meth:`ConservationLaw.diffusive_residual` (the BR2 terms, the artificial
+viscosity of shock capturing included), which sum to
+:meth:`ConservationLaw.residual` to round-off;
+:meth:`ConservationLaw.convective_rhs` and
+:meth:`ConservationLaw.diffusive_rhs` apply the inverse mass matrix.
+:class:`ImplicitDiffusion` is the implicit part with its stage solve for a
+law whose diffusive terms are affine in the state (:class:`LinearAdvection`
+with a ``diffusion``): it assembles the operator once and factorises it
+once per step size, and its solves conserve the integral of the solution
+on periodic meshes to round-off. Nonlinear diffusion (the viscous terms of
+:class:`CompressibleNavierStokes`, the artificial viscosity) is not
+implemented: it needs a Newton iteration per stage (see the notes of
+:class:`ImplicitDiffusion`).
+
+.. code-block:: python
+
+    diffusion = tensormesh.dg.ImplicitDiffusion(law)    # M and the BR2 operator, once
+    stepper = ARS232(lambda t, u: law.convective_rhs(u, t), diffusion)
+    dt = law.convective_time_step(u, t, cfl=0.5)         # not the diffusive bound of law.time_step
+    u = stepper.step(t, u, float(dt))                    # one factorisation for every step of this size
+
+The step must stay within the stability limit of the explicit part, given
+in the notes of each scheme: ``cfl = 0.5`` is within those of
+:class:`~tensormesh.ode.ARS232` and :class:`~tensormesh.ode.ARK324L2SA`;
+:class:`~tensormesh.ode.ARS222` needs less than 0.6 at ``p = 3`` and 0.14
+at ``p = 4`` where the convection dominates, and
+:class:`~tensormesh.ode.ARS232` about 1.5 at most also where the diffusion
+dominates. For steps above about ``cfl = 1.5`` where the diffusion
+dominates, use :class:`~tensormesh.ode.ARK324L2SA`, or
+:class:`~tensormesh.ode.ARS222` when second order with two solves suffices
+and the convection is weak.
+
+:class:`AdmissibilityCheck` and :class:`PositivityLimiter` work as stage
+hooks of these schemes: they see every stage value after its solve, before
+any right-hand side is evaluated at it, and the new state. The positivity
+argument of the limiter does not carry over. It holds for
+:class:`~tensormesh.ode.SSPRK3`, a convex combination of forward Euler
+steps that each keep the cell means admissible under
+:meth:`PositivityLimiter.time_step`; none of the explicit parts here is a
+convex combination of forward Euler steps (each has a negative
+coefficient), and the solve of an implicit stage is not shown to keep cell
+means admissible. The limiter still makes every stage value whose cell
+means are admissible positive at the points the residual evaluates, and
+raises :class:`InadmissibleStateError` for one whose cell mean is not; no
+step size is known under which that cannot happen.
+
+.. automethod:: tensormesh.dg.ConservationLaw.convective_residual
+
+.. automethod:: tensormesh.dg.ConservationLaw.diffusive_residual
+
+.. automethod:: tensormesh.dg.ConservationLaw.convective_rhs
+
+.. automethod:: tensormesh.dg.ConservationLaw.diffusive_rhs
+
+.. autoclass:: tensormesh.dg.ImplicitDiffusion
+    :members: solve, matrix, jacobian, mass_matrix
+    :special-members: __call__
 
 
 Distorted curved cells
@@ -322,6 +398,11 @@ finite, when it is built and after :meth:`ConservationLaw.update_points`.
 No penalty independent of the geometry is known to keep the viscous terms
 stable there; a larger ``viscous_penalty`` can, with a much shorter stable
 step (measured in the notes on the liftings of :class:`ConservationLaw`).
+An implicit treatment (:class:`ImplicitDiffusion`) is no cure where the
+operator itself has an eigenvalue with a positive real part: small steps
+follow the growth of the semi-discrete system, steps near the inverse of
+that eigenvalue amplify it further, and large steps damp it, which hides
+the instability rather than removing it.
 
 
 Admissibility

@@ -342,6 +342,21 @@ def _left_multiply(matrix: torch.Tensor, data: torch.Tensor) -> torch.Tensor:
     return out.reshape(tuple(data.shape[:-2]) + (X, matrix.shape[-2])).transpose(-1, -2)
 
 
+def _checked_cfl(cfl):
+    """``cfl`` of :meth:`ConservationLaw.time_step` checked: a positive real number (a 0-d real tensor as a float)."""
+    if isinstance(cfl, torch.Tensor):
+        if cfl.is_complex() or cfl.dtype == torch.bool:
+            raise TypeError(f"cfl must be a positive real number, got a {cfl.dtype} tensor")
+        if cfl.dim() != 0:
+            raise ValueError(f"cfl must be a positive real number, got a tensor of shape {list(cfl.shape)}")
+        cfl = float(cfl)
+    elif isinstance(cfl, bool) or not isinstance(cfl, numbers.Real):
+        raise TypeError(f"cfl must be a positive real number, got {type(cfl).__name__}")
+    if not cfl > 0:
+        raise ValueError(f"cfl must be positive, got {cfl}")
+    return cfl
+
+
 def _neighbour_max(values: torch.Tensor, table: torch.Tensor) -> torch.Tensor:
     """``[..., E]``: the largest of ``values [..., E]`` over the rows of the neighbour table ``[E, D + 1]``.
 
@@ -2145,6 +2160,130 @@ class ConservationLaw(nn.Module):
             return self.mass_inverse(self.residual(u, t))
 
     # ------------------------------------------------------------------ #
+    # the convective and the diffusive part (implicit-explicit schemes)
+    # ------------------------------------------------------------------ #
+    def convective_residual(self, u: torch.Tensor, t=0.0) -> torch.Tensor:
+        r"""The convective terms and the source, ``R_c(u, t)``: ``[..., n_dofs, C]``.
+
+        The cell terms ``Σ_K ∫_K (F_c(u_h) · ∇φ_i + S_c(u_h) φ_i)`` and the
+        facet terms ``− Σ_f ∫_f F̂_c (φ_i⁻ − φ_i⁺) − Σ_groups Σ_f ∫_f B_c
+        φ_i⁻``: :meth:`residual` without the viscous terms, so that
+        ``residual = convective_residual + diffusive_residual`` to round-off
+        (for a law without viscous terms it is :meth:`residual`, bitwise).
+        The source is here, with the explicit part of an implicit-explicit
+        scheme; the flux and the facet fluxes are skipped as in
+        :meth:`residual` (a law with a physical viscous flux that overrides
+        neither ``flux`` nor ``numerical_flux`` has only its source here).
+
+        Raises
+        ------
+        NotImplementedError
+            For a class that overrides :meth:`residual`,
+            :meth:`volume_residual` or :meth:`facet_residual` (the split
+            does not know its terms), and as :meth:`volume_residual` and
+            :meth:`facet_residual` for the convective terms.
+        ValueError
+            For a state of the wrong shape, dtype or device.
+        """
+        self._require_split("convective_residual")
+        viscous = self.has_viscous
+        with_flux = not viscous or self._with_flux()
+        facet = not viscous or self._with_facet_flux()
+        if with_flux:
+            self._require_volume()
+        if facet:
+            self._require_facet()
+        u = self._check_state(u)
+        t = self._time(t)
+        r = self._inviscid_cells(u, t, with_flux=with_flux) if self._n_cells else None
+        if facet:
+            f = self._inviscid_facets(u, t)
+            r = f if r is None else r + f
+        return u * 0 if r is None else r
+
+    def diffusive_residual(self, u: torch.Tensor, t=0.0) -> torch.Tensor:
+        r"""The viscous terms, ``R_d(u, t)``: ``[..., n_dofs, C]``, zero for a law without viscous terms.
+
+        :meth:`viscous_volume_residual` plus :meth:`viscous_facet_residual`
+        (BR2; with shock capturing the artificial viscosity too), with the
+        traces, the jumps, the boundary states and the liftings computed
+        once when the class overrides neither; ``residual =
+        convective_residual + diffusive_residual`` to round-off. For
+        :class:`~tensormesh.dg.LinearAdvection` it is affine in ``u``,
+        ``R_d(u, t) = A u + g(t)``, with the Dirichlet data in ``g``
+        (see :class:`~tensormesh.dg.ImplicitDiffusion`).
+
+        Raises
+        ------
+        NotImplementedError
+            For a class that overrides :meth:`residual`,
+            :meth:`volume_residual` or :meth:`facet_residual`, and as
+            :meth:`viscous_volume_residual` and
+            :meth:`viscous_facet_residual` for a law with viscous terms.
+        ValueError
+            For a state of the wrong shape, dtype or device.
+        """
+        self._require_split("diffusive_residual")
+        if not self.has_viscous:
+            u = self._check_state(u)
+            self._time(t)
+            return u * 0
+        cls, base = type(self), ConservationLaw
+        fused = (cls.viscous_volume_residual is base.viscous_volume_residual
+                 and cls.viscous_facet_residual is base.viscous_facet_residual)
+        if fused and self._has_physical_viscous():
+            self._require_viscous_state()
+        self._require_wave_speed()
+        u = self._check_state(u)
+        t = self._time(t)
+        uq = self._at_cells(u) if fused and self.shock_capturing is not None else None
+        with self._viscous_scope(u, t, uq) as context:
+            if not fused:
+                return self.viscous_volume_residual(u, t) + self.viscous_facet_residual(u, t)
+            if self._n_cells == 0:
+                return u * 0
+            ut = u.movedim(-1, -2)                                         # [*batch, C, n_dofs]
+            interior, groups = self._viscous_facets(u, t, ut, inviscid=False, boundary=self._has_physical_viscous())
+            lifting = self._global_lifting(interior, groups, tuple(u.shape[:-2]))
+            r = self._facet_terms(ut, t, context, interior, groups, inviscid=False)
+            del interior, groups                                           # before the cell terms
+            cells = self._cell_terms(u, t, ut, lifting, context, inviscid=False, source=False)
+            del lifting
+            if cells is None or r is None:
+                r = cells if r is None else r
+                return u * 0 if r is None else r.movedim(-2, -1)
+            return (cells + r).movedim(-2, -1)
+
+    def convective_rhs(self, u: torch.Tensor, t=0.0) -> torch.Tensor:
+        r"""``mass_inverse(convective_residual(u, t))``: the explicit part of an implicit-explicit scheme.
+
+        Examples
+        --------
+        .. code-block:: python
+
+            import tensormesh.dg
+            from tensormesh.ode import ARS222
+
+            stepper = ARS222(lambda t, u: law.convective_rhs(u, t), tensormesh.dg.ImplicitDiffusion(law))
+        """
+        return self.mass_inverse(self.convective_residual(u, t))
+
+    def diffusive_rhs(self, u: torch.Tensor, t=0.0) -> torch.Tensor:
+        r"""``mass_inverse(diffusive_residual(u, t))``: ``rhs(u, t) - convective_rhs(u, t)`` to round-off."""
+        if not self.has_viscous:
+            return self.mass_inverse(self.diffusive_residual(u, t))
+        with self._viscous_scope(u, t, context=False):                     # one inverse mass factor per call
+            return self.mass_inverse(self.diffusive_residual(u, t))
+
+    def _require_split(self, method: str) -> None:
+        cls, base = type(self), ConservationLaw
+        names = [name for name in ("residual", "volume_residual", "facet_residual")
+                 if getattr(cls, name) is not getattr(base, name)]
+        if names:
+            raise NotImplementedError(f"{cls.__name__}.{method}: the class overrides {', '.join(names)}, so the split "
+                                      f"into convective and diffusive terms does not know its terms")
+
+    # ------------------------------------------------------------------ #
     # viscous terms (BR2)
     # ------------------------------------------------------------------ #
     def viscous_volume_residual(self, u: torch.Tensor, t=0.0) -> torch.Tensor:
@@ -3486,16 +3625,7 @@ class ConservationLaw(nn.Module):
                 self._require_diffusivity()
                 self._require_viscous_state()
             self._require_wave_speed()
-        if isinstance(cfl, torch.Tensor):
-            if cfl.is_complex() or cfl.dtype == torch.bool:
-                raise TypeError(f"cfl must be a positive real number, got a {cfl.dtype} tensor")
-            if cfl.dim() != 0:
-                raise ValueError(f"cfl must be a positive real number, got a tensor of shape {list(cfl.shape)}")
-            cfl = float(cfl)
-        elif isinstance(cfl, bool) or not isinstance(cfl, numbers.Real):
-            raise TypeError(f"cfl must be a positive real number, got {type(cfl).__name__}")
-        if not cfl > 0:
-            raise ValueError(f"cfl must be positive, got {cfl}")
+        cfl = _checked_cfl(cfl)
         u = self._check_state(u)
         checking = bool(check) and self._overrides("admissibility")
         if checking and _is_functorch(u):
@@ -3528,6 +3658,68 @@ class ConservationLaw(nn.Module):
             if lam is not None:
                 rate = lam * s + rate
             return float(cfl) * (1 / rate).min()
+
+    def convective_time_step(self, u: torch.Tensor, t=0.0, cfl: float = 0.5, *, check: bool = True) -> torch.Tensor:
+        r"""The convective bound of :meth:`time_step` alone: ``cfl · min_K h_K / ((p + 1)(p + D) λ_K)``, no gradients.
+
+        For an integrator that treats the viscous terms implicitly, such as
+        :class:`~tensormesh.ode.ARS222` or :class:`~tensormesh.ode.ARK324L2SA`
+        with :class:`~tensormesh.dg.ImplicitDiffusion`: ``λ_K`` as in
+        :meth:`time_step`, and nothing of the diffusivities nor of the
+        artificial viscosity of shock capturing (which the bound of
+        :meth:`time_step` includes). For a law without viscous terms it is
+        :meth:`time_step`; for a law with a physical viscous flux that
+        overrides none of ``flux``, ``numerical_flux``, ``max_speed`` and
+        ``cell_speed`` (no convection) it is ``inf``. :meth:`time_step` is
+        unchanged: it remains the bound of an explicit treatment of every
+        term.
+
+        Parameters
+        ----------
+        u, t, cfl, check
+            As in :meth:`time_step`. The stable ``cfl`` depends on the
+            explicit part of the integrator: measured on advection in the
+            notes of :class:`~tensormesh.ode.ARS222`,
+            :class:`~tensormesh.ode.ARS232` and
+            :class:`~tensormesh.ode.ARK324L2SA`.
+
+        Returns
+        -------
+        torch.Tensor
+            0-d, in the law's precision on its device.
+
+        Raises
+        ------
+        InadmissibleStateError, NotImplementedError, TypeError, ValueError
+            As :meth:`time_step` (without the requirements of the viscous
+            bound: ``diffusivity`` and the viscous boundary states).
+        """
+        if not self.has_viscous:
+            return self.time_step(u, t, cfl, check=check)
+        speeds = (not self._has_physical_viscous()
+                  or any(self._overrides(name) for name in ("flux", "numerical_flux", "max_speed", "cell_speed")))
+        if speeds:
+            self._require_time_step()
+        cfl = _checked_cfl(cfl)
+        u = self._check_state(u)
+        checking = bool(check) and self._overrides("admissibility")
+        if checking and _is_functorch(u):
+            raise RuntimeError(f"{type(self).__name__}.convective_time_step checks the state and cannot run inside a "
+                               f"torch.func transform; pass check=False")
+        with torch.no_grad():
+            t = self._time(t)
+            if self._n_cells == 0 or u.numel() == 0:
+                return torch.full((), math.inf, dtype=self.dtype, device=self.device)
+            states = None
+            if checking:
+                states = self._point_states(u, t)
+                self._admissibility_check(states, t, None)
+            if not speeds:
+                return torch.full((), math.inf, dtype=self.dtype, device=self.device)
+            lam = self._cell_speeds(u, t, states)                             # [*batch, E]
+            p, dim = self.degree, self.space.dim
+            dt = self._cell_size() / ((p + 1) * (p + dim) * lam)
+            return float(cfl) * dt.min()
 
     def _cell_diffusivities(self, u: torch.Tensor, t: torch.Tensor, context, states=None) -> torch.Tensor:
         """``ν_K`` of :meth:`time_step`, ``[*batch, E]``: the largest diffusivity at the points of each cell.
