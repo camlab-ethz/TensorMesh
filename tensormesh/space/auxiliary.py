@@ -411,8 +411,9 @@ def amg_solver(method: str = "ruge_stuben", *, sweeps: int = 1, **options) -> Ca
     measurements). At a jump of a coefficient, classical interpolation can
     leave one near-null mode of the auxiliary problem almost uncorrected
     (an eigenvalue of ``B A`` below ``1e-4``); ``interpolation="direct"``
-    corrected it in the measurements there, but took about twice the
-    iterations for ``ADS`` at degree 2, so it is not the default.
+    corrected it in the measurements there, but took two to three times
+    the iterations for ``ADS`` at degree 2 and ``AMS`` at degree 3, so it
+    is not the default.
     torch-sla's own cycle of the PyAMG hierarchy smooths with point Jacobi
     of the fixed weight ``2/3``, which diverges on the levels of
     the auxiliary matrices of degree 3 and 4 (``2/3 · λ_max(D⁻¹ A_l)`` up to

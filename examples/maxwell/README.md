@@ -1052,8 +1052,9 @@ with PyAMG's own V-cycle and Gauss–Seidel smoothing (\(8 \cdot 10^{-5}\))
 as well. With direct interpolation (`amg_solver(interpolation="direct")`)
 the smallest eigenvalue is 0.40, and AMS takes 14 iterations there against
 20 (22 against 25 on 317,111 DOFs, 27 against 29 at \(k = 2\) on 216,372
-DOFs), but ADS at \(k = 2\) takes 33 against 17 at \(\beta = 1\) on
-319,560 DOFs, so classical interpolation stays the default. Where the cycle
+DOFs), but at \(\beta = 1\) ADS at \(k = 2\) takes 33 against 17 on
+319,560 DOFs and AMS at \(k = 3\) 79 against 24 on 644,118 DOFs, so
+classical interpolation stays the default. Where the cycle
 leaves such a mode, the counts are sensitive to rounding: repeated solves
 are bitwise identical, as the cycle is a fixed map (the inverse of the
 coarsest matrix is computed once, in the setup), but the β-jump at
