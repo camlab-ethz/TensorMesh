@@ -761,3 +761,607 @@ determinants, takes 0.02 to 0.09 s longer than those of the other two at the
 same `n` and \(k\). The CPU peak is the growth of the
 high-water mark of the resident set size, which misses allocations served
 from memory the process already holds (the gradient at \(k = 1\), `n = 32`).
+
+# Auxiliary-Space Preconditioners
+
+`auxiliary_study.py` measures the auxiliary-space preconditioners `AMS` and
+`ADS` of `tensormesh.space` (experimental; Hiptmair and Xu, SIAM J. Numer.
+Anal. 45, 2007; Kolev and Vassilevski, J. Comput. Math. 27, 2009, and SIAM J.
+Sci. Comput. 34, 2012) on the matrices of the coercive forms
+
+```text
+AMS:  (α curl u, curl v) + (β u, v)   on "N1curl" k
+ADS:  (α div u, div v) + (β u, v)     on "RT" k
+```
+
+on unstructured tetrahedral meshes of the unit cube (`Mesh.gen_cube` with
+the characteristic lengths \(h\) = 0.4, 0.2, 0.1, 0.05 and 0.025), with
+\(n \times u = 0\) (\(n \cdot u = 0\)) on the whole boundary. Conjugate
+gradients solve \(A x = b\) for a random \(b\) from \(x = 0\) to
+\(\|b - A x\|_2 \le 10^{-8} \|b\|_2\) (the recursively updated residual),
+preconditioned with
+
+* **aux**: `AMS` / `ADS` with their defaults. A Chebyshev smoother of degree
+  2 in \(D_{\ell_1}^{-1} A\) before and after the corrections, which come
+  from the discrete gradient \(G\) (curl \(C\) for ADS) and the three
+  components \(\Pi_c\) of the interpolation \(\Pi\) of vector `"Lagrange"`
+  fields of the same degree, taken one after another and back
+  (\(G, \Pi_0, \Pi_1, \Pi_2, \Pi_1, \Pi_0, G\)). Each auxiliary problem gets
+  one V-cycle of `solver="auto"`: NVIDIA AmgX on the GPU (PMIS coarsening,
+  distance-two interpolation, l1-Jacobi smoothing, set up on the GPU) and,
+  on the CPU, a V-cycle over the hierarchy of PyAMG's classical AMG
+  (Ruge–Stüben coarsening with its second pass and classical interpolation,
+  set up by PyAMG) with one l1-Jacobi sweep before and after the coarse-grid
+  correction on every level and the inverse of the coarsest matrix computed
+  once in the setup, a fixed symmetric positive definite map (`amg_solver`).
+  In ADS, \(C^\top A C\) gets an AMS cycle without the
+  gradient correction, which takes its three components in turn as well
+  (\(C, \Pi_0, \Pi_1, \Pi_2, \Pi_1, \Pi_0, C\) outside, \(\Pi_0, \Pi_1,
+  \Pi_2, \Pi_1, \Pi_0\) inside);
+* **exact**: the same cycle with exact auxiliary solves (`solver="direct"`:
+  cuDSS on the GPU, SuperLU on the CPU), which separates the preconditioner
+  from the multigrid of its auxiliary problems;
+* **Jacobi**: the diagonal of \(A\);
+
+and are compared with a sparse direct solve (`SparseTensor.factorize`:
+cuDSS on the GPU, SciPy's SuperLU on the CPU). The coefficients are
+
+* \(\alpha = 1\) and \(\beta\) = 1, 1e-2, 1e-4 and 1e-6 (1, 1e-3 and 1e-6 for
+  ADS);
+* **α-jump**: \(\alpha = 10^6\) on the cells whose centroid lies in the inner
+  cube \((1/4, 3/4)^3\), 1 elsewhere, \(\beta = 1\);
+* **β-jump**: \(\beta = 1\) in the inner cube and \(10^{-6}\) elsewhere,
+  \(\alpha = 1\) (a conductor in air).
+
+At \(h = 0.4\) no centroid lies in the inner cube: there the jump cases are
+\(\beta = 1\) and \(\beta = 10^{-6}\).
+
+GPU: one NVIDIA GeForce RTX 4090 (24 GB) with an AMD EPYC 9554 host; CPU: one
+AMD EPYC 7H12 node, 16 threads (a node shared with other jobs). float64,
+PyTorch 2.10, torch-sla 0.4.2, PyAMG 5.3, cuDSS 0.7 and AmgX 2.5 through
+torch-amgx 0.1.0a14. Each mesh, degree, case and method runs in a fresh
+process.
+
+## Run
+
+```bash
+python auxiliary_study.py --family N1curl --device cuda --h 0.4 0.2 0.1 0.05 0.025 --degrees 1 2 --json ams_cuda.json
+python auxiliary_study.py --family N1curl --device cpu --h 0.4 0.2 0.1 0.05 0.025 --degrees 1 --json ams_cpu.json
+python auxiliary_study.py --family RT --device cuda --h 0.4 0.2 0.1 0.05 0.025 --degrees 1 \
+    --cases beta=1 beta=1e-3 beta=1e-6 alpha-jump beta-jump --json ads_cuda.json
+python auxiliary_study.py --report ams_cuda.json ams_cpu.json ads_cuda.json      # the tables below
+python auxiliary_study.py --spectrum --h 0.4 0.2 0.1 --cases beta=1 alpha-jump beta-jump
+```
+
+`--methods` selects among `aux`, `aux-exact`, `jacobi` and `direct`,
+`--max-dofs` and `--timeout` bound the runs, and a method that fails (out of
+memory, over time) is not run again on finer meshes of the degree, one that
+does not converge in `--maxiter` (20,000) iterations not on finer meshes of
+the degree and case. In the tables, `nc` marks no convergence, `oom` a run
+out of memory, `t/o` one over the time limit (1,800 s) and `-` a run that
+was not made. The variants of the cycle and of the auxiliary solver compared
+below are options of the same script, which `--report` leaves out of its
+tables:
+
+```bash
+python auxiliary_study.py --device cuda --h 0.025 --methods aux aux-exact --summed         # Π in one step
+python auxiliary_study.py --device cuda --h 0.025 --methods aux aux-exact --smoother l1_jacobi --sweeps 1
+python auxiliary_study.py --device cpu --h 0.05 0.025 --methods aux --aux-solver amg --aux-options '{"CF": "RS"}'
+python auxiliary_study.py --device cpu --h 0.05 0.025 --methods aux --aux-solver amg \
+    --aux-options '{"method": "smoothed_aggregation"}'
+python auxiliary_study.py --device cpu --h 0.05 0.025 --methods aux --aux-solver amg \
+    --aux-options '{"interpolation": "direct"}'
+python auxiliary_study.py --family RT --device cuda --h 0.2 0.1 0.05 --degrees 2 --methods aux-exact \
+    --vector block                                                                     # Π as one map
+```
+
+## Iteration counts
+
+Each cell gives the iterations of aux / exact / Jacobi.
+
+### H(curl): AMS on the GPU (aux: AmgX)
+
+"N1curl" k = 1
+
+| h | DOFs | β = 1 | β = 1e-2 | β = 1e-4 | β = 1e-6 | α-jump | β-jump |
+|---:|---:|---:|---:|---:|---:|---:|---:|
+| 0.4 | 108 | 10 / 10 / 42 | 11 / 11 / 48 | 11 / 11 / 54 | 11 / 11 / 59 | 10 / 10 / 42 | 11 / 11 / 59 |
+| 0.2 | 548 | 11 / 11 / 203 | 11 / 11 / 361 | 11 / 11 / 527 | 11 / 11 / 708 | 24 / 24 / 1990 | 11 / 11 / 1184 |
+| 0.1 | 4268 | 11 / 11 / 444 | 11 / 11 / 819 | 11 / 11 / 1180 | 11 / 11 / 1673 | 26 / 26 / 15173 | 12 / 12 / 13783 |
+| 0.05 | 38114 | 13 / 12 / 953 | 14 / 12 / 1800 | 15 / 12 / 2587 | 16 / 12 / 3495 | 20 / 17 / nc | 16 / 12 / nc |
+| 0.025 | 317111 | 13 / 11 / 1858 | 14 / 11 / 3474 | 15 / 11 / 5055 | 15 / 11 / 6738 | 20 / 18 / - | 15 / 11 / - |
+
+"N1curl" k = 2
+
+| h | DOFs | β = 1 | β = 1e-2 | β = 1e-4 | β = 1e-6 | α-jump | β-jump |
+|---:|---:|---:|---:|---:|---:|---:|---:|
+| 0.4 | 796 | 11 / 11 / 395 | 11 / 11 / 769 | 11 / 11 / 1119 | 11 / 11 / 1554 | 11 / 11 / 395 | 11 / 11 / 1545 |
+| 0.2 | 3548 | 15 / 12 / 1289 | 16 / 12 / 2957 | 16 / 12 / 4671 | 16 / 12 / 6666 | 21 / 17 / nc | 17 / 12 / nc |
+| 0.1 | 25442 | 17 / 12 / 2976 | 17 / 12 / 6948 | 17 / 12 / 10822 | 17 / 12 / 15054 | 24 / 18 / - | 21 / 12 / - |
+| 0.05 | 216372 | 18 / 13 / 6436 | 18 / 13 / 15261 | 18 / 13 / nc | 18 / 13 / nc | 26 / 19 / - | 18 / 13 / - |
+| 0.025 | 1763012 | 19 / - / 12976 | 19 / - / nc | 19 / - / - | 19 / - / - | 28 / - / - | 19 / - / - |
+
+"N1curl" k = 3
+
+| h | DOFs | β = 1 | β = 1e-6 | α-jump | β-jump |
+|---:|---:|---:|---:|---:|---:|
+| 0.4 | 2616 | 17 / 15 / 1337 | 17 / 15 / 7079 | 17 / 15 / 1336 | 17 / 15 / 7038 |
+| 0.2 | 11136 | 23 / 16 / 3749 | 24 / 16 / nc | 26 / 19 / nc | 24 / 16 / nc |
+| 0.1 | 77304 | 25 / 17 / 8125 | 25 / 17 / - | 29 / 22 / - | 32 / 17 / - |
+| 0.05 | 644118 | 27 / 18 / 17090 | 27 / 18 / nc | 34 / 23 / nc | 34 / 18 / nc |
+
+"N1curl" k = 4
+
+| h | DOFs | β = 1 | β = 1e-6 | α-jump | β-jump |
+|---:|---:|---:|---:|---:|---:|
+| 0.4 | 6120 | 30 / 18 / 2698 | 35 / 18 / 15919 | 30 / 18 / 2699 | 35 / 18 / 15629 |
+| 0.2 | 25448 | 42 / 21 / 7425 | 43 / 21 / nc | 43 / 24 / nc | 43 / 21 / nc |
+| 0.1 | 173636 | 42 / 22 / 15318 | 42 / 22 / - | 43 / 29 / - | 53 / 22 / - |
+| 0.05 |  | oom / oom / oom | - / - / - | - / - / - | - / - / - |
+
+With exact auxiliary solves the counts are level under refinement and in
+\(\beta\) at every degree: 10 to 12 at \(k = 1\) and 11 to 13 at \(k = 2\)
+for \(\beta\) from 1 to \(10^{-6}\) and the β-jump, 15 to 18 at \(k = 3\)
+and 18 to 22 at \(k = 4\). The α-jump takes more, 17 to 26 at \(k = 1\) (the
+most on the meshes of \(h = 0.2\) and 0.1, which resolve the inner cube by a
+few cells), 17 to 19 at \(k = 2\), 19 to 23 at \(k = 3\) and 24 to 29 at
+\(k = 4\). With AmgX V-cycles the counts follow those of exact solves at
+\(k = 1\), 13 to 16 against 11 or 12 on the two finest meshes (20 at the
+α-jump), so that the multigrid of the nodal problems costs a few iterations
+at most. At \(k \ge 2\) they are higher and still rise slowly. On the
+finest mesh with exact solves they are 18 against 13 at \(k = 2\) (19 at
+\(h = 0.025\)), 27 against 18 at \(k = 3\) and 42 against 22 at \(k = 4\),
+and at the α-jump 26, 34 and 43 against 19, 23 and 29. A classical V-cycle
+reduces the error of the high-degree `"Lagrange"` matrices (not M-matrices,
+with couplings across each cell) less than at degree 1. Jacobi takes about
+twice the iterations per halving of \(h\) (1,858 at \(k = 1\), \(\beta = 1\),
+317,111 DOFs), more at small \(\beta\) and high degree, and does not converge
+in 20,000 iterations at the jumps on the finer meshes (`nc`). At \(k = 4\),
+\(h = 0.05\) (1,430,696 DOFs, about 190 million non-zeros) every method runs
+out of the 24 GB of the GPU, Jacobi included.
+
+### H(div): ADS on the GPU (aux: AmgX)
+
+"RT" k = 1
+
+| h | DOFs | β = 1 | β = 1e-3 | β = 1e-6 | α-jump | β-jump |
+|---:|---:|---:|---:|---:|---:|---:|
+| 0.4 | 290 | 17 / 17 / 169 | 18 / 18 / 376 | 19 / 19 / 624 | 17 / 17 / 169 | 19 / 19 / 624 |
+| 0.2 | 1226 | 13 / 13 / 337 | 14 / 14 / 856 | 16 / 16 / 1417 | 23 / 23 / 6093 | 18 / 18 / 5068 |
+| 0.1 | 8453 | 14 / 14 / 751 | 15 / 15 / 1895 | 15 / 15 / 3310 | 18 / 16 / nc | 19 / 19 / nc |
+| 0.05 | 70072 | 14 / 13 / 1594 | 15 / 14 / 4354 | 16 / 15 / 7045 | 17 / 17 / - | 16 / 17 / - |
+| 0.025 | 564395 | 14 / 13 / 3236 | 15 / 14 / 8725 | 16 / 15 / 14595 | 17 / 17 / - | 14 / 14 / - |
+
+"RT" k = 2
+
+| h | DOFs | β = 1 | β = 1e-6 | α-jump | β-jump |
+|---:|---:|---:|---:|---:|---:|
+| 0.4 | 1422 | 11 / 11 / 758 | 13 / 13 / 4618 | 11 / 11 / 758 | 13 / 13 / 4618 |
+| 0.2 | 5814 | 13 / 11 / 1598 | 15 / 13 / 10185 | 13 / 12 / nc | 16 / 13 / nc |
+| 0.1 | 39141 | 12 / 11 / 3489 | 15 / 13 / nc | 24 / 23 / - | 17 / 13 / - |
+| 0.05 | 319560 | 13 / 12 / 7522 | 16 / 14 / - | 31 / 30 / - | 18 / 14 / - |
+| 0.025 | 2556456 | oom / - / - | - / - / - | - / - / - | - / - / - |
+
+ADS is level at \(k = 1\) under refinement, in \(\beta\) and at both jumps:
+13 to 19 iterations with AmgX and with exact solves from 290 to 564,395
+DOFs, except 23 at the α-jump on the mesh of \(h = 0.2\), which resolves the
+inner cube by a few cells. At \(k = 2\) it is level for \(\beta\) from 1 to
+\(10^{-6}\) and at the β-jump (11 to 18), but at the α-jump the counts rise
+with the refinement, 13, 24 and 31 at \(h = 0.2\), 0.1 and 0.05, with exact
+solves as well (12, 23 and 30). The rise comes from taking the three
+components of \(\Pi\) one after another, which is a block Gauss–Seidel sweep
+over the components of the vector auxiliary problem \(\Pi^\top A \Pi\);
+where \(\alpha = 10^6\), the div-div form couples those components strongly.
+With \(\Pi\) as one map and the vector problem solved exactly
+(`vector="block"`, which needs `solver="direct"` or a callable) the counts
+stay level: 10, 10 and 11 at the α-jump, 10, 10 and 11 at \(\beta = 1\) and
+13, 12 and 11 at the β-jump (cuDSS on the GPU); for AMS at \(k = 2\) the
+block form takes 11 to 15 against 12 to 19 for the components. On 319,560
+DOFs the block form took 3.2 + 0.4 s against 4.0 + 1.2 s for the components
+at the α-jump, and 3.2 + 0.4 s against 4.0 + 0.5 s at \(\beta = 1\), but 2.4
+times the memory (7.2 against 3.0 GiB), the factorization of the vector
+matrix; with SuperLU on the CPU it took 2.5 times the setup (7.6 against 3.1
+s at \(\beta = 1\) on 39,141 DOFs). The components stay the default
+(`vector="components"`) of `AMS` and `ADS` with every auxiliary solver: the
+AMG solvers (`"auto"`, `"amg"`, `"amgx"`) take scalar matrices only, a
+default that depended on the solver would make the exact solves run another
+cycle than the multigrid they are compared with, and the block form needs
+more memory, which is what limits direct solves. On the mesh of
+\(h = 0.025\) (2,556,456 DOFs) the setup of ADS runs out of the memory of
+the GPU (see [Time and memory](#time-and-memory)).
+
+### On the CPU (aux: AMG cycle on PyAMG's hierarchy)
+
+"N1curl" k = 1
+
+| h | DOFs | β = 1 | β = 1e-2 | β = 1e-4 | β = 1e-6 | α-jump | β-jump |
+|---:|---:|---:|---:|---:|---:|---:|---:|
+| 0.4 | 108 | 10 / 10 / 42 | 11 / 11 / 48 | 11 / 11 / 54 | 11 / 11 / 59 | 10 / 10 / 42 | 11 / 11 / 59 |
+| 0.2 | 548 | 11 / 11 / 203 | 11 / 11 / 362 | 11 / 11 / 532 | 11 / 11 / 703 | 24 / 24 / 2008 | 11 / 11 / 1203 |
+| 0.1 | 4268 | 12 / 11 / 444 | 13 / 11 / 819 | 13 / 11 / 1243 | 14 / 11 / 1587 | 39 / 26 / 15225 | 20 / 12 / 13819 |
+| 0.05 | 38114 | 13 / 12 / 953 | 13 / 12 / 1798 | 14 / 12 / 2601 | 15 / 12 / 3483 | 25 / 17 / nc | 22 / 12 / nc |
+| 0.025 | 317111 | 13 / 11 / 1859 | 14 / 11 / 3474 | 15 / 11 / 5048 | 15 / 11 / 6762 | 26 / 18 / - | 25 / 11 / - |
+
+"N1curl" k = 2
+
+| h | DOFs | β = 1 | β = 1e-2 | β = 1e-4 | β = 1e-6 | α-jump | β-jump |
+|---:|---:|---:|---:|---:|---:|---:|---:|
+| 0.4 | 796 | 12 / 11 / 395 | - / - / 769 | - / - / 1122 | 14 / 11 / 1545 | 12 / 11 / 395 | 14 / 11 / 1545 |
+| 0.2 | 3548 | 13 / 12 / 1288 | - / - / 3016 | - / - / 4686 | 14 / 12 / 6522 | 26 / 17 / nc | 27 / 12 / nc |
+| 0.1 | 25442 | 15 / 12 / 2907 | - / - / 6951 | - / - / 10860 | 14 / 12 / 15133 | 28 / 18 / - | 25 / 12 / - |
+| 0.05 | 216372 | 16 / 13 / 6372 | - / - / 15280 | - / - / nc | 16 / 13 / nc | 34 / 19 / - | 29 / 13 / - |
+| 0.025 | 1763012 | 19 / - / 12980 | - / - / nc | - / - / - | 22 / - / - | 35 / - / - | 37 / - / - |
+
+"N1curl" k = 3
+
+| h | DOFs | β = 1 | β = 1e-6 | α-jump | β-jump |
+|---:|---:|---:|---:|---:|---:|
+| 0.4 | 2616 | 17 / - / 1337 | 20 / - / 7052 | 17 / - / 1337 | 20 / - / 7052 |
+| 0.2 | 11136 | 18 / - / 3745 | 22 / - / nc | 30 / - / nc | 41 / - / nc |
+| 0.1 | 77304 | 20 / - / 8123 | 24 / - / - | 42 / - / - | 38 / - / - |
+| 0.05 | 644118 | 24 / - / 17090 | 30 / - / - | 42 / - / - | 64 / - / - |
+
+"RT" k = 1
+
+| h | DOFs | β = 1 | β = 1e-3 | β = 1e-6 | α-jump | β-jump |
+|---:|---:|---:|---:|---:|---:|---:|
+| 0.4 | 290 | 17 / 17 / 169 | 18 / 18 / 373 | 19 / 19 / 623 | 17 / 17 / 169 | 19 / 19 / 623 |
+| 0.2 | 1226 | 13 / 13 / 337 | 14 / 14 / 902 | 16 / 16 / 1414 | 23 / 23 / 6084 | 18 / 18 / 5074 |
+| 0.1 | 8453 | 14 / 14 / 751 | 15 / 15 / 1915 | 16 / 15 / 3198 | 23 / 16 / nc | 27 / 18 / nc |
+| 0.05 | 70072 | 14 / 13 / 1616 | 15 / 14 / 4176 | 16 / 15 / 7055 | 20 / 17 / - | 18 / 17 / - |
+| 0.025 | 564395 | 15 / - / 3237 | 16 / - / 8406 | 17 / - / 14624 | 20 / - / - | 20 / - / - |
+
+"RT" k = 2
+
+| h | DOFs | β = 1 | β = 1e-6 | α-jump | β-jump |
+|---:|---:|---:|---:|---:|---:|
+| 0.4 | 1422 | 13 / 11 / 759 | 15 / 13 / 4735 | 13 / 11 / 759 | 15 / 13 / 4735 |
+| 0.2 | 5814 | 13 / 11 / 1598 | 15 / 13 / 10311 | 19 / 12 / nc | 19 / 13 / nc |
+| 0.1 | 39141 | 13 / 11 / 3444 | 16 / 13 / nc | 26 / 23 / - | 19 / 13 / - |
+| 0.05 | 319560 | 17 / 12 / 7437 | 20 / 14 / - | 31 / 30 / - | 27 / 14 / - |
+| 0.025 | 2556456 | 28 / - / - | 31 / - / - | 39 / - / - | 35 / - / - |
+
+With the AMG cycle on the CPU the counts are level at \(k = 1\) for
+\(\beta\) from 1 to \(10^{-6}\): 10 to 15 for AMS up to 317,111 DOFs and 13
+to 17 for ADS up to 564,395 DOFs (17 to 19 on the coarsest mesh). At
+\(k \ge 2\) they rise on the finest meshes, while those with exact solves
+stay level as far as they were run: at \(\beta = 1\) from 12 to 19 for AMS
+at \(k = 2\) (1,763,012 DOFs), from 17 to 24 at \(k = 3\) (644,118 DOFs) and
+from 13 to 28 for ADS at \(k = 2\) (2,556,456 DOFs). At the jumps they rise
+more: at \(k = 1\) to 26 (α-jump) and 25 (β-jump) against 18 and 11 with
+exact solves, at \(k = 2\) on 1,763,012 DOFs to 35 and 37 (AmgX on the GPU:
+28 and 19), and at \(k = 3\) on 644,118 DOFs to 42 and 64 against 23 and 18
+with exact solves on the GPU.
+
+For AMS at \(\beta = 1\) these counts are close to those of AmgX on the GPU
+(19 against 19 at \(k = 2\) on 1,763,012 DOFs, 24 against 27 at \(k = 3\) on
+644,118 DOFs), whose V-cycles of the high-degree `"Lagrange"` matrices cost
+iterations as well (above). At the jumps the cycle is not what fails, apart
+from the α-jump of ADS at \(k = 2\) (above): the exact solves keep the
+counts level, and AmgX's V-cycles on the GPU nearly so. Classical AMG with
+PyAMG's classical interpolation leaves near-null modes of auxiliary problems
+with jumps almost uncorrected. At the β-jump the auxiliary problem of the
+gradient, \(G^\top A G\), is a Poisson problem with the coefficient 1 on the
+conductor and \(10^{-6}\) in the air, whose lowest mode is constant on the
+conductor and decays in the air. On the mesh of \(h = 0.1\) at \(k = 1\)
+(408 nodal DOFs), the V-cycle \(B\) leaves one eigenvalue of
+\(B\,G^\top A G\) at \(6 \cdot 10^{-5}\), on this mode, and all others in
+\([0.39, 1]\). That holds with the first pass of the splitting alone
+(\(5 \cdot 10^{-6}\)), with two l1-Jacobi sweeps (\(7 \cdot 10^{-5}\)) and
+with PyAMG's own V-cycle and Gauss–Seidel smoothing (\(8 \cdot 10^{-5}\))
+as well. With direct interpolation (`amg_solver(interpolation="direct")`)
+the smallest eigenvalue is 0.40, and AMS takes 14 iterations there against
+20 (22 against 25 on 317,111 DOFs, 27 against 29 at \(k = 2\) on 216,372
+DOFs), but at \(\beta = 1\) ADS at \(k = 2\) takes 33 against 17 on
+319,560 DOFs and AMS at \(k = 3\) 79 against 24 on 644,118 DOFs, so
+classical interpolation stays the default. Where the cycle
+leaves such a mode, the counts are sensitive to rounding: repeated solves
+are bitwise identical, as the cycle is a fixed map (the inverse of the
+coarsest matrix is computed once, in the setup), but the β-jump at
+\(k = 2\) on 216,372 DOFs took 29 iterations with 2 to 16 threads and 39
+with one, as the number of threads changes the rounding of the parallel sums
+(direct interpolation: 27 with any number of threads; \(\beta = 1\): 16
+with any number). Where PyAMG
+falls short, `solver="direct"` (exact auxiliary solves, while their
+factorizations fit) or a callable that wraps another algebraic multigrid
+can be passed.
+
+PyAMG's own default, the first pass of the Ruge–Stüben splitting alone
+(`CF="RS"`), lets the counts grow under refinement even at \(\beta = 1\):
+10, 11, 13, 18 and 29 at \(k = 1\) from \(h = 0.4\) to 0.025 (55 at the
+β-jump on the finest mesh), 62 at \(k = 2\) on 1,763,012 DOFs, 77 at
+\(k = 3\) on 644,118 DOFs, 30 for ADS at \(k = 1\) on 564,395 DOFs and 86 at
+\(k = 2\) on 2,556,456 DOFs. The second pass, which gives every pair of
+strongly connected fine points a common coarse point, is therefore the
+default of `amg_solver`; on the finest meshes of degrees 1 to 3 it took 0.7
+to 1.2 times as long for setup and solve together and 1.1 to 1.6 times the
+memory of the first pass. Smoothed aggregation (PyAMG's
+`smoothed_aggregation_solver`, in the same cycle) takes 18, 30 and 55
+iterations at \(h = 0.1\), 0.05 and 0.025 (106 at the β-jump) for AMS at
+\(k = 1\), and 15 and 24 at \(h = 0.1\) and 0.05 for ADS.
+
+The AMG cycle on the CPU is TensorMesh's own, on the hierarchy that PyAMG
+builds. torch-sla's cycle of that hierarchy smooths with point Jacobi of the
+weight \(2/3\), which does not reduce the error where
+\(\lambda_{\max}(D^{-1} A_\ell) > 3\), as on levels of the auxiliary
+matrices at \(k = 3\) and 4 (\(\frac{2}{3} \lambda_{\max}\) up to 6):
+there it was not positive definite (\(r^\top B r < 0\) for some \(r\) at
+\(k = 4\)). It also solves the coarsest level by a least-squares solve in
+every application, whose result varied between calls with Intel MKL (two
+applications of AMS to one vector differed by up to \(9 \cdot 10^2\) in
+entries of up to \(4 \cdot 10^8\)). An l1-Jacobi sweep has
+\(\lambda(D_{\ell_1}^{-1} A_\ell) \subset (0, 1]\) for every symmetric
+positive definite \(A_\ell\), so the cycle here is a fixed symmetric
+positive definite map at every degree.
+
+### Spectrum and residuals
+
+With exact auxiliary solves the spectrum of \(BA\) (`--spectrum`, dense, up
+to 6,000 DOFs) lies in \((0, 1]\): the middle step of the symmetric cycle is
+then an \(A\)-orthogonal projection, so \(I - BA\) is positive semidefinite
+in the \(A\) inner product whatever the (symmetric) smoother, and
+\(\lambda_{\max}(BA) \le 1\) holds exactly. The computed largest
+eigenvalues exceed 1 by up to 0.005; that excess is round-off, amplified by
+the condition number of \(A\) (above \(10^9\) at \(\beta = 10^{-6}\) and at
+the jumps; at \(\beta = 1\), with \(\kappa(A) \approx 2 \cdot 10^3\), the
+largest eigenvalue is 1 to six digits), and l1-Jacobi smoothing in place of
+the Chebyshev smoother leaves it as large (1.00048 against 1.00060 for
+`"N1curl"` 2 at \(\beta = 10^{-6}\), \(h = 0.4\)). A smoother that does not
+reduce the error would show as an eigenvalue below 0 instead. The condition
+number of \(BA\) does not grow:
+
+| \(\kappa(BA)\), exact solves | h | β = 1 | β = 1e-6 | α-jump | β-jump |
+|---|---:|---:|---:|---:|---:|
+| "N1curl" k = 1 | 0.4, 0.2, 0.1 | 2.0, 2.1, 2.2 | 2.1, 2.1, 2.2 | 2.0, 8.4, 8.3 | 2.1, 2.1, 2.2 |
+| "N1curl" k = 2 | 0.4, 0.2 | 1.9, 2.1 | | 1.9, 3.7 | 1.9, 2.1 |
+| "RT" k = 1 | 0.4, 0.2 | 4.4, 2.8 | 4.6, 2.8 | 4.4, 6.5 | 4.6, 4.5 |
+
+At the α-jump the smallest eigenvalues form a cluster (0.12 to 0.15 at
+\(k = 1\), \(h = 0.1\)), not a few outliers.
+
+The iterations stop on the recursively updated residual. At
+\(\beta = 10^{-6}\) and at the jumps the true relative residual
+\(\|b - Ax\|_2 / \|b\|_2\) ends at up to \(6 \cdot 10^{-5}\) with AMS and
+ADS (\(1.4 \cdot 10^{-4}\) with Jacobi), and the direct solve leaves up to
+\(3 \cdot 10^{-6}\) at the α-jump: these matrices are so ill conditioned
+(gradients scaled by \(\beta = 10^{-6}\), curls by \(\alpha = 10^6\)) that
+the round-off of a product with \(A\) reaches that level. At
+\(\beta = 10^{-4}\) the AMS solves end below \(3 \cdot 10^{-7}\), at
+\(\beta \ge 10^{-3}\) below \(10^{-8}\).
+
+## Order of the corrections and the smoother
+
+The cycle takes the corrections of the three components \(\Pi_c\) one after
+another (hypre's AMS cycle `"013454310"`). Summing them in one step
+(`--summed`, hypre's `"01(3+4+5)10"`) saves two of the seven auxiliary
+solves of an AMS cycle (six of the fifteen of an ADS cycle, whose inner AMS
+cycles sum as well), but a sum of corrections can enlarge the error where
+corrections in turn cannot. On the GPU on the finest meshes, iterations in
+turn → summed, with AmgX / with exact solves:
+
+| family | k | DOFs | β = 1 | β = 1e-6 | α-jump | β-jump |
+|---|---:|---:|---|---|---|---|
+| N1curl | 1 | 317,111 | 13 → 16 / 11 → 17 | 15 → 19 / 11 → 16 | 20 → 34 / 18 → 32 | 15 → 19 / 11 → 17 |
+| N1curl | 2 | 216,372 | 18 → 23 / 13 → 19 | 18 → 29 / 13 → 19 | 26 → 48 / 19 → 34 | 18 → 29 / 13 → 19 |
+| N1curl | 3 | 644,118 | 27 → 33 / 18 → 27 | 27 → 42 / 18 → 27 | 34 → 57 / 23 → 37 | 34 → 49 / 18 → 26 |
+| RT | 1 | 564,395 | 14 → 21 / 13 → 29 | 16 → 23 / 15 → 40 | 17 → 31 / 17 → 37 | 14 → 29 / 14 → 53 |
+| RT | 2 | 319,560 | 13 → 19 / 12 → 36 | 16 → 23 / 14 → 55 | 31 → 55 / 30 → 62 | 18 → 42 / 14 → 64 |
+
+Summed, AMS takes 1.2 to 1.9 times and ADS 1.4 to 4.6 times as many
+iterations, the most with exact solves and at the jumps. The saved solves
+do not make up for that: with AmgX the iterations took 0.85 to 1.43 times
+as long (at most 15 % less, at smooth coefficients), with exact solves 1.03
+to 2.8 times as long.
+
+The smoother, against one and two l1-Jacobi sweeps before and after the
+corrections (`--smoother l1_jacobi --sweeps 1`; one sweep is hypre's
+default), on the GPU on the finest meshes: iterations with AmgX / with exact
+solves and the time of the iterations with AmgX.
+
+| family | k | DOFs | case | Chebyshev, degree 2 | l1-Jacobi, 1 sweep | l1-Jacobi, 2 sweeps |
+|---|---:|---:|---|---|---|---|
+| N1curl | 1 | 317,111 | β = 1 | 13 / 11, 0.068 s | 23 / 22, 0.125 s | 17 / 16, 0.102 s |
+| N1curl | 1 | 317,111 | β-jump | 15 / 11, 0.078 s | 26 / 22, 0.138 s | 20 / 16, 0.116 s |
+| N1curl | 2 | 216,372 | β = 1 | 18 / 13, 0.115 s | 26 / 24, 0.175 s | - |
+| N1curl | 2 | 216,372 | β-jump | 18 / 13, 0.116 s | 31 / 24, 0.201 s | - |
+| RT | 1 | 564,395 | β = 1 | 14 / 13, 0.162 s | 25 / 24, 0.287 s | - |
+| RT | 1 | 564,395 | β-jump | 14 / 14, 0.163 s | 27 / 26, 0.311 s | - |
+
+The Chebyshev smoother takes 0.5 to 0.7 times the iterations and the time
+of one sweep, and fewer of both than two sweeps, which take as many products
+with \(A\).
+
+## Time and memory
+
+At \(\beta = 1\) on the meshes with at least 30,000 DOFs, each cell gives
+the iterations, the setup and solve times and the peak memory of a single
+solve. Setup is the preconditioner (the maps, the auxiliary matrices and the
+multigrid hierarchies) or the factorization; solve is the iteration or the
+triangular solves; the peak is the memory of setup and solve above what the
+process held once \(A\) and \(b\) were assembled. On the GPU it is the
+larger of the memory in use on the device, sampled every 2 ms (which
+includes cuDSS and AmgX), and PyTorch's own peak (which the sampling can
+miss when it is short). On the CPU it is the growth of the high-water mark
+of the resident set size, which misses allocations served from memory the
+process already holds (Jacobi on 70,072 DOFs).
+
+| family | k | h | DOFs | device | aux | aux-exact | jacobi | direct |
+|---|---:|---:|---:|---|---|---|---|---|
+| N1curl | 1 | 0.05 | 38114 | CPU | 13: 1.02 + 0.29 s, 72 MiB | 12: 1.11 + 0.32 s, 84 MiB | 953: 0.05 + 0.57 s, 23 MiB | 21.75 + 0.07 s, 786 MiB |
+| N1curl | 1 | 0.05 | 38114 | GPU | 13: 0.30 + 0.04 s, 488 MiB | 12: 0.58 + 0.09 s, 168 MiB | 953: 0.03 + 0.13 s, 36 MiB | 0.61 + 0.01 s, 190 MiB |
+| N1curl | 1 | 0.025 | 317111 | CPU | 13: 6.59 + 1.53 s, 619 MiB | 11: 90.39 + 11.40 s, 3576 MiB | 1859: 0.29 + 11.25 s, 309 MiB | t/o |
+| N1curl | 1 | 0.025 | 317111 | GPU | 13: 0.36 + 0.07 s, 1122 MiB | 11: 1.97 + 0.19 s, 1200 MiB | 1858: 0.02 + 0.37 s, 314 MiB | 3.97 + 0.03 s, 2152 MiB |
+| N1curl | 2 | 0.05 | 216372 | CPU | 16: 14.29 + 4.37 s, 785 MiB | 13: 120.90 + 15.40 s, 4657 MiB | 6372: 0.52 + 54.01 s, 540 MiB | 1274.07 + 1.22 s, 16895 MiB |
+| N1curl | 2 | 0.05 | 216372 | GPU | 18: 0.51 + 0.12 s, 1524 MiB | 13: 2.60 + 0.24 s, 1656 MiB | 6436: 0.03 + 1.58 s, 540 MiB | 1.80 + 0.02 s, 1412 MiB |
+| N1curl | 2 | 0.025 | 1763012 | CPU | 19: 114.30 + 84.60 s, 9829 MiB | - | 12980: 4.36 + 1029.51 s, 4556 MiB | - |
+| N1curl | 2 | 0.025 | 1763012 | GPU | 19: 2.75 + 0.58 s, 9456 MiB | - | 12976: 0.10 + 19.29 s, 5130 MiB | oom |
+| N1curl | 3 | 0.1 | 77304 | CPU | 20: 8.65 + 2.38 s, 712 MiB | - | 8123: 0.34 + 31.34 s, 311 MiB | 81.59 + 0.34 s, 2389 MiB |
+| N1curl | 3 | 0.1 | 77304 | GPU | 25: 0.51 + 0.14 s, 2288 MiB | 17: 1.24 + 0.17 s, 2288 MiB | 8125: 0.04 + 1.63 s, 355 MiB | 0.64 + 0.01 s, 446 MiB |
+| N1curl | 3 | 0.05 | 644118 | CPU | 24: 73.55 + 31.49 s, 5904 MiB | - | 17090: 2.96 + 796.28 s, 3173 MiB | - |
+| N1curl | 3 | 0.05 | 644118 | GPU | 27: 3.02 + 0.64 s, 6002 MiB | 18: 9.54 + 1.01 s, 6540 MiB | 17090: 0.07 + 16.76 s, 3174 MiB | 4.94 + 0.04 s, 7294 MiB |
+| N1curl | 4 | 0.1 | 173636 | GPU | 42: 2.08 + 0.59 s, 3228 MiB | 22: 3.05 + 0.43 s, 3228 MiB | 15318: 0.04 + 7.25 s, 1375 MiB | 0.82 + 0.02 s, 1302 MiB |
+| RT | 1 | 0.05 | 70072 | CPU | 14: 2.78 + 0.59 s, 121 MiB | 13: 2.19 + 0.78 s, 302 MiB | 1616: 0.03 + 1.73 s, 0 MiB | 19.40 + 0.08 s, 929 MiB |
+| RT | 1 | 0.05 | 70072 | GPU | 14: 0.42 + 0.09 s, 654 MiB | 13: 1.05 + 0.21 s, 308 MiB | 1594: 0.03 + 0.22 s, 29 MiB | 0.66 + 0.01 s, 154 MiB |
+| RT | 1 | 0.025 | 564395 | CPU | 15: 13.28 + 3.98 s, 1420 MiB | - | 3237: 0.38 + 18.76 s, 208 MiB | t/o |
+| RT | 1 | 0.025 | 564395 | GPU | 14: 0.73 + 0.16 s, 2084 MiB | 13: 3.06 + 0.45 s, 2516 MiB | 3236: 0.02 + 0.58 s, 240 MiB | 4.24 + 0.02 s, 1354 MiB |
+| RT | 2 | 0.1 | 39141 | CPU | 13: 2.66 + 0.54 s, 181 MiB | 11: 3.07 + 0.72 s, 382 MiB | 3444: 0.07 + 2.25 s, 39 MiB | 3.82 + 0.03 s, 230 MiB |
+| RT | 2 | 0.1 | 39141 | GPU | 12: 0.58 + 0.09 s, 704 MiB | 11: 1.01 + 0.16 s, 388 MiB | 3489: 0.03 + 0.43 s, 52 MiB | 0.43 + 0.01 s, 108 MiB |
+| RT | 2 | 0.05 | 319560 | CPU | 17: 18.23 + 6.94 s, 1974 MiB | 12: 185.78 + 30.87 s, 7913 MiB | 7437: 0.58 + 42.33 s, 435 MiB | 607.70 + 0.71 s, 7495 MiB |
+| RT | 2 | 0.05 | 319560 | GPU | 13: 0.86 + 0.19 s, 3088 MiB | 12: 3.96 + 0.47 s, 3122 MiB | 7522: 0.04 + 1.66 s, 434 MiB | 1.09 + 0.02 s, 790 MiB |
+| RT | 2 | 0.025 | 2556456 | CPU | 28: 176.01 + 112.24 s, 19029 MiB | - | - | t/o |
+| RT | 2 | 0.025 | 2556456 | GPU | oom | - | - | 12.34 + 0.05 s, 11834 MiB |
+
+**GPU against the direct solve.** cuDSS factors every matrix that fits in
+0.4 to 12 s. On the finest mesh where both run, one solve takes:
+
+| family | k | DOFs | AMS or ADS | cuDSS |
+|---|---:|---:|---|---|
+| N1curl | 1 | 317,111 | 0.43 s, 1.1 GiB | 4.0 s, 2.1 GiB |
+| N1curl | 2 | 216,372 | 0.63 s, 1.5 GiB | 1.8 s, 1.4 GiB |
+| N1curl | 3 | 644,118 | 3.7 s, 5.9 GiB | 5.0 s, 7.1 GiB |
+| N1curl | 4 | 173,636 | 2.7 s, 3.2 GiB | 0.84 s, 1.3 GiB |
+| RT | 1 | 564,395 | 0.89 s, 2.0 GiB | 4.3 s, 1.3 GiB |
+| RT | 2 | 319,560 | 1.05 s, 3.0 GiB | 1.1 s, 0.8 GiB |
+
+AMS and ADS are faster at \(k = 1\) and for `"N1curl"` 2 and 3, about as
+fast for `"RT"` 2, and slower at \(k = 4\). Once factored, every
+further right-hand side costs cuDSS only its triangular solves (0.01 to
+0.05 s), so with many right-hand sides the direct solve wins wherever it
+fits in memory.
+
+The factorization stops fitting first for `"N1curl"` 2. At 1,763,012 DOFs
+cuDSS cannot allocate its factors on the 24 GB card, while AMS solves the
+system in 3.3 s within 9.2 GiB (Jacobi takes 19.4 s and 12,976 iterations).
+For `"RT"` 2 the limit runs the other way. At 2,556,456 DOFs cuDSS still
+factors the matrix (12.4 s, 11.6 GiB), but the setup of ADS runs out of
+memory: besides its own auxiliary problems it sets up AMS for
+\(C^\top A C\), a matrix of the size of the `"N1curl"` 2 matrix of the mesh
+(1,763,012 rows), for which AMS alone takes 9.2 GiB. On the CPU, ADS solves
+this system in 288 s within 18.6 GiB, where SuperLU does not finish in 1,800
+s.
+
+At \(k \ge 2\) on the larger meshes, most of the setup of AMS is the
+Galerkin products of the auxiliary matrices: 1.8 of 2.8 s at 1,763,012 DOFs
+(\(k = 2\)) and 2.3 of 3.0 s at 644,118 DOFs (\(k = 3\)). They take the
+columns of the map in blocks of a bounded number of intermediate products
+(cuSPARSE holds them all at once) and split a block that runs out of memory
+or of cuSPARSE's resources. AmgX sets up its four hierarchies in 0.1 to
+0.4 s. With exact auxiliary solves, the factorizations of the auxiliary
+problems take most of the setup instead. PyTorch hands its cached blocks
+back before AmgX and cuDSS allocate their own memory, and between the blocks
+of the Galerkin products. The solve reuses the matrix in compressed rows
+that the setup built.
+
+**CPU against the direct solve.** SciPy's SuperLU (torch-sla's
+factorization on the CPU) takes 21.8 s and 786 MiB for `"N1curl"` 1 at
+38,114 DOFs, where AMS takes 1.3 s, and does not finish in 1,800 s at
+317,111 DOFs, where AMS takes 8.1 s and 619 MiB. For `"N1curl"` 2 at
+216,372 DOFs it takes 1,275 s and 16.5 GiB against 18.7 s and 0.8 GiB, and
+for `"RT"` 2 at 319,560 DOFs 608 s and 7.3 GiB against 25.2 s and 1.9 GiB.
+Only on the smallest of these meshes, for `"RT"` 2 at 39,141 DOFs, is it as
+fast as ADS. AMS and ADS also solve on the CPU what does not fit on the GPU:
+`"N1curl"` 2 at 1,763,012 DOFs in 199 s within 9.6 GiB, and `"RT"` 2 at
+2,556,456 DOFs in 288 s within 18.6 GiB. Most of their setup is PyAMG's
+hierarchies and the Galerkin products, which the CPU takes whole. Taken in
+blocks, as on the GPU, every block sorted \(A\) and \(P^\top\) again: for
+`"N1curl"` 3 at 644,118 DOFs the products took 85 s instead of 30 s, and the
+setup 112 s instead of 58 s, in one process. With
+exact auxiliary solves SuperLU's factorizations of the auxiliary problems
+take most of the setup (87 of 90 s at 317,111 DOFs for `"N1curl"` 1).
+
+**Against Jacobi.** At \(k = 1\) and \(\beta = 1\), one solve with Jacobi
+takes about as long as one with AMS or ADS, setup included (GPU: 0.39
+against 0.43 s at 317,111 DOFs, 0.59 against 0.89 s for `"RT"` at 564,395
+DOFs; CPU: 11.5 against 8.1 s and 19.1 against 17.3 s): its iterations are
+cheap, and the setup is most of the time of AMS and ADS. At
+\(\beta = 10^{-6}\) on the same meshes Jacobi takes 2.7 to 5.4 times as long
+(1.29 against 0.42 s on the GPU and 39.4 against 8.2 s on the CPU for
+`"N1curl"` 1). At \(k \ge 2\) it takes 1.6 to 7.6 times as long already at
+\(\beta = 1\) on the finest meshes where both ran (19.4 against 3.3 s on the
+GPU for `"N1curl"` 2 at 1,763,012 DOFs) and is faster only on the smallest,
+for `"RT"` 2 at 39,141 DOFs. At the jumps it does not converge on the finer
+meshes. A further right-hand side costs AMS only its iterations (0.07 s
+against 0.37 s for Jacobi at 317,111 DOFs on the GPU).
+
+## What is differentiable
+
+`AMS.solve` and `ADS.solve` are differentiable with respect to the
+right-hand side and the values of the matrix given to the constructor: the
+backward pass solves \(A \lambda = \partial L / \partial x\) with the same
+preconditioned conjugate gradients (\(A\) is symmetric) and returns
+\(\partial L / \partial b = \lambda\) and \(\partial L / \partial a_{ij} =
+-\lambda_i x_j\) on the pattern of \(A\), so gradients reach everything the
+values depend on through the assembly (the coefficients \(\alpha\) and
+\(\beta\), the mesh points). The adjoint solve runs for \(\partial L /
+\partial x\) scaled to norm 1, to the relative tolerance `rtol` of the
+forward solve (`atol` only where `rtol` is 0), and scales \(\lambda\) back,
+so the gradients do not depend on the scale of the loss: an absolute
+tolerance would stop the iteration before its first step, and return zero
+gradients, once \(\|\partial L / \partial x\|_2 \le\) `atol`. They are as
+accurate as the two solves. An adjoint solve that does not converge in
+`maxiter` iterations warns, as the forward solve does, and the report of
+`return_info=True` gains `adjoint_iterations`, `adjoint_converged` and
+`adjoint_breakdown` after the backward pass.
+Not differentiable: the preconditioner, a fixed linear map built without a
+graph (it changes how fast the iteration converges, not the solution), the
+iteration counts, and second derivatives (the backward pass is not itself
+differentiable). After an in-place change of the values (an optimizer step)
+`solve` uses the new values with the old preconditioner; build a new one
+when the values have changed much.
+
+## Degrees above one
+
+The gradient and the interpolation come from the nodal spaces of the same
+degree \(k\) as the edge or face space: `"Lagrange"` \(k\) for \(G\) (its
+range is the kernel of the curl in `"N1curl"` \(k\) up to the harmonic
+fields of a domain with holes, which the point smoother cannot reduce when
+\(\beta\) is small) and vector `"Lagrange"` \(k\) for \(\Pi\), as in MFEM's
+high-order AMS, so that the auxiliary spaces carry every smooth field of the
+degree and the point smoother only has to reduce what varies on the scale of
+a cell. With exact auxiliary solves the counts stay level under refinement
+and in \(\beta\) at every degree; with V-cycles of AMG they rise slowly at
+\(k \ge 2\) (tables above). At a fixed mesh they grow with \(k\): the point
+smoother does not resolve the oscillations inside a cell of high degree, and
+the auxiliary problems themselves (scalar `"Lagrange"` \(k\)) are harder for
+algebraic multigrid. Removing the dependence on \(k\) would need a smoother
+on patches (vertex stars) or a first step to degree 1 inside the cell
+(\(p\)-multigrid), which this implementation does not have.
+
+## Not covered: \(\beta = 0\) and the time-harmonic Maxwell equations
+
+* **\(\beta = 0\)** (magnetostatics: the curl-curl operator alone). \(A\)
+  is then singular, with the gradients \(G\) (and, on a domain that is not
+  simply connected, the harmonic fields) as its kernel. Conjugate gradients
+  converge for a consistent right-hand side (\(G^\top b = 0\), a
+  divergence-free source) with a preconditioner that is positive definite
+  on the range, but the auxiliary matrix \(G^\top A G\) vanishes, so the
+  gradient correction must be left out (`AMS(..., gradient=False)` does
+  that, as inside ADS), and round-off lets the iterates drift in the kernel.
+  With the gradient correction, `AMS` raises `ValueError` when a diagonal
+  entry of \(G^\top A G\) comes out zero or negative, which the round-off of
+  a vanishing product mostly gives, and warns when its diagonal is no larger
+  than that round-off (it can come out positive on structured meshes,
+  depending on how the machine rounds the assembly); `ADS` does the same for
+  \(C^\top A C\), where \(\beta = 0\) makes the inner AMS matrix vanish (for
+  `"RT"` 1 on a 3 × 3 × 3 box, 111 of its 117 diagonal entries come out
+  exactly zero on x86-64 and all of them positive on Apple silicon).
+  It would need a projection of \(b\) and of the result onto the complement
+  of the gradients (a Poisson solve with \(G\)) or a gauge (a mixed form with
+  a Lagrange multiplier, solved by MINRES with AMS and a Poisson
+  preconditioner in a block-diagonal preconditioner), the harmonic fields
+  removed explicitly on domains with holes, and tests of the consistent
+  singular systems. Where \(\beta\) vanishes only in part of the domain
+  (air with zero conductivity), hypre's AMS also needs the nodes of that part
+  (`HYPRE_AMSSetInteriorNodes`).
+* **Time-harmonic Maxwell** (\(\beta = -\omega^2 \varepsilon < 0\), complex
+  with losses, ports or absorbing layers). \(A\) is indefinite (or complex
+  symmetric), so conjugate gradients do not apply and the auxiliary-space
+  theory, which needs a coercive form, does not cover it. It would need a
+  Krylov method for indefinite or complex symmetric systems (MINRES, GMRES,
+  COCG; `solve` runs conjugate gradients only), complex arithmetic in the
+  smoother and the auxiliary solvers, and a preconditioner that copes with
+  the indefiniteness: AMS of the coercive operator with \(|\beta|\) (or with
+  a complex shift) works while the wave number is small against the domain
+  and the mesh, with counts that grow with the frequency; beyond that it
+  takes domain decomposition (optimized Schwarz, sweeping) or other
+  shifted preconditioners.

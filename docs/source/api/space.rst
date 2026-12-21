@@ -103,6 +103,42 @@ the divergence need affine cells.
 
 .. autofunction:: tensormesh.space.discrete_divergence
 
+.. autofunction:: tensormesh.space.nodal_interpolation
+
+
+Auxiliary-space preconditioners
+-------------------------------
+
+Preconditioners for conjugate gradients on the matrices of
+``(α curl u, curl v) + (β u, v)`` on ``"N1curl"`` (:class:`~tensormesh.space.AMS`)
+and ``(α div u, div v) + (β u, v)`` on ``"RT"`` (:class:`~tensormesh.space.ADS`),
+built from the discrete gradient or curl and the interpolation of vector
+``"Lagrange"`` fields (Hiptmair and Xu, 2007; Kolev and Vassilevski, 2009,
+2012). The auxiliary problems are solved by algebraic multigrid, a sparse
+factorization or a callable.
+
+.. automodule:: tensormesh.space.auxiliary
+    :no-members:
+
+.. currentmodule:: tensormesh.space
+
+.. autoclass:: tensormesh.space.AMS
+    :members: solve
+    :inherited-members:
+
+.. autoclass:: tensormesh.space.ADS
+    :members: solve
+    :inherited-members:
+
+.. autofunction:: tensormesh.space.auxiliary.amg_solver
+
+.. autofunction:: tensormesh.space.auxiliary.amgx_solver
+
+.. autodata:: tensormesh.space.auxiliary.AMGX_CONFIG
+   :no-value:
+
+.. autofunction:: tensormesh.space.auxiliary.direct_solver
+
 
 Electromagnetic forms
 ---------------------
