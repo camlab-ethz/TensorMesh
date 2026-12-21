@@ -48,14 +48,23 @@ class ImplicitExplicitRungeKutta:
         ``[s]``, summing to one.
     a_implicit : array_like
         ``[s, s]``, lower triangular, with the row sums of ``a_explicit``
-        (the same nodes ``c``).
+        (the same nodes ``c``) and ``a_implicit[0, 0] = 0``: the first stage
+        is explicit, as its node ``c_0 = 0`` requires.
     b_implicit : array_like
         ``[s]``, summing to one.
     explicit, implicit : collections.abc.Callable, optional
         Keyword-only: ``f_E(t, u)`` and ``f_I(t, u)``, returned by
         :meth:`explicit` and :meth:`implicit` (a subclass may override those
-        instead). A part that is neither given nor overridden is zero, and
-        is not evaluated.
+        instead). An explicit part that is neither given nor overridden is
+        zero and is not evaluated. There is an implicit part when
+        ``implicit`` or ``solve`` is given (or :meth:`implicit` or
+        :meth:`solve` overridden). ``f_I`` itself is evaluated only for a
+        stage that is not solved and whose implicit slope is used (the first
+        stage of :class:`ARK324L2SA`) and for a solved stage value that a
+        stage hook replaces; there ``implicit`` is required, and ``solve``
+        alone raises :class:`TypeError` (at construction for a stage that is
+        not solved, in :meth:`step` for a replaced one). :class:`ARS222` and
+        :class:`ARS232` need ``solve`` only.
     solve : collections.abc.Callable, optional
         Keyword-only: ``solve(t, h, r)``, returned by :meth:`solve`; by
         default the ``solve`` attribute of ``implicit``, if it has one (see
@@ -82,11 +91,13 @@ class ImplicitExplicitRungeKutta:
     ------
     TypeError
         For a tableau that is not a real array, callables that are not
-        callable, an implicit part without a solve, and a stage hook that is
-        not one.
+        callable, an implicit part without a solve, a solve without
+        ``implicit`` where a stage that is not solved needs ``f_I``, and a
+        stage hook that is not one.
     ValueError
-        For tableaus of the wrong shape or structure, rows ``b`` that do not
-        sum to one and nodes that differ between the tableaus.
+        For tableaus of the wrong shape or structure, a nonzero
+        ``a_implicit[0, 0]``, rows ``b`` that do not sum to one and nodes
+        that differ between the tableaus.
 
     Notes
     -----
@@ -95,18 +106,17 @@ class ImplicitExplicitRungeKutta:
     t0, dt))`` with every stage value once it is known, after the solve of
     an implicit stage and before ``f_E`` or ``f_I`` is evaluated at it, and
     with the new state (``i = s``), whose result it returns. Stage value 0 is
-    ``u0`` when the first stage is explicit (``a_11 = 0``: every built-in
-    scheme), and a replaced ``u0`` is then the base of every stage; when
-    the first stage is implicit it is the result of the first solve. A
-    stiffly accurate scheme evaluates nothing at its last stage value, which
-    is the new state: the hook sees it once, as the new state. A hook that
-    returns ``None`` or its argument changes nothing, bitwise. A hook that
-    replaces a stage value ``U_i`` by ``Ũ_i`` (a limiter) changes the slopes
-    evaluated at it, ``f_E(t_i, Ũ_i)`` and ``f_I(t_i, Ũ_i)`` (the implicit
-    one then evaluated by :meth:`implicit`, no longer taken from the
-    solve); the later stages are formed in the Butcher form above from
-    ``u0`` and the slopes. That is not a convex combination of forward Euler
-    steps of the stage values, whatever the coefficients: the
+    ``u0`` (the first stage is explicit), and a replaced ``u0`` is the base
+    of every stage. A stiffly accurate scheme evaluates nothing at its last
+    stage value, which is the new state: the hook sees it once, as the new
+    state. A hook that returns ``None`` or its argument changes nothing,
+    bitwise. A hook that replaces a stage value ``U_i`` by ``Ũ_i`` (a
+    limiter) changes the slopes evaluated at it, ``f_E(t_i, Ũ_i)`` and
+    ``f_I(t_i, Ũ_i)`` (the implicit one then evaluated by :meth:`implicit`,
+    no longer taken from the solve, so a replacing hook needs ``implicit``);
+    the later stages are formed in the Butcher form above from ``u0`` and
+    the slopes. That is not a convex combination of forward Euler steps of
+    the stage values, whatever the coefficients: the
     strong-stability (positivity) argument of the Shu–Osher form of
     :class:`~tensormesh.ode.ExplicitRungeKutta` does not carry over, and a
     hook that keeps every stage value in a convex set (a positivity limiter)
@@ -159,6 +169,9 @@ class ImplicitExplicitRungeKutta:
         if bool(((c - cI).abs() > 1e-12).any()):
             raise ValueError(f"the tableaus must have the same nodes c (row sums), got {c.tolist()} (explicit) and "
                              f"{cI.tolist()} (implicit)")
+        if float(aI[0, 0]) != 0.0:
+            raise ValueError(f"a_implicit[0, 0] must be 0: the first stage is explicit (its node c_0 = 0 is that of "
+                             f"the strictly lower triangular a_explicit), got {float(aI[0, 0])!r}")
         self.a_explicit, self.b_explicit, self.a_implicit, self.b_implicit, self.c = aE, bE, aI, bI, c
         self.s = s
         self.stiffly_accurate = bool(torch.equal(bE, aE[-1]) and torch.equal(bI, aI[-1]))
@@ -171,10 +184,16 @@ class ImplicitExplicitRungeKutta:
         if solve is not None and not callable(solve):
             raise TypeError(f"solve must be a callable solve(t, h, r) or None, got {type(solve).__name__}")
         self.f_explicit, self.f_implicit, self.f_solve = explicit, implicit, solve
-        if self._has_implicit() and self.__dict__.get("f_solve") is None \
-                and type(self).solve is ImplicitExplicitRungeKutta.solve and bool((aI.diagonal() != 0).any()):
+        if self._has_implicit_function() and not self._has_solve() and bool((aI.diagonal() != 0).any()):
             raise TypeError("an implicit part needs a solve: pass solve=solve(t, h, r), an implicit part with a solve "
                             "method, or override solve")
+        if self._has_solve() and not self._has_implicit_function():
+            need_I = self._needed_slopes()[1]
+            for i in range(s):
+                if need_I[i] and float(aI[i, i]) == 0.0:
+                    raise TypeError(f"{type(self).__name__}: stage {i} is not solved and its implicit slope "
+                                    f"f_I(t, U_{i}) is used, but the implicit part was given by its solve alone; pass "
+                                    f"implicit=f_I(t, u) as well (or override implicit)")
         self.stage_hook = stage_hook                     # validated by __setattr__
 
     def __setattr__(self, name, value):
@@ -186,9 +205,32 @@ class ImplicitExplicitRungeKutta:
         return self.__dict__.get("f_explicit") is not None or \
             type(self).explicit is not ImplicitExplicitRungeKutta.explicit
 
-    def _has_implicit(self) -> bool:
+    def _has_implicit_function(self) -> bool:
+        """Whether ``f_I`` can be evaluated: ``implicit`` given or :meth:`implicit` overridden."""
         return self.__dict__.get("f_implicit") is not None or \
             type(self).implicit is not ImplicitExplicitRungeKutta.implicit
+
+    def _has_solve(self) -> bool:
+        """Whether a solve was given (or taken from ``implicit``) or :meth:`solve` overridden."""
+        return self.__dict__.get("f_solve") is not None or type(self).solve is not ImplicitExplicitRungeKutta.solve
+
+    def _has_implicit(self) -> bool:
+        """Whether there is an implicit part: ``f_I``, or a solve for it."""
+        return self._has_implicit_function() or self._has_solve()
+
+    def _needed_slopes(self):
+        """The stages whose explicit and implicit slopes a later stage or the new state uses.
+
+        The last stage of a stiffly accurate scheme is the new state: none of its slopes is used."""
+        s, gsa = self.s, self.stiffly_accurate
+        aE, aI = self.a_explicit.tolist(), self.a_implicit.tolist()
+        bE, bI = self.b_explicit.tolist(), self.b_implicit.tolist()
+        has_explicit, has_implicit = self._has_explicit(), self._has_implicit()
+        need_E = [has_explicit and (any(aE[m][i] != 0.0 for m in range(i + 1, s)) or (not gsa and bE[i] != 0.0))
+                  for i in range(s)]
+        need_I = [has_implicit and (any(aI[m][i] != 0.0 for m in range(i + 1, s)) or (not gsa and bI[i] != 0.0))
+                  for i in range(s)]
+        return need_E, need_I
 
     def explicit(self, t, u):
         r"""The explicit part ``f_E(t, u)``: ``explicit`` if it was given, else zero.
@@ -204,9 +246,18 @@ class ImplicitExplicitRungeKutta:
         return torch.zeros_like(u) if f is None else f(t, u)
 
     def implicit(self, t, u):
-        r"""The implicit part ``f_I(t, u)``: ``implicit`` if it was given, else zero (as :meth:`explicit`)."""
+        r"""The implicit part ``f_I(t, u)``: ``implicit`` if it was given, zero without an implicit part.
+
+        Raises :class:`TypeError` when the implicit part was given by its
+        solve alone: its ``f_I`` is not known.
+        """
         f = self.__dict__.get("f_implicit")
-        return torch.zeros_like(u) if f is None else f(t, u)
+        if f is not None:
+            return f(t, u)
+        if self._has_solve():
+            raise TypeError(f"{type(self).__name__}.implicit: the implicit part was given by its solve alone; pass "
+                            f"implicit=f_I(t, u) as well (or override implicit)")
+        return torch.zeros_like(u)
 
     def solve(self, t, h, r):
         r"""The state ``U`` with ``U - h f_I(t, U) = r``: one implicit stage.
@@ -282,15 +333,10 @@ class ImplicitExplicitRungeKutta:
         c = self.c.to(dtype=u0.dtype, device=u0.device)
         h = dt
         gsa = self.stiffly_accurate
-        has_explicit, has_implicit = self._has_explicit(), self._has_implicit()
+        has_implicit, evaluable = self._has_implicit(), self._has_implicit_function()
         hooked = self.__dict__.get("stage_hook") is not None or type(self).stage is not ImplicitExplicitRungeKutta.stage
-        explicit_first = aI[0][0] == 0.0
-        # the slopes some later stage or the new state uses (the last stage of a stiffly accurate scheme: none)
-        need_E = [has_explicit and (any(aE[m][i] != 0.0 for m in range(i + 1, s)) or (not gsa and bE[i] != 0.0))
-                  for i in range(s)]
-        need_I = [has_implicit and (any(aI[m][i] != 0.0 for m in range(i + 1, s)) or (not gsa and bI[i] != 0.0))
-                  for i in range(s)]
-        if hooked and explicit_first:
+        need_E, need_I = self._needed_slopes()
+        if hooked:                                       # stage 0 is u0: the first stage is explicit
             u0 = self.stage(t0 + c[0] * h, u0, Stage(0, s, t0, h))
         dE, dI = [None] * s, [None] * s                  # τ f_E and τ f_I at the stage values
         u = u0
@@ -307,14 +353,21 @@ class ImplicitExplicitRungeKutta:
             u = self.solve(ti, aI[i][i] * h, r) if solved else r
             last = gsa and i == s - 1                     # the new state: the hook sees it at the end
             replaced = False
-            if hooked and not last and not (i == 0 and explicit_first):
+            if hooked and i > 0 and not last:
                 new = self.stage(ti, u, Stage(i, s, t0, h))
                 replaced = new is not u
                 u = new
             if need_E[i]:
                 dE[i] = h * self.explicit(ti, u)
             if need_I[i]:
-                dI[i] = (u - r) / aI[i][i] if solved and not replaced else h * self.implicit(ti, u)
+                if solved and not replaced:
+                    dI[i] = (u - r) / aI[i][i]
+                elif evaluable:
+                    dI[i] = h * self.implicit(ti, u)
+                else:                                     # a replaced solved stage (an unsolved one: at construction)
+                    raise TypeError(f"{type(self).__name__}.step: the stage hook replaced the solved stage value {i}, "
+                                    f"so its implicit slope must be evaluated at the new value, but the implicit part "
+                                    f"was given by its solve alone; pass implicit=f_I(t, u) as well")
         if not gsa:
             terms = [bE[i] * dE[i] for i in range(s) if bE[i] != 0.0 and dE[i] is not None]
             terms += [bI[i] * dI[i] for i in range(s) if bI[i] != 0.0 and dI[i] is not None]
@@ -412,7 +465,10 @@ class ARS222(ImplicitExplicitRungeKutta):
     ----------
     explicit, implicit, solve : collections.abc.Callable, optional
         ``f_E(t, u)``, ``f_I(t, u)`` and ``solve(t, h, r)`` (by default
-        ``implicit.solve``), as in :class:`ImplicitExplicitRungeKutta`.
+        ``implicit.solve``), as in :class:`ImplicitExplicitRungeKutta`. The
+        scheme does not evaluate ``f_I``, so ``solve`` alone is an implicit
+        part (``implicit`` is needed only by a stage hook that replaces the
+        first solve).
     stage_hook : Callable or sequence of Callable, optional
         Keyword-only: a stage hook, called with ``u0``, the first solve and
         the new state.
@@ -489,11 +545,23 @@ class ARS232(ImplicitExplicitRungeKutta):
       ``ν = 0.05``, the scheme was still stable at ``cfl = 2.5`` and
       diverged at 5). :class:`ARS222` and :class:`ARK324L2SA` damp these
       modes.
+    * No scheme of this form has both the segment of the imaginary axis
+      and a limit that vanishes. With this implicit part (two solves after
+      an explicit first stage) and a three-stage second-order explicit
+      part, ``R(z_E, z_I) → z_E (b^E_1 - a^E_{31})`` as ``z_I → -∞``.
+      Making that vanish leaves at most ``1 / (16 (1 - γ)) = √2/16 ≈
+      0.088`` for ``c_3 = b^T A A 1 = γ a^E_{32} b^E_3``, the coefficient
+      of ``z³`` of the explicit stability polynomial ``P`` (the largest at
+      ``a^E_{32} = 1/(4γ)``), while the segment needs ``c_3 > 1/8``:
+      ``|P(iy)|² = 1 + (1/4 - 2 c_3) y⁴ + c_3² y⁶``. :class:`ARS232` has
+      the segment, :class:`ARS222` the vanishing limit, and
+      :class:`ARK324L2SA`, with a third solve, both.
 
     Parameters
     ----------
     explicit, implicit, solve : collections.abc.Callable, optional
-        As in :class:`ARS222`.
+        As in :class:`ARS222`: ``solve`` alone is an implicit part
+        (``implicit`` is needed only by a stage hook that replaces a solve).
     stage_hook : Callable or sequence of Callable, optional
         Keyword-only: a stage hook, called with ``u0``, the two solves and
         the new state.
@@ -555,7 +623,9 @@ class ARK324L2SA(ImplicitExplicitRungeKutta):
     Parameters
     ----------
     explicit, implicit, solve : collections.abc.Callable, optional
-        As in :class:`ARS222`.
+        As in :class:`ARS222`, but an implicit part needs ``implicit``: the
+        scheme evaluates ``f_I`` at ``u0`` (``solve`` alone raises
+        :class:`TypeError`).
     stage_hook : Callable or sequence of Callable, optional
         Keyword-only: a stage hook, called with ``u0``, the three solves and
         the new state.

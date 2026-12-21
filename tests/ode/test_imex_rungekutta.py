@@ -342,6 +342,53 @@ def test_validation():
           what="solve taken from the implicit part")
 
 
+# catches: a solve given without implicit (or an overridden solve) that is silently ignored, so that the step
+# integrates u' = f_E alone; a scheme that evaluates f_I (ARK324L2SA, at u0) or a hook that replaces a solved stage
+# value taking zero for the missing f_I instead of refusing
+def test_a_solve_alone_is_an_implicit_part():
+    u0 = torch.tensor([0.9, -0.4, 1.3], dtype=DT)
+    base = solver()
+    calls = []
+
+    def solve(t, h, r):
+        calls.append(h)
+        return base(t, h, r)
+    for scheme in (ARS222, ARS232):
+        calls.clear()
+        alone = scheme(explicit=f_explicit, solve=solve).step(0.3, u0, 0.2)
+        assert len(calls) == 2, f"{scheme.__name__}: the solve is called"
+        both = scheme(explicit=f_explicit, implicit=f_implicit, solve=base).step(0.3, u0, 0.2)
+        assert torch.equal(alone, both), f"{scheme.__name__}: solve alone, bitwise as with implicit too"
+
+        class Overridden(scheme):
+            def solve(self, t, h, r):
+                return base(t, h, r)
+        assert torch.equal(Overridden(explicit=f_explicit).step(0.3, u0, 0.2), both), "an overridden solve"
+        checked = scheme(explicit=f_explicit, solve=base, stage_hook=lambda t, u, stage: None).step(0.3, u0, 0.2)
+        assert torch.equal(checked, both), "a hook that replaces nothing needs no f_I"
+        replacing = scheme(explicit=f_explicit, solve=base, stage_hook=lambda t, u, stage: 0.9 * u)
+        with pytest.raises(TypeError, match="replaced the solved stage value 1"):
+            replacing.step(0.3, u0, 0.2)
+        with pytest.raises(TypeError, match="solve alone"):
+            scheme(explicit=f_explicit, solve=base).implicit(0.3, u0)
+    with pytest.raises(TypeError, match="stage 0 is not solved"):
+        ARK324L2SA(explicit=f_explicit, solve=base)
+
+    class OverriddenARK(ARK324L2SA):
+        def solve(self, t, h, r):
+            return base(t, h, r)
+    with pytest.raises(TypeError, match="stage 0 is not solved"):
+        OverriddenARK(explicit=f_explicit)
+
+
+# catches: an implicit first stage (a_implicit[0, 0] != 0, which the shared node c_0 = 0 excludes) accepted within the
+# tolerance of the nodes, whose implicit slope would then be the error of a solve divided by a_implicit[0, 0]
+def test_an_implicit_first_stage_is_rejected():
+    z, e = [[0.0, 0.0], [1.0, 0.0]], [0.5, 0.5]
+    with pytest.raises(ValueError, match=r"a_implicit\[0, 0\] must be 0"):
+        ImplicitExplicitRungeKutta(z, e, [[1e-13, 0.0], [0.5, 0.5]], e)
+
+
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="needs a CUDA device")
 def test_imex_on_cuda():
     u0 = torch.tensor([0.9, -0.4, 1.3], dtype=DT)
