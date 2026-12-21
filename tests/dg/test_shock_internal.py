@@ -187,6 +187,7 @@ def test_modal_table(dim, p):
     _close(T[:, n_low:].transpose(0, 1) @ low, torch.zeros(n - n_low, low.shape[1], dtype=DT), 1e-12)
 
 
+@pytest.mark.filterwarnings("ignore:.*curved cells have a scaled Jacobian:RuntimeWarning")   # random edge nodes: folded cells
 @pytest.mark.parametrize("dim,order,p", [(2, 1, 1), (2, 1, 2), (2, 1, 3), (2, 2, 2), (3, 1, 1), (3, 1, 2)])
 def test_sensor_against_my_projection(dim, order, p):
     mesh = _mesh(dim, order=order, n=2, seed=3 + p, curved=0.15 if order == 2 else 0.0)
@@ -471,6 +472,7 @@ def _frozen(law, holder, seed):
     holder["g"] = 1 + c[:, None] * psi_top
 
 
+@pytest.mark.filterwarnings("ignore:.*curved cells have a scaled Jacobian:RuntimeWarning")   # random edge nodes: distorted or folded cells
 @pytest.mark.parametrize("dim,order,p", [(2, 1, 1), (2, 1, 2), (2, 2, 2), (3, 1, 1), (3, 1, 2), (3, 2, 1)])
 def test_artificial_terms_are_br2_with_neumann(dim, order, p):
     mesh = _mesh(dim, order=order, n=2, seed=10 + p, curved=0.1 if order == 2 else 0.0)
@@ -626,8 +628,9 @@ def test_call_state():
     law = _Spy.from_space(V, riemann="hllc", conditions={"boundary": "wall"},
                           shock_capturing=ArtificialViscosity(threshold=-3.0))
     u = _euler_jump(law)
+    # time_step checks the admissibility of the state first and hands the cell values of the check to the context
     expected = {"residual": [True], "rhs": [True], "volume_residual": [False], "facet_residual": [False],
-                "viscous_volume_residual": [False], "viscous_facet_residual": [False], "time_step": [False],
+                "viscous_volume_residual": [False], "viscous_facet_residual": [False], "time_step": [True],
                 "lifted_gradient": [], "viscosity": [], "sensor": []}
     for name, context in expected.items():
         law.calls["context"], law.calls["cells"] = [], 0
@@ -635,6 +638,9 @@ def test_call_state():
         assert law.calls["context"] == context, name
         assert law.calls["cells"] == (0 if name == "lifted_gradient" else 1), name      # the cell values once per call
         assert id(law) not in law_module._VISCOUS_CALLS.get()                            # nothing left after the call
+    law.calls["context"], law.calls["cells"] = [], 0
+    law.time_step(u, check=False)                                                       # no check: as before
+    assert law.calls["context"] == [False] and law.calls["cells"] == 1
     # an error inside the context clears the call state
     law.shock_capturing = ArtificialViscosity(sensor=lambda w: w[..., 0, None])           # a wrong shape
     with pytest.raises(ValueError, match="leading shape"):

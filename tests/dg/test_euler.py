@@ -462,7 +462,8 @@ def test_isentropic_vortex_example(monkeypatch, capsys):
     assert capsys.readouterr().out == "" and not any(rec.values()), "main() must not run on import"
     assert callable(getattr(module, "run", None)) and callable(getattr(module, "main", None))
     out = module.run(2, 1, t_end=0.0)
-    assert isinstance(out, dict) and set(out) == {"error", "steps", "n_dofs"}, out
+    assert isinstance(out, dict) and set(out) == {"error", "steps", "n_dofs", "failure", "drift"}, out
+    assert out["failure"] is None and out["drift"] is None, "no failure; the drift is reported in the periodic box"
     assert out["steps"] == 0 and isinstance(out["steps"], int) and not rec["step"]
     assert isinstance(out["n_dofs"], int) and out["n_dofs"] == 2 * 2 * 2 * 3
     err = out["error"]

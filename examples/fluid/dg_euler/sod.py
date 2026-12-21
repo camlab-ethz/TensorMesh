@@ -1,11 +1,16 @@
-r"""Sod's shock tube on a strip of triangles: shock capturing by artificial viscosity.
+r"""Sod's shock tube on a strip of triangles: artificial viscosity and the positivity limiter.
 
 The Riemann problem of Sod (``γ = 1.4``): left state ``(ρ, u, p) = (1, 0, 1)``,
 right state ``(0.125, 0, 0.1)``, the diaphragm at ``s = 0.5`` of a strip of
 length 1 along the direction ``s``, run to ``t = 0.2``. Its exact solution
 (a rarefaction, a contact and a shock) comes from the exact Riemann solver
 of Toro (*Riemann Solvers and Numerical Methods for Fluid Dynamics*, 3rd
-ed., chapter 4), written out in :func:`exact_solution`.
+ed., chapter 4), written out in :func:`exact_solution`. ``problem="123"``
+runs the 1-2-3 problem of Einfeldt, Munz, Roe and Sjögreen (*On
+Godunov-type methods near low densities*, J. Comput. Phys. 92 (1991)
+273–295; test 2 of Toro) instead: ``(1, −2, 0.4)`` and ``(1, 2, 0.4)``, two
+strong rarefactions that leave a region of low density and pressure
+between them (``ρ* = 0.02185``, ``p* = 0.00189``), to ``t = 0.15``.
 
 The strip is two rows of squares wide (``rows``), each square split into two
 triangles, built from connectivity:
@@ -18,26 +23,53 @@ triangles, built from connectivity:
   squares, the ends follow the cells.
 
 The initial state is constant per cell: the cell means of the Riemann data
-smoothed over half a cell (``tanh`` profiles of density and pressure). A
-jump that lies on facets is invisible to the smoothness sensor at ``t =
-0`` (constant cells), and at ``p = 1`` the first step of the unlimited DG
-scheme then drives the pressure of the next cell negative before any
-viscosity acts; the ``L2`` projection of the sharp step over- and
-undershoots in the cells it cuts (negative energy at ``p = 2``). The long
-sides are slip walls (``"wall"``), the ends have the initial left and
-right states as exterior states, HLLC, ``"DG"`` of degree 1 or 2,
-:class:`~tensormesh.ode.SSPRK3` with :meth:`ConservationLaw.time_step` at
-``cfl = 0.5``, and :class:`~tensormesh.dg.ArtificialViscosity` with its
-defaults (density sensor, one neighbour sweep). Before ``t = 0.2`` no wave
-reaches the ends.
+smoothed over half a cell (``tanh`` profiles of the density, the velocity
+and the pressure; ``start="smoothed"``, the default), or of the Riemann
+data themselves (``start="sharp"``). A jump that lies on facets
+(``"sharp"`` on the aligned strip) is invisible to the smoothness sensor at
+``t = 0`` (constant cells), and at ``p = 1`` the first step of the unlimited
+DG scheme then drives the pressure on the facets next to the jump negative
+before any viscosity acts (on the rotated strip the cells the diaphragm cuts
+take mixed means, and the jump is spread over them). The long sides are
+slip walls (``"wall"``), the ends have the initial left and right states as
+exterior states, HLLC (``riemann="rusanov"``: the Rusanov flux), ``"DG"`` of
+degree 1 or 2, :class:`~tensormesh.ode.SSPRK3` with
+:meth:`ConservationLaw.time_step` at ``cfl = 0.5``, and
+:class:`~tensormesh.dg.ArtificialViscosity` with its defaults (density
+sensor, one neighbour sweep; ``shock_capturing=False``: none). Before the
+final time no wave reaches the ends.
 
-``run(n, degree)`` returns the ``L1`` errors of density, velocity and
-pressure per unit length of the strip (the mean of ``|q_h − q|`` over the
-strip of length 1), the oscillations of the profiles along the strip (the
-total variation in excess of the exact one, halved; zero for monotone
-profiles), the over- and undershoots of the profiles, the smallest density
-and pressure at the quadrature points over the whole run, the number of
-steps and the mean reduction of the time step by the artificial viscosity.
+Every stage value of every step is checked by
+:class:`~tensormesh.dg.AdmissibilityCheck` (the stage hook of the
+integrator): positive density and pressure at every point the residual
+evaluates, the cell quadrature points, both sides of every facet and the
+exterior states. A run that leaves that set stops there, before a NaN can
+appear, and reports the time it reached and where it failed.
+
+With ``limiter=True`` the stage hook is
+:class:`~tensormesh.dg.PositivityLimiter` instead, with its check: every
+stage value is limited to positive density and pressure at those points
+(and at the interior points of the special quadrature of Zhang, Xia and
+Shu), then checked; the time step is the smaller of
+:meth:`ConservationLaw.time_step` and :meth:`PositivityLimiter.time_step`,
+the step of the positivity property. A step with a stage value whose cell
+mean has left the admissible set is repeated with half the time step
+(``retries`` times at most). The positivity property holds for
+``riemann="rusanov"`` and ``shock_capturing=False``; with HLLC or the
+artificial viscosity the limiter acts all the same, but nothing guarantees
+that the cell means stay admissible.
+
+``run(n, degree)`` returns the time reached and the report of a failure,
+the ``L1`` errors of density, velocity and pressure per unit length of the
+strip (the mean of ``|q_h − q|`` over the strip of length 1, at the time
+reached), the oscillations of the profiles along the strip (the total
+variation in excess of the exact one, halved; zero for monotone profiles),
+the over- and undershoots of the profiles, the smallest density and
+pressure over the whole run at every point the residual evaluates, the
+number of steps and the mean reduction of the time step by the artificial
+viscosity; with the limiter also the number of cells it changed, of its
+calls and of the repeated steps, and the largest relative change by a call
+of the integrals of the conserved variables over a cell and over the strip.
 ``main()`` prints them for three meshes and both degrees, aligned and
 rotated, with the observed orders of the ``L1`` errors.
 
@@ -45,6 +77,9 @@ Usage::
 
     python sod.py                    # CPU
     python sod.py --device cuda
+    python sod.py --start sharp --meshes 16 --degrees 1 2
+    python sod.py --start sharp --limiter --riemann rusanov --no-shock-capturing
+    python sod.py --problem 123 --start sharp --limiter --riemann rusanov --no-shock-capturing
 """
 import argparse
 import math
@@ -60,7 +95,8 @@ import torch
 sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), "../../..")))
 
 from tensormesh import Mesh                                             # noqa: E402
-from tensormesh.dg import ArtificialViscosity, CompressibleEuler        # noqa: E402
+from tensormesh.dg import (AdmissibilityCheck, ArtificialViscosity, CompressibleEuler,  # noqa: E402
+                           InadmissibleStateError, PositivityLimiter)
 from tensormesh.ode import SSPRK3                                       # noqa: E402
 from tensormesh.space import FunctionSpace                              # noqa: E402
 
@@ -69,6 +105,9 @@ LEFT = (1.0, 0.0, 1.0)                    # (rho, u, p)
 RIGHT = (0.125, 0.0, 0.1)
 DIAPHRAGM = 0.5
 T_END = 0.2
+#: the Riemann problems: left and right (rho, u, p), final time
+PROBLEMS = {"sod": (LEFT, RIGHT, T_END),
+            "123": ((1.0, -2.0, 0.4), (1.0, 2.0, 0.4), 0.15)}
 
 
 # ----------------------------------------------------------------------------
@@ -244,7 +283,7 @@ def cell_means(law, u: torch.Tensor) -> torch.Tensor:
     return means[:, None, :].expand(-1, nb, -1).reshape(u.shape).clone()
 
 
-def _profiles(law, u, e_s, n, t):
+def _profiles(law, u, e_s, n, t, left=LEFT, right=RIGHT):
     """L1 errors per unit length and the binned profiles along the strip (``[3]`` each)."""
     ev = law.evaluator
     x = ev.x.detach()                                                    # [E, Q, 2]
@@ -253,8 +292,11 @@ def _profiles(law, u, e_s, n, t):
     s = (x * es).sum(-1)
     rho, v, p = CompressibleEuler.primitive(ev.value(u.movedim(-1, -2)).movedim(-3, -1).detach(), law.gamma)
     q_h = torch.stack([rho, (v * es).sum(-1), p], -1).cpu().double()      # [E, Q, 3]
-    xi = ((s - DIAPHRAGM) / t).cpu().double()
-    rho_e, u_e, p_e = exact_solution(xi)
+    if t > 0:
+        xi = ((s - DIAPHRAGM) / t).cpu().double()
+    else:                                                                # the Riemann data at t = 0
+        xi = torch.where(s < DIAPHRAGM, -math.inf, math.inf).cpu().double()
+    rho_e, u_e, p_e = exact_solution(xi, left, right)
     q_e = torch.stack([rho_e, u_e, p_e], -1)
     w = jxw.cpu().double()
     area = float(w.sum())
@@ -276,33 +318,102 @@ def _profiles(law, u, e_s, n, t):
             "undershoot": (pe.min(0).values - ph.min(0).values).clamp(min=0)}
 
 
-def run(n: int, degree: int, rotated: bool = False, t_end: float = T_END, cfl: float = 0.5, rows: int = 2,
-        shock_capturing=True, device="cpu") -> dict:
-    r"""Sod's shock tube on a strip of ``n`` squares per unit length with ``"DG"`` of the given degree.
+def cell_integrals(law, u: torch.Tensor) -> torch.Tensor:
+    r"""``[E, C]``: the integrals ``∫_K u`` over every cell (the law's mass matrix; the nodal basis sums to one)."""
+    E, nb, C = law._n_cells, law.space.nb, law.components
+    return law.mass(u).reshape(E, nb, C).sum(-2)
+
+
+class MeasuredLimiter:
+    r"""The limiter as a stage hook that records how much its calls change the integrals of the conserved variables.
+
+    ``cell`` and ``total`` are the largest changes so far, per component and
+    relative to the largest ``|∫_K u|`` over the cells and to ``∫_Ω |u|``:
+    over a cell and over the whole strip. The limiter keeps the cell means,
+    so both are round-off.
+    """
+
+    def __init__(self, law, limiter):
+        self.law, self.limiter = law, limiter
+        self.cell, self.total = 0.0, 0.0
+
+    def __call__(self, t, u, stage=None):
+        out = self.limiter(t, u, stage)
+        if out is not u:
+            with torch.no_grad():
+                before, after = cell_integrals(self.law, u), cell_integrals(self.law, out)       # [E, C]
+                change = (after - before).abs()
+                scale = before.abs().amax(0)
+                cell = torch.where(scale > 0, change.amax(0) / scale, change.amax(0))
+                size = before.abs().sum(0)
+                drift = (after.sum(0) - before.sum(0)).abs()
+                total = torch.where(size > 0, drift / size, drift)
+                self.cell = max(self.cell, float(cell.max()))
+                self.total = max(self.total, float(total.max()))
+        return out
+
+
+def run(n: int, degree: int, rotated: bool = False, t_end=None, cfl: float = 0.5, rows: int = 2,
+        shock_capturing=True, start: str = "smoothed", device="cpu", problem: str = "sod", riemann: str = "hllc",
+        limiter: bool = False, retries: int = 3) -> dict:
+    r"""A Riemann problem on a strip of ``n`` squares per unit length with ``"DG"`` of the given degree.
 
     Parameters
     ----------
+    t_end : float, optional
+        The final time; default that of the problem (0.2 for Sod, 0.15 for
+        the 1-2-3 problem).
     shock_capturing : bool or ArtificialViscosity
         ``True`` (default): :class:`~tensormesh.dg.ArtificialViscosity` with
         its defaults; ``False``: none (the scheme then oscillates and may
         break down); or an instance.
+    start : str
+        ``"smoothed"`` (default): the cell means of the Riemann data
+        smoothed over half a cell; ``"sharp"``: the cell means of the
+        Riemann data.
+    problem : str
+        ``"sod"`` (default) or ``"123"``.
+    riemann : str
+        The numerical flux, ``"hllc"`` (default) or ``"rusanov"``.
+    limiter : bool
+        :class:`~tensormesh.dg.PositivityLimiter` (with its check) as the
+        stage hook and its time step as a bound; default ``False``.
+    retries : int
+        With the limiter: how often a step is repeated with half the time
+        step when a cell mean leaves the admissible set; default 3.
 
     Returns
     -------
     dict
-        ``{"l1": tensor [3]`` (density, velocity along the strip, pressure;
-        per unit length), ``"oscillation", "overshoot", "undershoot":
-        tensor [3]`` (of the profiles along the strip, half-cell bins),
-        ``"min_density", "min_pressure": float`` (over the run, at the
-        quadrature points), ``"steps": int, "n_dofs": int, "dt_reduction":
-        float`` (the mean of the time step without shock capturing over the
-        one with it), ``"seconds": float}``; float64 on the CPU.
+        ``{"time": float`` (the time reached: ``t_end``, or the end of the
+        last step that stayed admissible), ``"failure"``
+        (:class:`~tensormesh.dg.AdmissibilityReport` of the stage value that
+        stopped the run, or ``None``), ``"l1": tensor [3]`` (density,
+        velocity along the strip, pressure; per unit length, at the time
+        reached), ``"oscillation", "overshoot", "undershoot": tensor [3]``
+        (of the profiles along the strip, half-cell bins), ``"min_density",
+        "min_pressure": float`` (over every stage value of the run that was
+        admissible, at every point the residual evaluates), ``"steps": int,
+        "n_dofs": int, "dt_reduction": float`` (the mean of the time step
+        without shock capturing over the one with it), ``"seconds":
+        float``; with the limiter also ``"limited_cells", "limiter_calls",
+        "rejected": int`` (repeated steps) and ``"cell_change",
+        "total_change": float`` (of :class:`MeasuredLimiter`)``}``; float64
+        on the CPU.
     """
+    if problem not in PROBLEMS:
+        raise ValueError(f"problem must be one of {sorted(PROBLEMS)}, got {problem!r}")
+    if start not in ("smoothed", "sharp"):
+        raise ValueError(f"start must be 'smoothed' or 'sharp', got {start!r}")
+    left_data, right_data, final = PROBLEMS[problem]
+    t_end = final if t_end is None else t_end
     mesh, e_s, width = strip_mesh(n, rows, rotated)
     space = FunctionSpace(mesh, "DG", degree)
     es = torch.as_tensor(e_s)
-    left = CompressibleEuler.conservative(torch.tensor(LEFT[0]), LEFT[1] * es, torch.tensor(LEFT[2]), GAMMA)
-    right = CompressibleEuler.conservative(torch.tensor(RIGHT[0]), RIGHT[1] * es, torch.tensor(RIGHT[2]), GAMMA)
+    left = CompressibleEuler.conservative(torch.tensor(left_data[0]), left_data[1] * es,
+                                          torch.tensor(left_data[2]), GAMMA)
+    right = CompressibleEuler.conservative(torch.tensor(right_data[0]), right_data[1] * es,
+                                           torch.tensor(right_data[2]), GAMMA)
 
     def initial(x, t=0.0):                                               # the Riemann data, also at the ends
         side = ((x * es.to(x)).sum(-1) < DIAPHRAGM)[..., None]
@@ -310,62 +421,88 @@ def run(n: int, degree: int, rotated: bool = False, t_end: float = T_END, cfl: f
 
     def smoothed(x):                                                     # tanh over half a cell
         w = 0.5 * (1 - torch.tanh(2 * n * ((x * es.to(x)).sum(-1) - DIAPHRAGM)))
-        rho = RIGHT[0] + (LEFT[0] - RIGHT[0]) * w
-        p = RIGHT[2] + (LEFT[2] - RIGHT[2]) * w
-        return CompressibleEuler.conservative(rho, torch.zeros_like(x), p, GAMMA)
+        rho, v, p = (b + (a - b) * w for a, b in zip(left_data, right_data))
+        return CompressibleEuler.conservative(rho, v[..., None] * es.to(x), p, GAMMA)
     av = ArtificialViscosity() if shock_capturing is True else (shock_capturing or None)
-    common = dict(gamma=GAMMA, riemann="hllc", boundary=_groups(mesh, e_s, width),
+    common = dict(gamma=GAMMA, riemann=riemann, boundary=_groups(mesh, e_s, width),
                   conditions={"walls": "wall", "ends": initial})
     law = CompressibleEuler.from_space(space, shock_capturing=av, **common).to(device)
     plain = CompressibleEuler.from_space(space, **common).to(device)
-    ev = law.evaluator
-    u = cell_means(law, law.project(smoothed))
-    stepper = SSPRK3(lambda t, u: law.rhs(u, t))
-
-    def minima(u):
-        rho, _, p = CompressibleEuler.primitive(ev.value(u.movedim(-1, -2)).movedim(-3, -1), law.gamma)
-        return float(rho.min()), float(p.min())
-    rho_min, p_min = minima(u)
-    t, steps, ratio = 0.0, 0, 0.0
-    start = time.perf_counter()
-    while t_end - t > 1e-12 * t_end:
-        dt = float(law.time_step(u, t, cfl))
-        ratio += float(plain.time_step(u, t, cfl)) / dt
-        dt = min(dt, t_end - t)
-        u = stepper.step(t, u, dt)
-        t += dt
-        steps += 1
-        r, q = minima(u)
-        rho_min, p_min = min(rho_min, r), min(p_min, q)
-        if not (math.isfinite(r) and math.isfinite(q)):
-            break
-    seconds = time.perf_counter() - start
-    out = _profiles(law, u, e_s, n, t_end)
-    out.update(min_density=rho_min, min_pressure=p_min, steps=steps, n_dofs=law.n_dofs,
-               dt_reduction=ratio / max(steps, 1), seconds=seconds)
+    u = cell_means(law, law.project(smoothed if start == "smoothed" else initial))
+    if limiter:
+        positivity = PositivityLimiter(law, check=True)  # limited, then checked at every point the residual evaluates
+        hook, check = MeasuredLimiter(law, positivity), positivity.check
+    else:
+        positivity = None
+        hook = check = AdmissibilityCheck(law)           # every stage value, at every point the residual evaluates
+    stepper = SSPRK3(lambda t, u: law.rhs(u, t), stage_hook=hook)
+    t, steps, ratio, failure, rejected = 0.0, 0, 0.0, None, 0
+    clock = time.perf_counter()
+    try:
+        while t_end - t > 1e-12 * t_end:
+            dt = float(law.time_step(u, t, cfl))
+            reduction = float(plain.time_step(u, t, cfl, check=False)) / dt   # u was checked by the hook
+            if positivity is not None:
+                dt = min(dt, float(positivity.time_step(u, t)))
+            dt = min(dt, t_end - t)
+            for attempt in range(retries + 1):
+                try:
+                    new = stepper.step(t, u, dt)
+                    break
+                except InadmissibleStateError as error:  # a cell mean left the admissible set: a shorter step
+                    if positivity is None or error.report.where != "cell mean" or attempt == retries:
+                        raise
+                    rejected += 1
+                    dt *= 0.5
+            u = new
+            t += dt
+            steps += 1
+            ratio += reduction
+    except InadmissibleStateError as error:          # a stage value left the admissible set: stop there
+        failure = error.report
+    seconds = time.perf_counter() - clock
+    out = _profiles(law, u, e_s, n, t, left_data, right_data)
+    out.update(time=t, failure=failure, min_density=check.minima.get("density", math.nan),
+               min_pressure=check.minima.get("pressure", math.nan), steps=steps, n_dofs=law.n_dofs,
+               dt_reduction=ratio / steps if steps else math.nan, seconds=seconds)
+    if positivity is not None:
+        out.update(limited_cells=positivity.limited_cells, limiter_calls=positivity.calls, rejected=rejected,
+                   cell_change=hook.cell, total_change=hook.total)
     return out
 
 
-def main(meshes=(50, 100, 200), degrees=(1, 2), device="cpu") -> None:
-    p, u, rl, rr = star_state()
-    print(f"Sod, gamma = {GAMMA}, t = {T_END}: star region p* = {p:.5f}, u* = {u:.5f}, rho*L = {rl:.5f}, "
-          f"rho*R = {rr:.5f}; HLLC, SSPRK3, cfl 0.5, ArtificialViscosity defaults, {device}")
+def main(meshes=(50, 100, 200), degrees=(1, 2), start="smoothed", device="cpu", problem="sod", riemann="hllc",
+         shock_capturing=True, limiter=False) -> None:
+    left, right, final = PROBLEMS[problem]
+    p, u, rl, rr = star_state(left, right)
+    name = {"sod": "Sod", "123": "1-2-3 problem"}[problem]
+    print(f"{name}, gamma = {GAMMA}, t = {final}: star region p* = {p:.5f}, u* = {u:.5f}, rho*L = {rl:.5f}, "
+          f"rho*R = {rr:.5f}; {riemann.upper()}, SSPRK3, cfl 0.5, "
+          f"{'ArtificialViscosity defaults' if shock_capturing else 'no shock capturing'}, "
+          f"{'PositivityLimiter, ' if limiter else ''}{start} start, {device}")
     for rotated in (False, True):
         for degree in degrees:
             previous = None
             for n in meshes:
-                out = run(n, degree, rotated=rotated, device=device)
+                out = run(n, degree, rotated=rotated, start=start, device=device, problem=problem, riemann=riemann,
+                          shock_capturing=shock_capturing, limiter=limiter)
                 l1 = out["l1"]
-                line = (f"{'rotated' if rotated else 'aligned'} p = {degree} n = {n:3d}  steps = {out['steps']:6d}  "
-                        f"L1 rho {l1[0]:.3e} u {l1[1]:.3e} p {l1[2]:.3e}  osc rho {out['oscillation'][0]:.1e} "
-                        f"u {out['oscillation'][1]:.1e} p {out['oscillation'][2]:.1e}  "
-                        f"min rho {out['min_density']:.3f} min p {out['min_pressure']:.3f}  "
-                        f"dt / {out['dt_reduction']:.1f}")
-                if previous is not None:
+                line = (f"{'rotated' if rotated else 'aligned'} p = {degree} n = {n:3d}  t = {out['time']:.4g}  "
+                        f"steps = {out['steps']:6d}  L1 rho {l1[0]:.3e} u {l1[1]:.3e} p {l1[2]:.3e}  "
+                        f"osc rho {out['oscillation'][0]:.1e} u {out['oscillation'][1]:.1e} "
+                        f"p {out['oscillation'][2]:.1e}  min rho {out['min_density']:.3g} "
+                        f"min p {out['min_pressure']:.3g}  dt / {out['dt_reduction']:.1f}")
+                if out["failure"] is None and previous is not None:
                     rates = torch.log(previous[1] / l1) / math.log(n / previous[0])
                     line += "  orders " + " ".join(f"{r:.2f}" for r in rates.tolist())
+                if limiter:
+                    line += (f"  limited {out['limited_cells']} cells in {out['limiter_calls']} calls, "
+                             f"{out['rejected']} steps repeated, change of the integrals by a call: cell "
+                             f"{out['cell_change']:.1e} total {out['total_change']:.1e}")
                 print(f"{line}  ({out['seconds']:.0f} s)", flush=True)
-                previous = (n, l1)
+                if out["failure"] is not None:
+                    print(f"    stopped: {out['failure'].message()}", flush=True)
+                previous = (n, l1) if out["failure"] is None else None
 
 
 if __name__ == "__main__":
@@ -373,5 +510,12 @@ if __name__ == "__main__":
     parser.add_argument("--device", default="cpu")
     parser.add_argument("--meshes", type=int, nargs="+", default=[50, 100, 200])
     parser.add_argument("--degrees", type=int, nargs="+", default=[1, 2])
+    parser.add_argument("--start", choices=["smoothed", "sharp"], default="smoothed")
+    parser.add_argument("--problem", choices=sorted(PROBLEMS), default="sod")
+    parser.add_argument("--riemann", choices=["hllc", "rusanov"], default="hllc")
+    parser.add_argument("--no-shock-capturing", action="store_true", help="no artificial viscosity")
+    parser.add_argument("--limiter", action="store_true", help="PositivityLimiter as the stage hook")
     args = parser.parse_args()
-    main(meshes=tuple(args.meshes), degrees=tuple(args.degrees), device=args.device)
+    main(meshes=tuple(args.meshes), degrees=tuple(args.degrees), start=args.start, device=args.device,
+         problem=args.problem, riemann=args.riemann, shock_capturing=not args.no_shock_capturing,
+         limiter=args.limiter)

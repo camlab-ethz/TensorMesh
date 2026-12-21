@@ -305,3 +305,77 @@ scheme of :mod:`tensormesh.ode`, as in the quick start:
 ``SSPRK3(lambda t, u: law.rhs(u, t)).step(t, u, law.time_step(u, t))``.
 
 .. automethod:: tensormesh.dg.ConservationLaw.time_step
+
+
+Distorted curved cells
+----------------------
+
+On curved cells the BR2 viscous terms lose the symmetry and the
+definiteness they have on straight cells, and the step of
+:meth:`ConservationLaw.time_step` can be unstable on strongly distorted
+cells. :attr:`ConservationLaw.scaled_jacobian` measures the distortion of
+every cell, ``min det J / max det J`` (1 on a straight cell, not positive
+on a folded or collapsed one), and a law with viscous terms on a curved
+mesh warns once when a cell is below
+:attr:`ConservationLaw.distortion_warning` (0.3) or its value is not
+finite, when it is built and after :meth:`ConservationLaw.update_points`.
+No penalty independent of the geometry is known to keep the viscous terms
+stable there; a larger ``viscous_penalty`` can, with a much shorter stable
+step (measured in the notes on the liftings of :class:`ConservationLaw`).
+
+
+Admissibility
+-------------
+
+A law declares the quantities that must stay positive,
+:meth:`ConservationLaw.admissibility` (the density and the pressure of
+:class:`CompressibleEuler` and :class:`CompressibleNavierStokes`).
+:meth:`ConservationLaw.check_admissible` evaluates them at every point the
+residual evaluates (the cell quadrature points, both sides of every facet
+and the exterior states) and raises :class:`InadmissibleStateError` with an
+:class:`AdmissibilityReport` of the worst point.
+:meth:`ConservationLaw.time_step` of such a law checks its state first
+(``check=False`` turns this off), and :class:`AdmissibilityCheck` checks
+every stage value of a time step as the stage hook of an integrator of
+:mod:`tensormesh.ode` (``stage_hook=``, :class:`tensormesh.ode.Stage`).
+
+.. autoclass:: tensormesh.dg.AdmissibilityCheck
+    :members: reset
+    :special-members: __call__
+
+.. autoclass:: tensormesh.dg.AdmissibilityReport
+    :members:
+    :exclude-members: quantity, value, where, index, cell, side, group, point, x, batch, time, stage, minima
+
+.. autoexception:: tensormesh.dg.InadmissibleStateError
+    :members:
+
+
+Positivity limiter
+------------------
+
+:class:`PositivityLimiter` is the limiter of Zhang, Xia and Shu
+(*Maximum-principle-satisfying and positivity-preserving high order
+discontinuous Galerkin schemes for conservation laws on triangular meshes*,
+J. Sci. Comput. 50 (2012) 29–62) for :class:`CompressibleEuler` on
+triangles, as the stage hook of an integrator of :mod:`tensormesh.ode`. On
+every cell it scales the polynomial towards its mean, which it keeps, until
+the density and the pressure are positive at every point the residual
+evaluates. :meth:`PositivityLimiter.time_step` is the time step under which
+:class:`~tensormesh.ode.SSPRK3` with the Rusanov flux keeps every cell mean
+admissible on straight triangles; a stage value whose cell mean is not
+admissible raises :class:`InadmissibleStateError`, and the caller repeats
+the step with a smaller one.
+
+.. code-block:: python
+
+    limiter = tensormesh.dg.PositivityLimiter(law)
+    stepper = SSPRK3(lambda t, u: law.rhs(u, t), stage_hook=limiter)
+    u = limiter(0.0, law.project(initial_state))         # a limited initial state
+    dt = min(law.time_step(u, t), limiter.time_step(u, t))
+    u = stepper.step(t, u, dt)                            # every stage value limited
+
+.. autoclass:: tensormesh.dg.PositivityLimiter
+    :members:
+    :special-members: __call__
+    :exclude-members: limited_cells
