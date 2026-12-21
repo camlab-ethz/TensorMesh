@@ -27,6 +27,16 @@ def clamp_hook(t, u, stage):
     return u.clamp(min=0.1)
 
 
+def overshooting(t0, dt):
+    """A right-hand side whose forward Euler steps of size dt overshoot: a relaxation at the rate 1.5 / dt to a target
+    that is low at t0 and t0 + dt and high at t0 + dt / 2 (the times of the slopes of SSPRK3), so that clamp_hook moves
+    stage values 1 and 2 of states that end the step above its floor."""
+    def f(t, u):
+        t = torch.as_tensor(t, dtype=u.dtype, device=u.device)
+        return -(1.5 / dt) * (u - 0.3) - (0.4 / dt) * torch.cos(2 * math.pi * (t - t0) / dt) + ode(t, u)
+    return f
+
+
 def shu_osher_limited(f, H, t, u, dt):
     u = H(t, u, None)
     u1 = H(t + dt, u + dt * f(t, u), None)
@@ -84,19 +94,32 @@ def test_a_check_sees_every_stage_value_and_changes_nothing(scheme, c, returns):
 
 # catches: replaced stage values that are ignored, used in the slope only (SSPRK3 must follow its Shu-Osher form, so
 # that the convex combinations keep what the hook enforces), a replaced u0 that is not the base of every stage, or a
-# final state that is not passed through the hook; RK4 (no Shu-Osher form) replaces only the evaluated values
+# final state that is not passed through the hook; RK4 (no Shu-Osher form) replaces only the evaluated values. The
+# hook moves the stage values 1 and 2 of states that end the step above its floor (the control), so that a change of
+# either that enters the later stages wrongly changes the result.
 @pytest.mark.parametrize("dt", [0.3, 0.05])
 def test_replaced_stage_values_follow_the_shu_osher_form(dt):
-    u0 = torch.tensor([0.9, -0.4, 1.3, 0.2, 0.05], dtype=DT)        # -0.4 and 0.05 are moved by the hook
+    u0 = torch.linspace(-0.5, 3.0, 36, dtype=DT)
     t0 = torch.tensor(0.4, dtype=DT)
-    got = SSPRK3(ode, stage_hook=clamp_hook).step(t0, u0, dt)
-    close(got, shu_osher_limited(ode, clamp_hook, t0, u0, dt), what="SSPRK3 with a limiter")
-    assert float((got - SSPRK3(ode).step(t0, u0, dt)).abs().max()) > 1e-3, "control: the hook acts"
-    close(RK4(ode, stage_hook=clamp_hook).step(t0, u0, dt), rk4_limited(ode, clamp_hook, t0, u0, dt),
-          what="RK4 with a limiter")
-    euler = ExplicitEuler(ode, stage_hook=clamp_hook).step(t0, u0, dt)
+    f = overshooting(t0, dt)
+    moved = {}
+
+    def hook(t, u, stage):
+        moved[stage.index] = u < 0.1
+        return clamp_hook(t, u, stage)
+    got = SSPRK3(f, stage_hook=hook).step(t0, u0, dt)
+    close(got, shu_osher_limited(f, clamp_hook, t0, u0, dt), what="SSPRK3 with a limiter")
+    above = got > 0.1
+    assert bool((moved[1] & above).any()) and bool((moved[2] & above).any()), \
+        "control: the hook moves stage values 1 and 2 of states that end the step above the floor"
+    assert float((got - SSPRK3(f).step(t0, u0, dt)).abs().max()) > 1e-3, "control: the hook acts"
+    moved.clear()
+    rk4 = RK4(f, stage_hook=hook).step(t0, u0, dt)
+    close(rk4, rk4_limited(f, clamp_hook, t0, u0, dt), what="RK4 with a limiter")
+    assert bool(moved[1].any()) and bool(moved[3].any()), "control: the hook moves inner stage values of RK4"
+    euler = ExplicitEuler(f, stage_hook=clamp_hook).step(t0, u0, dt)
     v = u0.clamp(min=0.1)
-    close(euler, (v + dt * ode(t0, v)).clamp(min=0.1), what="explicit Euler with a limiter")
+    close(euler, (v + dt * f(t0, v)).clamp(min=0.1), what="explicit Euler with a limiter")
 
 
 # catches: the propagation weights of the Shu-Osher form computed wrongly for a scheme given by its own alpha (a
