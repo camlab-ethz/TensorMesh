@@ -16,8 +16,11 @@ Advection–diffusion with the exact travelling wave on the periodic unit square
    diagonal entry, and every step has the same size) and the steps.
 
 The ratio of the wall times is the speed-up of IMEX (below 1: IMEX does not
-pay off). Every run is timed once after a warm-up run of a few steps; the
-device is synchronised around it.
+pay off). Every timed run follows a warm-up run of a few steps and is
+repeated, each IMEX run from scratch: at least ``--min-runs`` times (3), then
+until ``--min-seconds`` (10 s) are spent, at most ``--max-runs`` times (15).
+The ratio is that of the medians; the range of the runs is printed too. The
+device is synchronised around every run.
 
 Usage::
 
@@ -27,27 +30,48 @@ Usage::
 """
 import argparse
 import math
+import statistics
 import warnings
 
 import torch
 
 import common as C
 
+#: how often every run is timed: at least min_runs times, then until min_seconds are spent, at most max_runs times
+REPEATS = dict(min_runs=3, min_seconds=10.0, max_runs=15)
 
-def explicit_run(law, u0, nu, t_end, device):
+
+def repeated(fn, device, min_runs, min_seconds, max_runs):
+    """``(result of the last run, median seconds, fastest, slowest, runs)`` of repeated runs of ``fn``."""
+    times, out = [], None
+    while len(times) < min_runs or (sum(times) < min_seconds and len(times) < max_runs):
+        out, seconds = C.timed(fn, device)
+        times.append(seconds)
+    return out, statistics.median(times), min(times), max(times), len(times)
+
+
+def explicit_run(law, u0, nu, t_end, device, repeats):
     dt_e = float(law.time_step(u0))
     steps = math.ceil(t_end / dt_e)
     C.ssprk3(law, u0, t_end / steps * 3, 3)                                 # warm-up
-    (u, _), seconds = C.timed(lambda: C.ssprk3(law, u0, t_end, steps), device)
-    return dict(steps=steps, dt=t_end / steps, error=C.error(law, u, nu, t_end), seconds=seconds)
+    (u, _), seconds, fastest, slowest, runs = repeated(lambda: C.ssprk3(law, u0, t_end, steps), device, **repeats)
+    return dict(steps=steps, dt=t_end / steps, error=C.error(law, u, nu, t_end), seconds=seconds,
+                fastest=fastest, slowest=slowest, runs=runs)
 
 
-def imex_run(law, scheme, u0, nu, t_end, steps, device):
-    """A timed run from scratch: the assembly, the factorisation, the steps."""
-    implicit, assembly = C.timed(lambda: C.ImplicitDiffusion(law), device)
-    u, seconds = C.timed(lambda: C.imex(law, scheme, implicit, u0, t_end, steps), device)
-    return dict(steps=steps, dt=t_end / steps, error=C.error(law, u, nu, t_end), assembly=assembly,
-                seconds=seconds, colours=implicit.colours, backend=_backend(implicit))
+def imex_run(law, scheme, u0, nu, t_end, steps, device, repeats):
+    """Timed runs from scratch: the assembly, the factorisation, the steps."""
+    assemblies = []
+
+    def run():
+        implicit, assembly = C.timed(lambda: C.ImplicitDiffusion(law), device)
+        assemblies.append(assembly)
+        return implicit, C.imex(law, scheme, implicit, u0, t_end, steps)
+
+    (implicit, u), seconds, fastest, slowest, runs = repeated(run, device, **repeats)
+    return dict(steps=steps, dt=t_end / steps, error=C.error(law, u, nu, t_end),
+                assembly=statistics.median(assemblies), seconds=seconds, fastest=fastest, slowest=slowest,
+                runs=runs, colours=implicit.colours, backend=_backend(implicit))
 
 
 def _backend(implicit):
@@ -60,10 +84,10 @@ def _backend(implicit):
     return "cuDSS"
 
 
-def case(nu, n, degree, t_end, device, factor=1.25, max_rungs=40):
+def case(nu, n, degree, t_end, device, repeats=REPEATS, factor=1.25, max_rungs=40):
     law = C.make_law(n, degree, nu, device=device)
     u0 = law.project(C.wave(nu))
-    explicit = explicit_run(law, u0, nu, t_end, device)
+    explicit = explicit_run(law, u0, nu, t_end, device, repeats)
     target = 1.1 * explicit["error"]
     s0 = math.ceil(t_end / float(law.convective_time_step(u0)))
     probe = C.ImplicitDiffusion(law)
@@ -78,31 +102,34 @@ def case(nu, n, degree, t_end, device, factor=1.25, max_rungs=40):
                 found = steps
                 break
             steps = math.ceil(steps * factor)
-        results[name] = imex_run(law, scheme, u0, nu, t_end, found, device) if found else None
+        results[name] = imex_run(law, scheme, u0, nu, t_end, found, device, repeats) if found else None
     return dict(n_dofs=law.n_dofs, explicit=explicit, target=target, s0=s0, imex=results)
 
 
-def main(nus=(0.01, 0.05), meshes=(16, 32), degrees=(1, 3), t_end=0.1, device="cpu"):
+def _runs(r):
+    return f"median of {r['runs']}, {r['fastest']:.2f} to {r['slowest']:.2f} s"
+
+
+def main(nus=(0.01, 0.05), meshes=(16, 32), degrees=(1, 3), t_end=0.1, device="cpu", repeats=REPEATS):
     torch.set_default_dtype(torch.float64)
     print(f"device {device}" + (f" ({torch.cuda.get_device_name()})" if device == "cuda" else
                                 f" ({torch.get_num_threads()} threads)"))
     for nu in nus:
         for n in meshes:
             for degree in degrees:
-                out = case(nu, n, degree, t_end, device)
+                out = case(nu, n, degree, t_end, device, repeats)
                 ex = out["explicit"]
                 print(f"\n== nu = {nu}, n = {n}, p = {degree}: {out['n_dofs']} DOFs; SSPRK3: {ex['steps']} steps of "
-                      f"{ex['dt']:.3e}, error {ex['error']:.3e}, {ex['seconds']:.2f} s; target {out['target']:.3e}; "
-                      f"convective bound: {out['s0']} steps")
+                      f"{ex['dt']:.3e}, error {ex['error']:.3e}, {ex['seconds']:.2f} s ({_runs(ex)}); target "
+                      f"{out['target']:.3e}; convective bound: {out['s0']} steps")
                 for name, r in out["imex"].items():
                     if r is None:
                         print(f"   {name:10s} no step of the ladder reaches the target")
                         continue
-                    total = r["assembly"] + r["seconds"]
                     print(f"   {name:10s} {r['steps']:6d} steps of {r['dt']:.3e} ({r['dt'] / ex['dt']:.1f} x the "
                           f"explicit step), error {r['error']:.3e}; assembly {r['assembly']:.2f} s ({r['colours']} "
-                          f"colours), steps {r['seconds']:.2f} s ({r['backend']}), total {total:.2f} s: "
-                          f"speed-up {ex['seconds'] / total:.2f}")
+                          f"colours), total {r['seconds']:.2f} s ({_runs(r)}; {r['backend']}): "
+                          f"speed-up {ex['seconds'] / r['seconds']:.2f}")
 
 
 if __name__ == "__main__":
@@ -113,8 +140,12 @@ if __name__ == "__main__":
     parser.add_argument("--degrees", type=int, nargs="+", default=[1, 3])
     parser.add_argument("--t-end", type=float, default=0.1)
     parser.add_argument("--threads", type=int, default=None)
+    parser.add_argument("--min-runs", type=int, default=REPEATS["min_runs"])
+    parser.add_argument("--min-seconds", type=float, default=REPEATS["min_seconds"])
+    parser.add_argument("--max-runs", type=int, default=REPEATS["max_runs"])
     args = parser.parse_args()
     if args.threads:
         torch.set_num_threads(args.threads)
     warnings.simplefilter("ignore", UserWarning)
-    main(args.nu, args.meshes, args.degrees, args.t_end, args.device)
+    main(args.nu, args.meshes, args.degrees, args.t_end, args.device,
+         dict(min_runs=args.min_runs, min_seconds=args.min_seconds, max_runs=max(args.max_runs, args.min_runs)))
