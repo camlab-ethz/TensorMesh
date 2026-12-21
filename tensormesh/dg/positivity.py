@@ -90,6 +90,24 @@ def _zhang_shu_rule(degree: int, r: np.ndarray, w: np.ndarray) -> Tuple[np.ndarr
     return np.array(points), np.array(weights)
 
 
+def _entry(tensor):
+    """A tensor in a memo, ``(weak reference, in-place version)``; ``None`` for an inference tensor (no version
+    counter) or a tensor that takes no weak reference."""
+    version = _version_counter(tensor)
+    if version is None:
+        return None
+    try:
+        return weakref.ref(tensor), version
+    except TypeError:
+        return None
+
+
+def _same_entry(a, b) -> bool:
+    """Whether two entries of :func:`_entry` are of the same tensor, unchanged (the first one possibly dead)."""
+    tensor = a[0]()
+    return tensor is not None and tensor is b[0]() and a[1] == b[1]
+
+
 def _unique_rows(points: torch.Tensor) -> torch.Tensor:
     """The rows of ``points [P, D]`` (float64) without repeats, in the order of their first occurrence."""
     seen, keep = set(), []
@@ -256,10 +274,13 @@ class PositivityLimiter:
     :func:`torch.func.vmap` (:class:`RuntimeError`). It is differentiable
     almost everywhere: the derivatives of ``θ_1`` and ``θ_2`` exist away
     from the states where a minimum over ``S_K`` changes its point or a
-    ``θ`` reaches 1. Like :class:`~tensormesh.dg.AdmissibilityCheck`, a call
-    with the tensor the previous call returned (the same object and in-place
-    version: the new state of the step before, at the first stage of the
-    next step) returns it unchanged without work.
+    ``θ`` reaches 1. A call with the tensor the previous call returned (the
+    same object and in-place version: the new state of the step before, at
+    the first stage of the next step) returns it without limiting it again,
+    unless the points of the law (:meth:`~tensormesh.dg.ConservationLaw.update_points`:
+    the means of curved cells) or ``epsilon`` changed since; with
+    ``check=True`` the check runs all the same, and skips by its own memo a
+    state it checked already at the same time on the same points.
 
     Examples
     --------
@@ -301,7 +322,7 @@ class PositivityLimiter:
         self._limited = None                          # a 0-d tensor on the device: no synchronisation per call
         self._reference = None                        # (orders, float64 CPU points, Gauss–Lobatto size)
         self._working: Dict[tuple, Dict[str, torch.Tensor]] = {}
-        self._last = None                             # (weakref of the last state returned, its version)
+        self._last = None                             # what the last state returned depends on (see _memo)
 
     # ------------------------------------------------------------------ #
     # the point set and its tables
@@ -368,20 +389,26 @@ class PositivityLimiter:
     # the limiter
     # ------------------------------------------------------------------ #
     def __call__(self, t, u, stage=None):
-        last, version = self._last, _version_counter(u)
-        if last is not None and version is not None and last[0]() is u and last[1] == version:
-            return u                                      # limited already (the new state of the step before)
-        self._last = None
-        out = self.limit(u, t, stage)
+        memo, last = self._memo(u), self._last
+        if memo is not None and last is not None and _same_entry(last[0], memo[0]) \
+                and _same_entry(last[1], memo[1]) and last[2] == memo[2]:
+            out = u                                       # limited already (the new state of the step before)
+        else:
+            self._last = None
+            out = self.limit(u, t, stage)
+            self._last = self._memo(out)
         if self.check is not None:
-            self.check(t, out, stage)
-        version = _version_counter(out)
-        if version is not None:
-            try:
-                self._last = (weakref.ref(out), version)
-            except TypeError:
-                pass
+            self.check(t, out, stage)                     # skips by its own memo a state checked at this time
         return out
+
+    def _memo(self, u):
+        """What the limited state ``u`` depends on: ``(state, points of the law, epsilon)``, the tensors as
+        :func:`_entry` (the means of curved cells follow the points); ``None`` for inference tensors. Not ``gamma``:
+        the conditions on the pressure, its floors and the roots scale with ``γ − 1``."""
+        state, points = _entry(u), _entry(self.law.evaluator.points)
+        if state is None or points is None:
+            return None
+        return state, points, self.epsilon
 
     def limit(self, u: torch.Tensor, t=0.0, stage=None) -> torch.Tensor:
         r"""The limited state, ``[..., n_dofs, C]`` (the call of the hook, without its memo and its ``check``).

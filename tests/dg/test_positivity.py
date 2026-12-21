@@ -403,6 +403,39 @@ def test_memo_and_reset():
     assert (limiter.calls, limiter.limited_cells, limiter._last) == (0, 0, None)
 
 
+# catches: a memo that returns the state limited for other points of the law (update_points moves the means of curved
+# cells, and with them the floors) or another epsilon, or that skips the check of check=True at a later time (a
+# boundary state admissible before t = 0.5 only)
+def test_memo_follows_the_points_and_the_check_the_time():
+    law = euler_on("tri6c", 2)
+    limiter = PositivityLimiter(law, epsilon=0.5)                  # floors of half the means: new means show
+    out = limiter(0.0, perturbed(law, limiter, smooth_state(law), size=6.0))
+    assert limiter(0.0, out) is out and limiter.calls == 1
+    points = law.evaluator.points.detach().clone()
+    law.update_points(points + 0.04 * torch.randn(points.shape, generator=torch.Generator().manual_seed(1),
+                                                  dtype=DT))
+    again = limiter(0.0, out)
+    assert limiter.calls == 2 and torch.equal(again, PositivityLimiter(law, epsilon=0.5).limit(out))
+    assert float((again - out).abs().max()) > 1e-3, "control: the means on the new points limit the state again"
+    limiter.epsilon = 0.25
+    limiter(0.0, again)
+    assert limiter.calls == 3                                      # another epsilon: limited again
+
+    good, bad = torch.tensor(LEFT, dtype=DT), torch.tensor((1.0, 0.0, 0.0, -1.0), dtype=DT)   # bad: p = -0.4
+
+    def by_time(x, t=0.0):
+        return torch.where(torch.as_tensor(t) < 0.5, good.to(x), bad.to(x)).expand(*x.shape[:-1], 4)
+    law = E_.from_space(FunctionSpace(R.fixture("tri"), "DG", 1), riemann="rusanov",
+                        conditions={"boundary": by_time})
+    limiter = PositivityLimiter(law, check=True)
+    out = limiter(0.0, smooth_state(law))
+    assert limiter(0.0, out) is out and limiter.check.checks == 1  # the same state at the same time: one check
+    with pytest.raises(InadmissibleStateError) as caught:
+        limiter(1.0, out)
+    assert (caught.value.report.where, caught.value.report.time) == ("exterior state", 1.0)
+    assert limiter.calls == 1                                      # limited once
+
+
 # ======================================================================================
 # other laws, cells, precisions; errors
 # ======================================================================================
