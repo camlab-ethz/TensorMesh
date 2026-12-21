@@ -44,30 +44,33 @@ It is symmetric, and positive definite when every step reduces the error in
 the energy norm (as the smoothers and exact solves do, and V-cycles with a
 convergent smoother), so that its condition number with ``A`` is bounded
 independently of the mesh size and of ``β / α`` (Hiptmair and Xu, 2007),
-given auxiliary solvers that are uniform themselves. Summing the
-corrections of the components in one step instead (hypre's
-``"01(3+4+5)10"``) saves ``D - 1`` auxiliary solves per cycle, but that step
-can enlarge the error (a sum of projections), and it took 1.2 to 1.9 times
-as many iterations in our measurements, the most at coefficient jumps.
-``"additive"`` sums all terms.
+given auxiliary solvers that are uniform themselves. Summing the corrections
+of the components in one step instead (hypre's ``"01(3+4+5)10"``) saves
+``D - 1`` auxiliary solves per cycle, but that step can enlarge the error (a
+sum of projections): in our measurements it took 1.2 to 1.9 times as many
+iterations for AMS and 1.4 to 4.6 times for ADS (summed in both of its
+cycles), the most at coefficient jumps and with exact auxiliary solves, and
+it saved at most 15 % of the time of a solve
+(``examples/maxwell/README.md``). ``"additive"`` sums all terms.
 
 *Degree k > 1.* ``G`` comes from the ``"Lagrange"`` space of degree ``k``:
-its range is the whole kernel of the curl in ``"N1curl"`` ``k``, which the
-smoother cannot reduce when ``β`` is small, so a lower-degree ``G`` would
-lose the robustness in ``β``. ``Π`` comes from the vector ``"Lagrange"``
-space of the same degree (as in MFEM's high-order AMS), so that the nodal
-space carries all smooth fields of the degree and the point smoother only
-has to handle what oscillates on the scale of a cell. The smoother works with
-the l1-diagonal ``D_l1`` (the row sums ``Σ_j |a_ij|``), for which the
-spectrum of ``D_l1⁻¹ A`` lies in ``(0, 1]`` for every symmetric positive
-definite ``A``: by default a Chebyshev polynomial of degree 2 in
-``D_l1⁻¹ A`` (its upper end estimated by a few power steps), or ``sweeps``
-l1-Jacobi sweeps ``x += D_l1⁻¹ (r - A x)``, convergent without a damping
-parameter. Both are made of matrix-vector products only, so they run
-unchanged on a GPU; the Chebyshev smoother takes about half the iterations of
-one l1-Jacobi sweep at a similar cost per solve. The dependence on ``k`` of
-the point smoother is not removed: the iteration counts grow with ``k`` at a
-fixed mesh size.
+its range is the kernel of the curl in ``"N1curl"`` ``k`` (up to the
+harmonic fields of a domain with holes), which the smoother cannot reduce
+when ``β`` is small, so a lower-degree ``G`` would lose the robustness in
+``β``. ``Π`` comes from the vector ``"Lagrange"`` space of the same degree
+(as in MFEM's high-order AMS), so that the nodal space carries all smooth
+fields of the degree and the point smoother only has to handle what
+oscillates on the scale of a cell. The smoother works with the l1-diagonal
+``D_l1`` (the row sums ``Σ_j |a_ij|``), for which the spectrum of
+``D_l1⁻¹ A`` lies in ``(0, 1]`` for every symmetric positive definite ``A``:
+by default a Chebyshev polynomial of degree 2 in ``D_l1⁻¹ A`` (its upper end
+estimated by a few power steps), or ``sweeps`` l1-Jacobi sweeps
+``x += D_l1⁻¹ (r - A x)``, convergent without a damping parameter. Both are
+made of matrix-vector products only, so they run unchanged on a GPU; in our
+measurements the Chebyshev smoother took 0.5 to 0.7 times the iterations and
+the time of a solve with one l1-Jacobi sweep, and fewer of both than with
+two. The dependence on ``k`` of the point smoother is not removed: the
+iteration counts grow with ``k`` at a fixed mesh size.
 
 *ADS.* The same with the discrete curl ``C`` (``"N1curl"`` ``k`` → ``"RT"``
 ``k``) in place of ``G`` and ``Π`` into ``"RT"``: the error left by the
@@ -82,19 +85,20 @@ does not enlarge the error either.
 
 *Auxiliary solvers* are pluggable: ``solver`` is ``"amg"``, ``"amgx"``,
 ``"direct"``, ``"auto"`` or a callable that receives an auxiliary matrix
-(:class:`~tensormesh.sparse.SparseMatrix`) and returns a callable ``r ↦ z ≈
-A_aux⁻¹ r`` on vectors of its device and dtype. ``"amg"`` is a classical
-(Ruge–Stüben) V-cycle of torch-sla's PyAMG hierarchy (the hierarchy is built by
-PyAMG on the CPU, the cycle runs with ``torch.sparse`` on the device of the
-matrix; it needs the optional dependency ``pyamg``). ``"direct"`` is a
-sparse factorization (torch-sla's ``SparseTensor.factorize``: SuperLU on
-the CPU, cuDSS on a GPU; SciPy's SuperLU where torch-sla has no
-``factorize``), exact but of superlinear cost. ``"amgx"`` is a V-cycle of
-NVIDIA AmgX with PMIS coarsening, distance-two interpolation and l1-Jacobi
-smoothing, set up and run on the GPU (torch-sla's AmgX backend; needs
-``torch-amgx`` and CUDA matrices; see
-:func:`~tensormesh.space.auxiliary.amgx_solver`). ``"auto"`` (default) takes
-``"amgx"`` for CUDA matrices where it is installed,
+(:class:`~tensormesh.sparse.SparseMatrix`) and returns a callable
+``r ↦ z ≈ A_aux⁻¹ r`` on vectors of its device and dtype. ``"amg"`` is a
+V-cycle of classical AMG (Ruge–Stüben coarsening with the second pass) of
+torch-sla's PyAMG hierarchy (the hierarchy is built by PyAMG on the CPU, the
+cycle runs with ``torch.sparse`` on the device of the matrix; it needs the
+optional dependency ``pyamg``; see
+:func:`~tensormesh.space.auxiliary.amg_solver`). ``"direct"`` is a sparse
+factorization (torch-sla's ``SparseTensor.factorize``: SuperLU on the CPU,
+cuDSS on a GPU; SciPy's SuperLU where torch-sla has no ``factorize``), exact
+but of superlinear cost. ``"amgx"`` is a V-cycle of NVIDIA AmgX with PMIS
+coarsening, distance-two interpolation and l1-Jacobi smoothing, set up and
+run on the GPU (torch-sla's AmgX backend; needs ``torch-amgx`` and CUDA
+matrices; see :func:`~tensormesh.space.auxiliary.amgx_solver`). ``"auto"``
+(default) takes ``"amgx"`` for CUDA matrices where it is installed,
 ``"amg"`` where PyAMG is installed, and ``"direct"`` otherwise. With exact
 auxiliary solves the iteration counts stay nearly level under refinement and
 in ``β``; with V-cycles they grow as fast as those of the V-cycles on the
@@ -153,43 +157,82 @@ def _mv(A: torch.Tensor, x: torch.Tensor) -> torch.Tensor:
     return (A @ x.unsqueeze(-1)).squeeze(-1)
 
 
-#: Intermediate products per block of the sparse-sparse products of :func:`_galerkin` (about 1 GiB on a GPU).
-_GALERKIN_BUDGET = 2 ** 26
+#: Intermediate products per block of the sparse-sparse products of :func:`_galerkin`, by device type: about
+#: 1 GiB on a GPU, whose product (cuSPARSE's SpGEMM) holds them all at once. The product of torch on the CPU
+#: holds only the result, and every block costs a sort of ``A`` and ``Pᵀ`` (torch-sla's product coalesces its
+#: operands), so the CPU takes all columns at once.
+_GALERKIN_BUDGET = {"cuda": 2 ** 26}
+
+
+def _out_of_resources(error: BaseException) -> bool:
+    """Whether ``error`` is a lack of memory (PyTorch's allocators) or of cuSPARSE's resources."""
+    text = str(error)
+    return isinstance(error, torch.cuda.OutOfMemoryError) or any(
+        part in text for part in ("out of memory", "insufficient resources", "not enough memory"))
+
+
+def _block_product(Pt: SparseMatrix, A: SparseMatrix, block: SparseMatrix) -> SparseMatrix:
+    return Pt @ (A @ block)
 
 
 def _galerkin(P: SparseMatrix, A: SparseMatrix) -> SparseMatrix:
     """``Pᵀ A P`` with torch-sla's sparse-sparse products, as a :class:`SparseMatrix` without a graph.
 
-    The product of torch holds all intermediate products ``A[i, k] P[k, j]`` at once (on a GPU, cuSPARSE's
-    SpGEMM), many more than the entries of the result at high degree, so the columns of ``P`` are taken in
-    blocks of about ``_GALERKIN_BUDGET`` intermediate products of ``A P`` each, and on a GPU the cache of
-    PyTorch's allocator is emptied after each block.
+    On a GPU the product of torch (cuSPARSE's SpGEMM) holds all intermediate products ``A[i, k] P[k, j]`` at
+    once, many more than the entries of the result at high degree, so the columns of ``P`` are taken in blocks
+    of about ``_GALERKIN_BUDGET`` intermediate products of ``A P`` each, and the cache of PyTorch's allocator
+    is emptied after each block; the CPU takes them all at once. Those of ``Pᵀ (A P)`` are not counted (a
+    cheap bound overestimates them several times), so a block that runs out of memory or of cuSPARSE's
+    resources is split in two and taken again.
     """
     Av, Ar, Ac, As = _parts(A)
     Pv, Pr, Pc, Ps = _parts(P)
+    budget = _GALERKIN_BUDGET.get(Pv.device.type)
     with torch.no_grad():
-        per_column = torch.zeros(Ps[1], dtype=torch.long, device=Pv.device)       # products of A P per column
-        per_column.index_add_(0, Pc, torch.bincount(Ac, minlength=As[1])[Pr])
-        blocks = max(1, -(-int(per_column.sum()) // _GALERKIN_BUDGET))
+        blocks, total = 1, 0
+        if budget:
+            per_column = torch.zeros(Ps[1], dtype=torch.long, device=Pv.device)   # products of A P per column
+            per_column.index_add_(0, Pc, torch.bincount(Ac, minlength=As[1])[Pr])
+            total = int(per_column.sum())
+            blocks = max(1, -(-total // budget))
         if blocks == 1:
-            values, row, col, shape = _parts(P.T @ (A @ P))
-            return SparseMatrix(values, row, col, shape=shape)
-        bounds = torch.searchsorted(torch.cumsum(per_column, 0),
-                                    torch.arange(1, blocks, device=Pv.device) * (int(per_column.sum()) / blocks))
-        bounds = [0] + sorted(set(int(b) for b in bounds.tolist())) + [Ps[1]]
+            try:
+                values, row, col, shape = _parts(_block_product(P.T, A, P))
+                return SparseMatrix(values, row, col, shape=shape)
+            except RuntimeError as error:                   # torch.cuda.OutOfMemoryError is one as well
+                if Ps[1] < 2 or not _out_of_resources(error):
+                    raise
+            if Pv.is_cuda:
+                torch.cuda.empty_cache()
+            bounds = [0, Ps[1] // 2, Ps[1]]
+        else:
+            bounds = torch.searchsorted(torch.cumsum(per_column, 0), torch.arange(1, blocks, device=Pv.device)
+                                        * (total / blocks))
+            bounds = [0] + sorted(set(int(b) for b in bounds.tolist())) + [Ps[1]]
         Pt, rows, cols, values = P.T, [], [], []
-        for start, stop in zip(bounds[:-1], bounds[1:]):
-            if stop <= start:
-                continue
+        pending = [(start, stop) for start, stop in zip(bounds[:-1], bounds[1:]) if stop > start]
+        while pending:
+            start, stop = pending.pop(0)
             keep = (Pc >= start) & (Pc < stop)
             block = SparseMatrix(Pv[keep], Pr[keep], Pc[keep] - start, shape=(Ps[0], stop - start))
-            v, r, c, _ = _parts(Pt @ (A @ block))
-            rows.append(r)
-            cols.append(c + start)
-            values.append(v)
+            failed = False
+            try:
+                v, r, c, _ = _parts(_block_product(Pt, A, block))
+            except RuntimeError as error:
+                if stop - start < 2 or not _out_of_resources(error):
+                    raise
+                failed = True                               # split once the traceback (and its tensors) is gone
+            del keep, block
             if Pv.is_cuda:
                 # the blocks differ in size: free cached blocks would pile up instead of being reused
                 torch.cuda.empty_cache()
+            if failed:
+                middle = (start + stop) // 2
+                pending[:0] = [(start, middle), (middle, stop)]
+                continue
+            rows.append(r)
+            cols.append(c + start)
+            values.append(v)
         row, col, values = torch.cat(rows), torch.cat(cols), torch.cat(values)
         order = torch.argsort(row * Ps[1] + col)
     return SparseMatrix(values[order], row[order], col[order], shape=(Ps[1], Ps[1]))
@@ -216,10 +259,13 @@ def amg_solver(method: str = "ruge_stuben", **options) -> Callable:
     Parameters
     ----------
     method : {'ruge_stuben', 'smoothed_aggregation'}
-        The coarsening of PyAMG. Default ``"ruge_stuben"`` (classical AMG):
-        smoothed aggregation with torch-sla's defaults takes several times
-        more iterations on the matrices ``Π_cᵀ A Π_c``, whose curl part has
-        no derivative along ``x_c``.
+        The coarsening of PyAMG. Default ``"ruge_stuben"``: classical AMG with
+        the second pass of the Ruge–Stüben splitting
+        (``CF=("RS", {"second_pass": True})`` unless ``CF`` is given;
+        ``CF="RS"`` is the first pass alone). Smoothed aggregation with
+        torch-sla's defaults takes up to about four times as many iterations
+        on the matrices ``Π_cᵀ A Π_c``, whose curl part has no derivative
+        along ``x_c``.
     **options
         Passed to torch-sla's ``PyAMGHierarchy.from_scipy_csr`` (and on to
         PyAMG), e.g. ``max_coarse``, ``strength`` (a threshold),
@@ -228,12 +274,24 @@ def amg_solver(method: str = "ruge_stuben", **options) -> Callable:
     Notes
     -----
     torch-sla's cycle smooths with weighted Jacobi (``ω = 2/3``), and PyAMG's
-    classical interpolation reaches the neighbours only: on unstructured
-    tetrahedral meshes the iteration counts of the auxiliary problems grow
-    slowly under refinement, and with them those of
-    :class:`~tensormesh.space.AMS` and :class:`~tensormesh.space.ADS`.
-    Ruge–Stüben's second pass (``CF=("RS", {"second_pass": True})``) halves
-    the counts at about four times the operator complexity.
+    classical interpolation reaches the neighbours only. With the first pass
+    of the splitting alone, the iteration counts of
+    :class:`~tensormesh.space.AMS` grow from 16 to 26 between 38,114 and
+    317,111 DOFs (``"N1curl"`` 1, ``β = 1``, unstructured tetrahedra), and
+    those of :class:`~tensormesh.space.ADS` from 17 to 27 between 70,072 and
+    564,395 DOFs (``"RT"`` 1). The second pass, which gives every pair of
+    strongly connected fine points a common coarse point, keeps them at 12
+    and 14 (11 and 13 with exact auxiliary solves); on the finest meshes of
+    degrees 1 to 3 setup and solve together took 0.7 to 1.4 times as long
+    and 0.9 to 1.6 times the memory (``examples/maxwell/README.md``).
+
+    At jumps of the coefficients the V-cycles leave near-null modes of the
+    auxiliary problems almost uncorrected (with ``β`` jumping by ``10⁶``, one
+    eigenvalue of the preconditioned gradient problem is ``8·10⁻⁵``, the
+    others lie in ``[0.61, 1]``). The iteration counts then rise under
+    refinement, and vary between runs, where those with exact auxiliary
+    solves stay level; AmgX (``"amgx"``, distance-two interpolation) or
+    ``"direct"`` do better there.
 
     Returns
     -------
@@ -250,6 +308,8 @@ def amg_solver(method: str = "ruge_stuben", **options) -> Callable:
     """
     if method not in ("smoothed_aggregation", "ruge_stuben"):
         raise ValueError(f"method must be 'ruge_stuben' or 'smoothed_aggregation', got {method!r}")
+    if method == "ruge_stuben":
+        options.setdefault("CF", ("RS", {"second_pass": True}))
 
     def build(A: SparseMatrix):
         if not _pyamg_available():
@@ -267,10 +327,11 @@ def amg_solver(method: str = "ruge_stuben", **options) -> Callable:
 #: The AmgX configuration of :func:`~tensormesh.space.auxiliary.amgx_solver` (the solver block of a ``config_version`` 2
 #: configuration): one V-cycle of classical AMG with PMIS coarsening, distance-two interpolation and one
 #: l1-Jacobi sweep before and after, a symmetric positive definite cycle. The configuration torch-sla
-#: builds for ``method="amg"`` is not a usable preconditioner here (hundreds of iterations, and no
-#: convergence under coefficient jumps). The residual is monitored with tolerance 0 (one cycle, never
-#: fewer): torch-amgx reads the residual history after each solve, and AmgX reports an error there
-#: when there is none.
+#: builds for ``method="amg"`` (torch-amgx's preset) stops at an absolute residual of 1e-3 and leaves
+#: the smoother and the coarsening to AmgX's defaults, which does not make a fixed symmetric cycle for
+#: conjugate gradients. The residual is monitored with tolerance 0 (one cycle, never fewer):
+#: torch-amgx reads the residual history after each solve, and AmgX reports an error there when there
+#: is none.
 AMGX_CONFIG = {
     "solver": "AMG", "scope": "main", "algorithm": "CLASSICAL", "selector": "PMIS", "interpolator": "D2",
     "max_iters": 1, "cycle": "V", "presweeps": 1, "postsweeps": 1, "max_levels": 50, "min_coarse_rows": 32,

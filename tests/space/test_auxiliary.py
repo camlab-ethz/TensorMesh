@@ -218,8 +218,29 @@ def test_algebraic_multigrid_auxiliary_solvers(family, cls):
     assert counts[1] <= 30 and counts[1] <= counts[0] + 5, counts
 
 
-# catches: Galerkin products in column blocks (taken when the product A P has many intermediate products) that
-# differ from the whole product, miss a block or come unsorted
+# catches: a classical coarsening without the second pass of the Ruge–Stüben splitting by default (its counts grow
+# under refinement on unstructured meshes), or a splitting given by the caller that the default overrides
+@needs_pyamg
+def test_amg_solver_takes_the_second_pass_by_default(monkeypatch):
+    from torch_sla.backends.pyamg_backend import PyAMGHierarchy
+
+    build, seen = PyAMGHierarchy.from_scipy_csr.__func__, []
+
+    def capture(cls, A, **options):
+        seen.append(options.get("CF"))
+        return build(cls, A, **options)
+
+    monkeypatch.setattr(PyAMGHierarchy, "from_scipy_csr", classmethod(capture))
+    space, A = system(structured_box((0, 0, 0), (1, 1, 1), cells=2), "N1curl", 1, 1.0, 1.0)
+    for factory, expected in ((amg_solver(), ("RS", {"second_pass": True})), (amg_solver(CF="RS"), "RS"),
+                              (amg_solver("smoothed_aggregation"), None)):
+        seen.clear()
+        AMS(A, space, essential=True, solver=factory)
+        assert seen and all(splitting == expected for splitting in seen), seen
+
+
+# catches: Galerkin products in column blocks (taken on a GPU when the product A P has many intermediate products)
+# that differ from the whole product, miss a block or come unsorted
 def test_galerkin_products_in_blocks(monkeypatch):
     from tensormesh.space import nodal_interpolation
     from tensormesh.space import auxiliary
@@ -228,10 +249,49 @@ def test_galerkin_products_in_blocks(monkeypatch):
     W, A = system(mesh, "N1curl", 2, 1.0, 1.0)
     P = auxiliary._columns(nodal_interpolation(FunctionSpace(mesh, "Lagrange", 2), W, essential=True), 1, 3)
     whole = auxiliary._galerkin(P, A)
-    monkeypatch.setattr(auxiliary, "_GALERKIN_BUDGET", 3000)
+    monkeypatch.setitem(auxiliary._GALERKIN_BUDGET, "cpu", 3000)
     blocked = auxiliary._galerkin(P, A)
     assert torch.equal(blocked.row_indices, whole.row_indices) and torch.equal(blocked.col_indices, whole.col_indices)
     assert relative(blocked.values, whole.values) < 1e-14
+
+
+# catches: a Galerkin product that fails instead of splitting a block that runs out of memory or of cuSPARSE's
+# resources (the setup of ADS for "RT" 2 on 2.6 million DOFs), that splits on other errors, that loses or
+# misplaces the columns of the halves, whether the product was taken whole or in blocks, or that takes blocks
+# on the CPU by default (each block sorts A and Pᵀ again)
+@pytest.mark.parametrize("budget", [None, 30000])
+def test_galerkin_products_split_blocks_out_of_resources(monkeypatch, budget):
+    from tensormesh.space import auxiliary, nodal_interpolation
+
+    mesh = structured_box((0, 0, 0), (1, 1, 1), cells=3)
+    W, A = system(mesh, "N1curl", 2, 1.0, 1.0)
+    P = auxiliary._columns(nodal_interpolation(FunctionSpace(mesh, "Lagrange", 2), W, essential=True), 1, 3)
+    whole = auxiliary._galerkin(P, A)
+    if budget is not None:
+        monkeypatch.setitem(auxiliary._GALERKIN_BUDGET, "cpu", budget)
+    product, widths, limit = auxiliary._block_product, [], [P.shape[1]]
+
+    def limited(Pt, M, block):
+        widths.append(block.shape[1])
+        if block.shape[1] > limit[0]:
+            raise RuntimeError("CUDA error: insufficient resources when calling `cusparseSpGEMM_compute(...)`")
+        return product(Pt, M, block)
+
+    monkeypatch.setattr(auxiliary, "_block_product", limited)
+    auxiliary._galerkin(P, A)
+    assert (len(widths) > 1) == (budget is not None)
+    limit[0], widths[:] = max(widths) // 3, []                  # the widest blocks of that run fail now
+    split = auxiliary._galerkin(P, A)
+    assert max(widths) > limit[0] and sum(width for width in widths if width <= limit[0]) == P.shape[1], widths
+    assert torch.equal(split.row_indices, whole.row_indices) and torch.equal(split.col_indices, whole.col_indices)
+    assert relative(split.values, whole.values) < 1e-14
+
+    def broken(Pt, M, block):
+        raise RuntimeError("CUDA error: an illegal memory access was encountered")
+
+    monkeypatch.setattr(auxiliary, "_block_product", broken)
+    with pytest.raises(RuntimeError, match="illegal memory access"):
+        auxiliary._galerkin(P, A)
 
 
 # catches: "auto" resolving to a solver that is not installed, an AmgX configuration that drops the defaults
