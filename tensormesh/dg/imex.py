@@ -3,7 +3,7 @@ from collections import OrderedDict
 
 import torch
 import torch_sla
-from torch_sla import SparseFactorization, SparseTensor
+from torch_sla import SparseTensor
 
 from ..sparse import SparseMatrix
 from ..space.evaluate import _version_counter
@@ -86,6 +86,10 @@ class ImplicitDiffusion:
         :class:`~tensormesh.dg.CompressibleNavierStokes`; see the notes).
     ValueError
         For an unknown ``backend``, and ``"cudss"`` with a CPU law.
+    ImportError
+        For a torch-sla older than 0.4.2, which has no
+        ``torch_sla.SparseFactorization`` (the rest of :mod:`tensormesh.dg`
+        works with torch-sla 0.4.0).
 
     Notes
     -----
@@ -163,6 +167,7 @@ class ImplicitDiffusion:
                                       "implicit solve is not implemented")
         if backend == "cudss" and law.device.type != "cuda":
             raise ValueError(f"backend='cudss' needs a law on CUDA, got one on {law.device}")
+        _sparse_factorization()
         self.law = law
         self.backend = backend
         self.cache_size = cache_size
@@ -249,8 +254,8 @@ class ImplicitDiffusion:
         row, col = self._row, self._col
         if host:
             values, row, col = values.cpu(), self._row_cpu, self._col_cpu
-        factorization = SparseFactorization(SparseTensor(values, row, col, (self._size, self._size)),
-                                            matrix_type="general", backend=backend)
+        matrix = SparseTensor(values, row, col, (self._size, self._size))
+        factorization = _sparse_factorization()(matrix, matrix_type="general", backend=backend)
         if cached:
             self._factorizations[value] = factorization
             while len(self._factorizations) > self.cache_size:
@@ -319,6 +324,15 @@ class ImplicitDiffusion:
                 f"assembled operator misses it by {error:.3g} relative to {scale:.3g}); nonlinear diffusive terms "
                 f"(such as those of CompressibleNavierStokes) need a Newton iteration per stage, which is not "
                 f"implemented")
+
+
+def _sparse_factorization():
+    """``torch_sla.SparseFactorization`` (torch-sla 0.4.2 and later), or :class:`ImportError`."""
+    factorization = getattr(torch_sla, "SparseFactorization", None)
+    if factorization is None:
+        raise ImportError(f"ImplicitDiffusion needs torch-sla 0.4.2 or later (torch_sla.SparseFactorization); found "
+                          f"torch-sla {getattr(torch_sla, '__version__', 'of an unknown version')}")
+    return factorization
 
 
 def _distance_two_colouring(closed):
