@@ -89,23 +89,23 @@ to $t = 1$) every run reaches the end:
 | $p$ | $n$ | steps | `L2` $\rho$ | order | cells limited | min $\rho$ | min $p$ |
 |---:|---:|---:|---:|---:|---:|---:|---:|
 | 1 | 32 | 219 | 1.091e-1 |  | 8307 | 3.71e-3 | 3.01e-16 |
-| 1 | 64 | 443 | 2.465e-2 | 2.15 | 33306 | 1.52e-5 | 5.70e-18 |
+| 1 | 64 | 443 | 2.465e-2 | 2.15 | 33306 | 1.52e-5 | 5.71e-18 |
 | 1 | 128 | 874 | 5.190e-3 | 2.25 | 118428 | 1.45e-6 | 9.83e-20 |
-| 1 | 256 | 1757 | 1.202e-3 | 2.11 | 351661 | 1.18e-10 | 2.80e-21 |
+| 1 | 256 | 1757 | 1.202e-3 | 2.11 | 351659 | 1.18e-10 | 2.77e-21 |
 | 2 | 32 | 440 | 2.677e-2 |  | 7111 | 2.18e-3 | 1.20e-15 |
-| 2 | 64 | 898 | 3.775e-3 | 2.83 | 19784 | 1.53e-4 | 8.63e-17 |
+| 2 | 64 | 898 | 3.775e-3 | 2.83 | 19784 | 1.53e-4 | 8.64e-17 |
 | 2 | 128 | 1792 | 6.460e-4 | 2.55 | 59719 | 3.64e-7 | 1.61e-18 |
-| 2 | 256 | 3499 | 8.663e-5 | 2.90 | 96438 | 9.20e-8 | 6.04e-20 |
-| 3 | 32 | 730 | 2.977e-2 |  | 6512 | 2.37e-4 | 6.63e-16 |
+| 2 | 256 | 3499 | 8.663e-5 | 2.90 | 96438 | 9.20e-8 | 6.05e-20 |
+| 3 | 32 | 730 | 2.977e-2 |  | 6512 | 2.37e-4 | 6.66e-16 |
 | 3 | 64 | 1456 | 4.640e-3 | 2.68 | 24729 | 6.44e-5 | 1.92e-17 |
-| 3 | 128 | 2913 | 2.319e-4 | 4.32 | 56337 | 4.96e-7 | 2.97e-19 |
-| 3 | 256 | 5825 | 7.384e-6 | 4.97 | 85656 | 1.61e-7 | 8.32e-21 |
+| 3 | 128 | 2913 | 2.319e-4 | 4.32 | 56337 | 4.96e-7 | 2.96e-19 |
+| 3 | 256 | 5825 | 7.384e-6 | 4.97 | 85656 | 1.61e-7 | 8.36e-21 |
 
 The cells limited are summed over the calls of the limiter (three per
 step), the minima taken over every point the residual evaluates in every
 stage. The other variables converge alike (orders 2.06 to 2.24 at $p = 1$,
 2.50 to 3.11 at $p = 2$, 2.85 to 5.36 at $p = 3$), and the integrals of the
-conserved variables over the box change by at most 5.7e-14 of their value
+conserved variables over the box change by at most 5.6e-14 of their value
 over a run. NVIDIA RTX 4090, `float64`, torch 2.10.
 
 # Sod's Shock Tube and the 1-2-3 Problem (DG, shock capturing, positivity limiter)
@@ -243,7 +243,7 @@ points that decide the next cell means: the quadrature points of the
 residual and the points of a quadrature rule with positive weights. It
 keeps the cell means, so the scheme stays conservative: in the runs below a
 call changed the integral of a conserved variable over a cell by at most
-1.3e-15 of the largest one, and over the strip by at most 4.3e-16.
+1.3e-15 of the largest one, and over the strip by at most 4.2e-16.
 
 With the Rusanov flux, no artificial viscosity, straight triangles and time
 steps up to `limiter.time_step(u)`,
@@ -259,7 +259,8 @@ step with half the time step (no run below needed it).
 From the sharp start every run with the limiter reaches the final time, with
 the density and the pressure positive at every point the residual evaluates
 in every stage. Where the limiter acts, the smallest pressure is its floor,
-$10^{-15}$ to $4 \cdot 10^{-14}$ here. The `L1` errors of the density at
+$2 \cdot 10^{-14}$ to $4 \cdot 10^{-14}$ here ($10^{-15}$ to $8 \cdot 10^{-14}$
+in the 1-2-3 runs below). The `L1` errors of the density at
 $n = 16, 50, 100, 200$, their orders, the cells limited over a run, and what
 the same runs do without the limiter:
 
