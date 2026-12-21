@@ -11,8 +11,7 @@ decide the next cell means, and it rejects a stage value whose cell mean has
 already left the admissible set with an
 :class:`~tensormesh.dg.InadmissibleStateError`.
 
-**Experimental:** not part of the API reference yet; the interface may still
-change.
+**Experimental:** the interface may still change.
 """
 import math
 import numbers
