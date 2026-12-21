@@ -484,6 +484,7 @@ def test_validation_helpers():
         scalar("gamma", 1.0, 1.0)
 
 
+@pytest.mark.filterwarnings("ignore:.*curved cells have a scaled Jacobian:RuntimeWarning")   # random edge nodes: distorted or folded cells
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="needs CUDA")
 @pytest.mark.parametrize("dim,order,family", [(2, 1, "DG"), (2, 2, "DG"), (2, 1, "sorted"), (2, 2, "sorted"),
                                               (3, 1, "DG"), (3, 2, "DG"), (3, 1, "sorted")])
