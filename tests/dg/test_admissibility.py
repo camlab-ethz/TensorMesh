@@ -461,7 +461,8 @@ def test_admissibility_check_memo_minima_and_reset():
 
 
 # catches: a memo that skips the check of the state checked last at another time (a boundary state that depends on
-# t) or on other points (update_points, or the points changed in place), or for a time that requires grad
+# t), on other points (update_points, or the points changed in place) or with other constants of the law (assigned or
+# changed in place), or for a time that requires grad
 def test_the_memo_follows_the_time_and_the_points():
     good, bad = torch.tensor(LEFT, dtype=DT), torch.tensor((1.0, 0.0, 0.0, -1.0), dtype=DT)     # bad: p = -0.4
 
@@ -502,6 +503,22 @@ def test_the_memo_follows_the_time_and_the_points():
     with pytest.raises(InadmissibleStateError) as caught:
         check(0.0, u)
     assert caught.value.report.where == "exterior state"
+
+    V = FunctionSpace(R.fixture("tri"), "DG", 1)
+    law = _PositiveAdvection.from_space(V, [0.6, -0.3], inflow=1.3)
+    u = law.project(lambda x: 1.0 + 0.5 * torch.sin(3 * x[..., 0]))
+    check = AdmissibilityCheck(law)
+    check(0.0, u)
+    law.inflow = -1.0                                              # a constant of the law, assigned
+    with pytest.raises(InadmissibleStateError) as caught:
+        check(0.0, u)
+    assert caught.value.report.where == "exterior state"
+    law.inflow = 1.3
+    check(0.0, u)
+    with torch.no_grad():
+        law.inflow.fill_(-1.0)                                     # and changed in place
+    with pytest.raises(InadmissibleStateError):
+        check(0.0, u)
 
 
 # catches: a hook that detaches, copies or reorders the stage values (the graph of the step changes)

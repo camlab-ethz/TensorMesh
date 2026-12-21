@@ -164,15 +164,17 @@ class AdmissibilityCheck:
     -----
     The state at the start of a step is the new state of the step before,
     checked already: a check of the tensor checked last, unchanged since
-    (the same object and the same in-place version), at the same time and
-    on the same points of the law (``law.evaluator.points``: the same
-    tensor, unchanged, so not after :meth:`~tensormesh.dg.ConservationLaw.update_points`
-    to other points) is skipped, so a step of
-    :class:`~tensormesh.ode.SSPRK3` costs three checks. Never skipped are
-    inference tensors (states or points), which count no in-place changes,
-    and times that require grad. Whatever else the check depends on, the
-    parameters of the law and data of its boundary conditions, is not seen:
-    call :meth:`reset` after changing them between steps. A check needs the
+    (the same object and the same in-place version), at the same time, on
+    the same points of the law (``law.evaluator.points``: the same tensor,
+    unchanged, so not after :meth:`~tensormesh.dg.ConservationLaw.update_points`
+    to other points) and with the same constants of the law (``gamma``,
+    the constants of its boundary conditions: the same objects, tensors
+    unchanged) is skipped, so a step of :class:`~tensormesh.ode.SSPRK3`
+    costs three checks. Never skipped are inference tensors (states, points
+    or constants), which count no in-place changes, and times that require
+    grad. Whatever else the check depends on (the data a boundary function
+    reads, attributes of a subclass) is not seen: call :meth:`reset` after
+    changing it between steps. A check needs the
     values of the state: it reads them to the host once (one
     synchronisation on a GPU; the time of a skipped check is compared on the
     host too), and cannot run inside :func:`torch.func.vmap`
@@ -224,35 +226,80 @@ class AdmissibilityCheck:
         return None
 
     def _memo(self, t, u):
-        """What a check of ``u`` at ``t`` depends on besides the law: ``(state, its version, points, their version,
-        time)``, the tensors as weak references and a time tensor as a detached copy; ``None`` where that cannot be
-        told (inference tensors count no in-place changes; a time that requires grad; a law without points)."""
+        """What a check of ``u`` at ``t`` depends on: ``(state, points, constants, time)``, the tensors as
+        :class:`_Tensor` entries, the constants of the law as :func:`_constants`, a time tensor as a detached copy;
+        ``None`` where that cannot be told (inference tensors count no in-place changes; a time that requires grad;
+        a law without points)."""
         points = getattr(getattr(self.law, "evaluator", None), "points", None)
-        if not isinstance(points, torch.Tensor):
-            return None
-        version, points_version = _version_counter(u), _version_counter(points)
-        if version is None or points_version is None:
+        state, points = _Tensor.of(u), _Tensor.of(points)
+        constants = _constants(self.law)
+        if state is None or points is None or constants is None:
             return None
         if isinstance(t, torch.Tensor):
             if t.requires_grad or _is_functorch(t) or t.numel() != 1:
                 return None
             t = t.detach().clone()                        # a copy: a time changed in place later is another time
-        try:
-            return (weakref.ref(u), version, weakref.ref(points), points_version, t)
-        except TypeError:                                 # a tensor that takes no weak reference
-            return None
+        return (state, points, constants, t)
 
     def __repr__(self) -> str:
         return f"AdmissibilityCheck({type(self.law).__name__}, checks={self.checks})"
 
 
+class _Tensor:
+    """A tensor in a memo: a weak reference and the in-place version; the same entry if the same tensor, unchanged."""
+
+    __slots__ = ("ref", "version")
+
+    def __init__(self, ref, version):
+        self.ref, self.version = ref, version
+
+    @classmethod
+    def of(cls, tensor) -> Optional["_Tensor"]:
+        """The entry of ``tensor``; ``None`` for anything else, an inference tensor (no version counter) or a tensor
+        that takes no weak reference."""
+        if not isinstance(tensor, torch.Tensor):
+            return None
+        version = _version_counter(tensor)
+        if version is None:
+            return None
+        try:
+            return cls(weakref.ref(tensor), version)
+        except TypeError:
+            return None
+
+    def same(self, other) -> bool:
+        tensor = self.ref()
+        return (tensor is not None and isinstance(other, _Tensor) and tensor is other.ref()
+                and self.version == other.version)
+
+
+def _constants(law) -> Optional[tuple]:
+    """The constants of ``law``, of its class (``_CONSTANTS``: ``gamma``, ...) and of its boundary groups, as memo
+    entries: a tensor as a :class:`_Tensor`, anything else (a callable, ``None``) as itself; ``None`` if a tensor
+    counts no in-place changes."""
+    names = tuple(getattr(type(law), "_CONSTANTS", ())) + tuple(getattr(law, "_group_constants", None) or ())
+    entries = []
+    for name in names:
+        value = getattr(law, name, None)
+        if isinstance(value, torch.Tensor):
+            value = _Tensor.of(value)
+            if value is None:
+                return None
+        entries.append(value)
+    return tuple(entries)
+
+
+def _same_constants(a: tuple, b: tuple) -> bool:
+    return len(a) == len(b) and all(x.same(y) if isinstance(x, _Tensor) else x is y for x, y in zip(a, b))
+
+
 def _same_check(last, memo) -> bool:
-    """Whether two memos of :meth:`AdmissibilityCheck._memo` are of the same state, points and time (the time compared
-    last, on the host, only when the rest agrees)."""
-    if last[0]() is not memo[0]() or last[1] != memo[1] or last[2]() is not memo[2]() or last[3] != memo[3]:
+    """Whether two memos of :meth:`AdmissibilityCheck._memo` are of the same state, points, constants and time (the
+    time compared last, on the host, only when the rest agrees)."""
+    if not (last[0].same(memo[0]) and last[1].same(memo[1]) and _same_constants(last[2], memo[2])):
         return False
     try:
-        return _time_value(last[4]) == _time_value(memo[4])
+        return _time_value(last[3]) == _time_value(memo[3])
     except (TypeError, ValueError, RuntimeError):         # a time that cannot be read: no memo
         return False
 
