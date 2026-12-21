@@ -122,8 +122,27 @@ def test_replaced_stage_values_follow_the_shu_osher_form(dt):
     close(euler, (v + dt * f(t0, v)).clamp(min=0.1), what="explicit Euler with a limiter")
 
 
-# catches: the propagation weights of the Shu-Osher form computed wrongly for a scheme given by its own alpha (a
-# two-stage SSP scheme, Heun's method in its convex form u1 = u0 + dt f(u0), u_new = 1/2 u0 + 1/2 (u1 + dt f(u1)))
+# catches: stage values evaluated in the Butcher form plus the changes of the hook (u^(2) = u0 + dt/4 (k0 + k1) + (ũ1 -
+# u1)/4, which adds and subtracts dt k0 / 4) instead of the Shu-Osher form u^(2) = 3/4 u0 + 1/4 (ũ1 + dt k1), in which
+# k0 does not appear: a slope much larger than a state near zero (a vacuum) wipes out its digits (2 % at |dt k0| =
+# 10, all of them at 1e3)
+@pytest.mark.parametrize("slope", [1e2, 1e4])
+def test_a_replaced_stage_keeps_the_digits_of_a_state_near_zero(slope):
+    def f(t, u):                                                     # a large slope at the start of the step only
+        return torch.full_like(u, -slope) if float(t) == 0.0 else torch.zeros_like(u)
+    seen = []
+
+    def floor(t, u, stage):
+        seen.append(float(u))
+        return u.clamp(min=1e-14)
+    out = SSPRK3(f, stage_hook=floor).step(0.0, torch.tensor([1e-14], dtype=DT), 0.1)
+    assert seen[1] < -1.0, "control: the first forward Euler step leaves the set by far"
+    for index, value in ((2, seen[2]), (3, seen[3]), ("the new state", float(out))):
+        assert abs(value - 1e-14) <= 1e-29, f"stage {index}: {value!r}, the Shu-Osher form gives 1e-14"
+
+
+# catches: the Shu-Osher form (beta from the tableau) computed wrongly for a scheme given by its own alpha (a two-stage
+# SSP scheme, Heun's method in its convex form u1 = u0 + dt f(u0), u_new = 1/2 u0 + 1/2 (u1 + dt f(u1)))
 def test_a_custom_shu_osher_form():
     a = torch.tensor([[0.0, 0.0], [1.0, 0.0]], dtype=DT)
     b = torch.tensor([0.5, 0.5], dtype=DT)
