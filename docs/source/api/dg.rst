@@ -305,3 +305,15 @@ scheme of :mod:`tensormesh.ode`, as in the quick start:
 ``SSPRK3(lambda t, u: law.rhs(u, t)).step(t, u, law.time_step(u, t))``.
 
 .. automethod:: tensormesh.dg.ConservationLaw.time_step
+
+
+Distorted curved cells
+----------------------
+
+On curved cells the BR2 viscous terms lose the symmetry and the
+definiteness they have on straight cells, and the step of
+:meth:`ConservationLaw.time_step` can be unstable on strongly distorted
+cells. :attr:`ConservationLaw.scaled_jacobian` measures the distortion of
+every cell, ``min det J / max det J`` (1 on a straight cell, not positive
+on a folded one), and a law with viscous terms on a curved mesh warns once
+when a cell is below :attr:`ConservationLaw.distortion_warning` (0.3).
