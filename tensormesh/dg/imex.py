@@ -38,7 +38,7 @@ class ImplicitDiffusion:
     distance-2 colouring of the cells (no two cells of a colour share a
     neighbour) come from one batched evaluation of the residual, ``nb · C``
     evaluations per colour. ``M - h A`` is factorised by
-    :class:`torch_sla.SparseFactorization` (SuperLU on the CPU, cuDSS on
+    ``torch_sla.SparseFactorization`` (SuperLU on the CPU, cuDSS on
     CUDA) once per value of ``h = a_ii dt``: the built-in schemes have equal
     diagonal entries, so with a fixed ``dt`` one factorisation serves every
     stage and every step. The last ``cache_size`` factorisations are kept.
@@ -53,8 +53,9 @@ class ImplicitDiffusion:
         with such a viscous flux and viscous boundary state. Checked at
         construction: the residual of a random state must match the
         assembled operator.
-    backend : {"auto", "cudss", "scipy"}, optional
-        Keyword-only. The factorisation on a CUDA law: ``"cudss"``, or
+    backend : str, optional
+        Keyword-only, ``"auto"``, ``"cudss"`` or ``"scipy"``. The
+        factorisation on a CUDA law: ``"cudss"``, or
         ``"scipy"`` (SuperLU of a copy on the CPU, the right-hand sides and
         the solutions moved to and from the CPU, differentiably); ``"auto"``
         (default) takes cuDSS when it is installed (``pip install
@@ -92,7 +93,7 @@ class ImplicitDiffusion:
     and the parameters of the law (the diffusion, the boundary data, the
     mesh points): the gradient goes through the residual by automatic
     differentiation and through the solve by the adjoint, one solve with the
-    transposed factors (:class:`torch_sla.SparseFactorization`), not by
+    transposed factors (``torch_sla.SparseFactorization``), not by
     unrolling an iteration. The operator and its factorisations belong to
     the law as it was at construction: a solve after a change of the law's
     parameters, buffers, mesh points, penalty, device or precision raises

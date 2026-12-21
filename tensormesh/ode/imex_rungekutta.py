@@ -90,7 +90,7 @@ class ImplicitExplicitRungeKutta:
 
     Notes
     -----
-    *Stage hooks* (:mod:`tensormesh.ode.stages`). With a stage hook (or an
+    *Stage hooks* (:class:`~tensormesh.ode.Stage`). With a stage hook (or an
     override of :meth:`stage`) the step calls ``stage(t_i, U_i, Stage(i, s,
     t0, dt))`` with every stage value once it is known, after the solve of
     an implicit stage and before ``f_E`` or ``f_I`` is evaluated at it, and
