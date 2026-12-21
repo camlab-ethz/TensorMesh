@@ -1,15 +1,14 @@
-"""Tests of unit 8.0: ``WavePort`` read-out normalised by the discrete mode it launches (em-port-normalisation design,
-draft 1, 2026-12-02; section 7 normative over sections 1 to 6; the test plan of sections 5 and 7.6).
+"""Tests of the ``WavePort`` read-out normalised by the discrete mode it launches.
 
 Every expected value comes from my own references (``_port_norm_reference.py``), never from the port:
 
 * the port's DOFs P, its dense operator T over P, its vector c and analytic norm m from my facet geometry and my
   mapped N1curl basis at the library's facet rule, and m_P = c_F^T T_FF^{-1} c_F by a dense float64 solve on the free
-  DOFs F = P minus the Dirichlet DOFs of my own rim classification (7.3);
+  DOFs F = P minus the Dirichlet DOFs of my own rim classification;
 * an independent second m_P on planar ports from my own 2-D Nedelec basis on the port's triangles (degrees 1 and 2,
   constrained on the edges of the PEC planes), and on 2-D ports the L2 projection onto P_{k-1} on every port edge;
 * a sparse bordered rank-one reference (port terms gamma c_F c_F^T / m_P, solved by SciPy's LU) and the energy
-  identity of 7.1.2 written with my c_F, T_FF and m_P;
+  identity written with my c_F, T_FF and m_P;
 * the analytic S-parameters of the example (``analytic``) and e^{-i beta L};
 * finite differences of the port itself for the gradients.
 
@@ -18,8 +17,8 @@ degree 2 at n = 2, 4 cells along a), side sets port1, port2, pec (and pec_x / pe
 with pec and a natural wall "magnetic"), 2-D parallel plates; frequencies 9, 10 and 11 GHz.
 
 Tolerances: identities to round-off (stated with each check); the measured quantities (rates, the distance to the
-rank-one reference, the plug's error) were measured with my mock of the feature at exactly these sizes (CPU jobs
-4092307 and 4092443; the ``[measure]`` lines print them) and carry a margin of at least 3 unless stated otherwise.
+rank-one reference, the plug's error) were measured with an independent implementation of the feature at exactly these
+sizes (on the CPU; the ``[measure]`` lines print them) and carry a margin of at least 3 unless stated otherwise.
 Every measured quantity is fixed by the discrete system and m_P (the volume matrices, the port operator and source
 are today's), so any correct implementation reproduces it to round-off. The suite runs in about 20 s on one CPU.
 
@@ -68,8 +67,7 @@ def _new_interface():
 
 HAVE_8_0 = _new_interface()
 needs_8_0 = pytest.mark.skipif(
-    not HAVE_8_0, reason="feature not implemented yet: WavePort has no dirichlet= argument and no profile_norm "
-                         "(unit 8.0, em-port-normalisation design)")
+    not HAVE_8_0, reason="feature not implemented yet: WavePort has no dirichlet= argument and no profile_norm")
 needs_cuda = pytest.mark.skipif(not torch.cuda.is_available(), reason="needs CUDA")
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -77,7 +75,7 @@ CASES = [(1, 4), (1, 8), (2, 2), (2, 4)]
 IDS = ["k1-n4", "k1-n8", "k2-n2", "k2-n4"]
 C128 = torch.complex128
 TIGHT = dict(rtol=1e-11, atol=1e-13)
-#: the energy identity of 7.1.2 holds to round-off (measured 3.7e-14 over 27 solves, em-port-power-loss-measurement)
+#: the energy identity holds to round-off (measured 3.7e-14 over 27 solves)
 IDENTITY_ATOL = 1e-11
 
 
@@ -154,12 +152,12 @@ def delta_of(port):
 
 
 # ======================================================================================
-# test 1 (5.1, 7.1.1, 3.1): norm = m_P, profile_norm = m, dirichlet, delta rates
+# norm = m_P, profile_norm = m, dirichlet, delta rates
 # ======================================================================================
-# catches (2.1, 3.1, 7.1.1, 7.2.2, 5.1): a norm that is not c_F^T T_FF^{-1} c_F on F = P minus the PEC rim -- the
-# analytic m (today's norm), the unconstrained projection over all port DOFs P (m_full; planted error 2), the rim
+# catches: a norm that is not c_F^T T_FF^{-1} c_F on F = P minus the PEC rim -- the
+# analytic m (today's norm), the unconstrained projection over all port DOFs P (m_full), the rim
 # not removed; profile_norm that is not m; norm > profile_norm; dirichlet that is not the port's own rim DOFs D & P
-# (a bool [N] on the port's device); a vector zeroed at the Dirichlet DOFs (vector stays c, 6.2); both ports of the
+# (a bool [N] on the port's device); a vector zeroed at the Dirichlet DOFs (vector stays c); both ports of the
 # guide, degrees 1 and 2, against my dense reference with my rim classification and my independent face reference
 @needs_8_0
 @pytest.mark.parametrize("k, n", CASES, ids=IDS)
@@ -198,7 +196,7 @@ def test_norm_is_the_norm_of_the_launched_mode(k, n):
         assert float(ref["c"][D].abs().max()) > 1e-3 * float(ref["c"].abs().max()), "control: c has entries on D"
 
 
-# catches (5.1): delta = 1 - norm / profile_norm that does not fall at rate 2 k between two meshes (a norm of the
+# catches: delta = 1 - norm / profile_norm that does not fall at rate 2 k between two meshes (a norm of the
 # wrong space, the analytic m: delta = 0) or that differs from my independent face reference (degree 1 at n = 4, 8;
 # degree 2 at n = 2, 4; measured: delta 4.93e-2 -> 1.27e-2, rate 1.96; 2.90e-3 -> 1.76e-4, rate 4.05)
 @needs_8_0
@@ -221,10 +219,10 @@ def test_delta_falls_at_rate_2k(k):
 
 
 # ======================================================================================
-# test 2 (5.2, 7.1.2): the power balance of the empty guide
+# the power balance of the empty guide
 # ======================================================================================
-# catches (2.2, 7.1.2, 7.1.3, test 2): an amplitude normalised by anything but m_P (the analytic m: planted error 1),
-# a read-out vector other than c_F, a norm of another space (planted error 2): 1 - |S11|^2 - |S21|^2 from the port's
+# catches: an amplitude normalised by anything but m_P (the analytic m),
+# a read-out vector other than c_F, a norm of another space: 1 - |S11|^2 - |S21|^2 from the port's
 # amplitudes must equal sum_p ||E_t - t_p P_h e_p||^2_T / m_P of my references to round-off, and the amplitudes
 # must equal my t_p; degrees 1 and 2, three frequencies
 @needs_8_0
@@ -254,7 +252,7 @@ def test_power_balance_identity(k, n):
     print("[measure] power identity k=%d n=%d: worst %.2e" % (k, n, worst))
 
 
-# catches (test 2, 7.6): a lost power that does not fall at rate about 4 at degree 1 (with the analytic m it falls
+# catches: a lost power that does not fall at rate about 4 at degree 1 (with the analytic m it falls
 # at rate 2: the control, computed by me from the same solutions); n = 4 and 8, the maximum over the frequencies
 # (measured: 5.00e-3 -> 4.49e-4, rate 3.48, still pre-asymptotic; with m 1.01e-1 -> 2.56e-2, rate 1.97)
 @needs_8_0
@@ -280,9 +278,9 @@ def test_lost_power_falls_at_rate_4_at_degree_1():
 
 
 # ======================================================================================
-# test 3 (5.3, 7.6): S11 against the sparse bordered rank-one reference; 1 - |S21| = O(h^4)
+# S11 against the sparse bordered rank-one reference; 1 - |S21| = O(h^4)
 # ======================================================================================
-# catches (2.2, 7.6 test 3): an S11 biased by delta (the analytic m in amplitude: planted error 1, or a norm of the
+# catches: an S11 biased by delta (the analytic m in amplitude, or a norm of the
 # wrong space) -- the complex S11 of the port's full-trace system read with amplitude must lie within the measured
 # distance of the rank-one reference (port terms gamma c_F c_F^T / m_P, mine): the two differ by the absorption of
 # the non-mode part of the trace, O(h^4). At degree 1 that is far below delta (an S11 biased by delta fails); at
@@ -302,8 +300,8 @@ def test_s11_against_the_rank_one_reference(k, n):
         assert R.rate(coarse, fine) >= 3.0, "degree 2: |S11 - S11_rank-one| rate %.2f" % R.rate(coarse, fine)
 
 
-#: |S11 - S11_rank-one|, maximum over 9, 10, 11 GHz: tolerance, 3 times the value measured with my mock (job
-#: 4092307: 1.52e-3, 1.39e-4 at degree 1, n = 4, 8; 2.26e-3, 1.04e-4 at degree 2, n = 2, 4)
+#: |S11 - S11_rank-one|, maximum over 9, 10, 11 GHz: tolerance, 3 times the value measured with an independent
+#: implementation (1.52e-3, 1.39e-4 at degree 1, n = 4, 8; 2.26e-3, 1.04e-4 at degree 2, n = 2, 4)
 TOL_RANK_ONE = {(1, 4): 5e-3, (1, 8): 4.5e-4, (2, 2): 7e-3, (2, 4): 3.5e-4}
 _RANK_ONE = {}
 
@@ -336,7 +334,7 @@ def rank_one_distance(k, n):
     return _RANK_ONE[k, n]
 
 
-# catches (7.6 test 3): 1 - |S21| of the empty guide that is not O(h^4) at degree 1 -- with the analytic m it is
+# catches: 1 - |S21| of the empty guide that is not O(h^4) at degree 1 -- with the analytic m it is
 # about delta = O(h^2): 1 - |S21| must be below delta / 5 on both meshes (measured 0.058 and 0.019 delta) and fall
 # at rate >= 3 (measured 3.55; n = 4, 8)
 @needs_8_0
@@ -360,13 +358,13 @@ def test_one_minus_s21_is_order_h4_at_degree_1():
 
 
 # ======================================================================================
-# test 4 (5.4, 7.6): the dielectric plug against the example's analytic values
+# the dielectric plug against the example's analytic values
 # ======================================================================================
-# catches (test 4, 7.6): S-parameters of the plug (eps_r = 1.5 in 5 mm < z < 15 mm) off the analytic values by more
+# catches: S-parameters of the plug (eps_r = 1.5 in 5 mm < z < 15 mm) off the analytic values by more
 # than the volume error and a fraction of delta -- the complex error of the read-out with m_P must be at most 5 times
-# the empty guide's phase error |S21 - e^{-i beta L}| on the same mesh plus delta / 4 (measured with my mock, job
-# 4092307: error / phase error 1.88, 1.58 at degree 1, n = 4, 8; 0.85, 1.34 at degree 2, n = 2, 4); at degree 1 also
-# ||S21| - |S21_analytic|| <= delta / 2 (measured 0.36 delta at n = 4 and 8; the analytic m gives 0.81 and 0.79
+# the empty guide's phase error |S21 - e^{-i beta L}| on the same mesh plus delta / 4 (measured with an independent
+# implementation: error / phase error 1.88, 1.58 at degree 1, n = 4, 8; 0.85, 1.34 at degree 2, n = 2, 4); at degree 1
+# also ||S21| - |S21_analytic|| <= delta / 2 (measured 0.36 delta at n = 4 and 8; the analytic m gives 0.81 and 0.79
 # delta: the control. The margins are 1.4 and 1.6 only, but the quantity is fixed by the discrete system, see the
 # module docstring); the example's solve_sweep on the same mesh equals the port pipeline (it reads with port.norm,
 # now m_P)
@@ -416,12 +414,12 @@ def test_plug_against_the_analytic_values(k):
 
 
 # ======================================================================================
-# test 5 (3.2, 7.2, 7.3, 5.5, 7.6): the forms of dirichlet, the inference, the errors
+# the forms of dirichlet, the inference, the errors
 # ======================================================================================
-# catches (7.2.1, 7.2.2, 3.2): a form of dirichlet not honoured -- the Condenser's mask, a side-set name (planted
-# error 3 when combined with the partial selection below), a list and a tuple of names, a partial selection (the
+# catches: a form of dirichlet not honoured -- the Condenser's mask, a side-set name (also
+# in combination with the partial selection below), a list and a tuple of names, a partial selection (the
 # walls x = const only: exact on those rim DOFs), False (no Dirichlet DOFs: m_full), None and the default (the
-# inferred PEC rim); dirichlet that is not D & P (planted error 15: the given mask), not a copy (planted error 11);
+# inferred PEC rim); dirichlet that is not D & P (the given mask), not a copy;
 # degrees 1 and 2
 @needs_8_0
 @pytest.mark.parametrize("k", [1, 2])
@@ -461,9 +459,9 @@ def test_dirichlet_forms_on_a_pec_guide(k):
     close(port.norm, m_P, what="norm after the copy was changed", **TIGHT)
 
 
-# catches (3.2, 7.3, 5.5): a partly Dirichlet rim -- the half guide x in [0, a/2] with PEC on x = 0, y = 0, y = b
+# catches: a partly Dirichlet rim -- the half guide x in [0, a/2] with PEC on x = 0, y = 0, y = b
 # and a natural wall at x = a/2 (where TE10 is tangential: e . t = 1/a): the default must infer exactly the PEC part
-# (marking the natural edges Dirichlet costs O(h): planted error 12, control printed), an explicit mask and the name
+# (marking the natural edges Dirichlet costs O(h), control printed), an explicit mask and the name
 # give the same, False gives m_full; my two references agree; the power balance of the half guide holds to
 # round-off with the port's amplitudes
 @needs_8_0
@@ -515,7 +513,7 @@ def _wall_profile(x):
     return out
 
 
-# catches (3.2, 7.6 test 5, planted error 3): a profile whose tangential part does not vanish on the rim gives no
+# catches: a profile whose tangential part does not vanish on the rim gives no
 # Dirichlet rim by default (m_full), while dirichlet="pec" constrains the whole rim -- the side-set name must not be
 # ignored (falling back to the inference would give m_full); a mask gives the same as the name
 @needs_8_0
@@ -538,7 +536,7 @@ def test_a_profile_with_a_tangential_part_on_the_rim(k):
         close(port.norm, m_P, what="norm with the whole rim constrained (%s)" % label, **TIGHT)
 
 
-# catches (7.3.4, 7.2.4, 7.6 test 5, planted errors 3 and 14): a tensor profile on a 3-D port with rim edges and no
+# catches: a tensor profile on a 3-D port with rim edges and no
 # dirichlet must raise ValueError (no silent fallback); with dirichlet="pec", a mask or False it works and equals
 # the callable's port with the same set
 @needs_8_0
@@ -563,7 +561,7 @@ def test_a_tensor_profile_needs_dirichlet(k):
     close(port.norm, PR.projection(ref)[0], what="tensor profile, dirichlet=False: m_full", **TIGHT)
 
 
-# catches (7.3.2, 7.6, planted error 5): a classification that depends on the normal part of the profile -- the rim
+# catches: a classification that depends on the normal part of the profile -- the rim
 # threshold normalised by max |e| instead of max |n x e|: e and e + s n (s = 1e4 max |e|, the normal of the port)
 # must give the same Dirichlet set and norm; on a full guide with TE10 shifted by 1e-6 a (e . t ~ 3e-6 max |n x e| on
 # the walls x = const: free; 0 on y = const: Dirichlet) and on the half guide (natural wall), both ports
@@ -597,7 +595,7 @@ def test_e_and_e_plus_s_n_classify_alike(case):
         close(pn.norm, m_P, what="norm of e + s n", **TIGHT)
 
 
-# catches (7.3.2, 7.6, planted error 8): eps of the port's dtype only -- a float32 callable on a float64 port (TE10
+# catches: eps of the port's dtype only -- a float32 callable on a float64 port (TE10
 # evaluated in float32: e . t ~ 1e-7 max |n x e| on the wall x = a, above sqrt(eps64) and below sqrt(eps32)) must
 # be classified with eps = max(eps(port), eps(profile)): the whole PEC rim; norm against my dense reference with
 # the float32-rounded values
@@ -621,7 +619,7 @@ def test_a_float32_callable_on_a_float64_port():
     close(port.norm, PR.projection(ref, D32)[0], what="norm, float32 callable", **TIGHT)
 
 
-# catches (3.3, 7.2.1, 7.2.4): the errors of the dirichlet argument and their order -- True, numbers and other types
+# catches: the errors of the dirichlet argument and their order -- True, numbers and other types
 # (TypeError), an unknown side set alone or in a sequence (KeyError), a boolean mask of the wrong shape and a facet
 # mask (ValueError), an integer or floating tensor (facet ids: TypeError or ValueError), a mask that covers every port
 # DOF (F empty: ValueError); the profile is checked before the argument (a complex or wrong-shape tensor profile with
@@ -667,11 +665,11 @@ def test_dirichlet_errors():
         WP(st.vol, "port1", values, dirichlet=1.5)
 
 
-#: 7.1.1: the ValueError of a vanishing m_P names the vanishing projection
+#: the ValueError of a vanishing m_P names the vanishing projection
 VANISHING = r"(?i)vanish|zero"
 
 
-# catches (3.3, 7.1.1, planted error 9): a projection that vanishes must raise ValueError -- TE20 on a box one cell
+# catches: a projection that vanishes must raise ValueError -- TE20 on a box one cell
 # wide (the only free DOF, the diagonal, is orthogonal to TE20 by symmetry: my reference agrees), with the default
 # and with dirichlet="pec", and a tensor profile built by me to be T-orthogonal to every free trace function of a
 # regular guide; the same profiles with dirichlet=False work (m_full > 0)
@@ -716,7 +714,7 @@ def test_a_vanishing_projection_raises():
           **TIGHT)
 
 
-# catches (7.1.1): a T_FF that is not positive definite must raise ValueError -- degree 2 with the one-point facet
+# catches: a T_FF that is not positive definite must raise ValueError -- degree 2 with the one-point facet
 # rule (quadrature_order = 1 < 2 k): my T_FF with that rule is singular (control); with the default rule it works
 @needs_8_0
 def test_a_facet_rule_too_low_for_the_trace_space_raises():
@@ -730,12 +728,12 @@ def test_a_facet_rule_too_low_for_the_trace_space_raises():
     print("[measure] order-1 rule at degree 2: eigenvalues of T_FF %.2e .. %.2e, %d of %d below 1e-12 max" % (
         float(ev.min()), float(ev.max()), int((ev < 1e-12 * ev.max()).sum()), len(ev)))
     assert float(ev.min()) <= 1e-12 * float(ev.max()), "control: T_FF is singular with the one-point rule"
-    with pytest.raises(ValueError, match=r"quadrature[ _]order"):           # 7.1.1: the message names it
+    with pytest.raises(ValueError, match=r"quadrature[ _]order"):           # the message names it
         WP(st.vol, "port1", mode, quadrature_order=1)
     assert float(WP(st.vol, "port1", mode).norm) > 0
 
 
-# catches (7.2.5, 7.3.2): a callable profile evaluated anywhere but at the port's quadrature points and, for the
+# catches: a callable profile evaluated anywhere but at the port's quadrature points and, for the
 # inference, on the rim edges (the inference reading the profile at the facet points only, or on chords of other
 # edges): every point the callable receives is a point of port.x or lies on a rim edge, and every rim edge carries
 # at least 2 k + 2 distinct points inside it; the callable sees arrays [..., 3]
@@ -770,7 +768,7 @@ def test_the_profile_is_evaluated_at_the_port_points_and_on_the_rim_edges(k):
         assert len(distinct) >= 2 * k + 2, "rim edge %d: %d distinct evaluation points" % (r, len(distinct))
 
 
-# catches (7.3.1, 7.6 curved cells, planted error 19): the inference and m_P on tetra10 meshes -- (interior) curved
+# catches (curved cells): the inference and m_P on tetra10 meshes -- (interior) curved
 # interior cells, flat ports: the same Dirichlet set and norm as on the straight mesh and my face reference;
 # (port-in-plane) the port's interior mid-edge nodes moved within the port plane: curved facets, the rim straight
 # on the walls; (rim-bulge) one rim edge on x = 0 bulged into the guide: e . t = O(h) along its curve, so it is free
@@ -828,9 +826,9 @@ def test_tetra10_cells(variant):
 
 
 # ======================================================================================
-# 7.2.3: the set is frozen; update_points all or nothing
+# the set is frozen; update_points all or nothing
 # ======================================================================================
-# catches (7.2.3, planted error 6): update_points that infers the Dirichlet set again -- after a translation by
+# catches: update_points that infers the Dirichlet set again -- after a translation by
 # a / 10 along x the profile no longer vanishes on the walls x = const (my classification at the moved points frees
 # them), yet dirichlet stays and vector, profile_norm and norm are those of my reference at the moved points with
 # the frozen set; explicit forms likewise; back at the original points the original values
@@ -860,7 +858,7 @@ def test_update_points_keeps_the_dirichlet_set(k):
         close(port.norm, torch.tensor(n0, dtype=DT), what="norm back at the original points", **TIGHT)
 
 
-# catches (7.2.3, 3.1, planted error 10): update_points that is not all or nothing -- a profile that fails at the
+# catches: update_points that is not all or nothing -- a profile that fails at the
 # new points (wrong shape), and a profile whose projection vanishes at the new points (TE20 on the box one cell
 # wide after a shift along z) raise, and x, vector, profile_norm, norm, dirichlet and amplitude stay as before
 @needs_8_0
@@ -898,10 +896,10 @@ def test_update_points_is_all_or_nothing(case):
 
 
 # ======================================================================================
-# 7.1.3: the read-out masks the Dirichlet DOFs
+# the read-out masks the Dirichlet DOFs
 # ======================================================================================
-# catches (7.1.3, planted error 7): amplitude that reads with c instead of c_F -- for any E, also with E_D != 0,
-# amplitude(E) = (E_F . c_F) / m_P, without conjugation, batched, real and complex; vector and source keep c (6.2)
+# catches: amplitude that reads with c instead of c_F -- for any E, also with E_D != 0,
+# amplitude(E) = (E_F . c_F) / m_P, without conjugation, batched, real and complex; vector and source keep c
 @needs_8_0
 @pytest.mark.parametrize("k", [1, 2])
 def test_amplitude_reads_with_c_zeroed_on_the_dirichlet_dofs(k):
@@ -927,9 +925,9 @@ def test_amplitude_reads_with_c_zeroed_on_the_dirichlet_dofs(k):
 
 
 # ======================================================================================
-# 7.1.2, 7.6: non-congruent ports, different profiles; reciprocity
+# non-congruent ports, different profiles; reciprocity
 # ======================================================================================
-# catches (7.1.2, 7.6): S-parameters of ports with different m_P (a graded mesh: port2's grid differs from port1's)
+# catches: S-parameters of ports with different m_P (a graded mesh: port2's grid differs from port1's)
 # -- with S_q1 = sqrt(m_P,q / m_P,1) t_q / a_1 (equal beta) the energy identity holds to round-off for a drive at
 # either port, and S12 = S21 to round-off (an amplitude with the analytic m breaks both at the level of
 # delta_1 - delta_2, control)
@@ -977,7 +975,7 @@ def test_non_congruent_ports_power_balance_and_reciprocity(k, n):
     assert abs(1 - abs(S11) ** 2 - abs(S21) ** 2 - rhs) <= IDENTITY_ATOL
 
 
-# catches (2.3, 7.1.2): S-parameters that depend on the scale or the sign convention of a profile -- port2 with
+# catches: S-parameters that depend on the scale or the sign convention of a profile -- port2 with
 # -2.5 e: norm and profile_norm scale by 6.25, the Dirichlet set and the operator stay, and S21 by the general formula
 # changes sign only
 @needs_8_0
@@ -997,7 +995,7 @@ def test_the_s_parameters_do_not_depend_on_the_scale_of_a_profile():
 
 
 # ======================================================================================
-# 7.3.1, 7.6: 2-D ports
+# 2-D ports
 # ======================================================================================
 def _tm1(width):
     def e(x):
@@ -1007,7 +1005,7 @@ def _tm1(width):
     return e
 
 
-# catches (7.3.1, 7.6): 2-D ports -- no rim (the port's DOFs are on its edges only): dirichlet empty by default and
+# catches: 2-D ports -- no rim (the port's DOFs are on its edges only): dirichlet empty by default and
 # with "pec" or the Condenser's mask; norm = the L2 projection of n x e onto P_{k-1} on every port edge (my line
 # reference) for the TM1 profile cos(pi y / w) of a parallel-plate guide; an explicit mask is honoured (the DOFs
 # of one port edge: that edge drops out); a mask of every port DOF raises; a tensor profile needs no dirichlet; the
@@ -1060,9 +1058,9 @@ def test_2d_ports(k):
 
 
 # ======================================================================================
-# 7.4, 7.6: float32, multi-field assemblers
+# float32, multi-field assemblers
 # ======================================================================================
-# catches (7.4, 7.6): a float32 port -- norm and profile_norm in float32 (the face solve in float64, cast), equal to
+# catches: a float32 port -- norm and profile_norm in float32 (the face solve in float64, cast), equal to
 # the float64 port's to float32 accuracy; the same Dirichlet set (eps32 threshold); amplitude in the promoted dtype
 @needs_8_0
 @pytest.mark.parametrize("k", [1, 2])
@@ -1088,7 +1086,7 @@ def test_a_float32_port(k):
     assert p32.amplitude(E.to(torch.complex64)).dtype == torch.complex64
 
 
-# catches (7.2.1, 7.2.2, 7.6): a port on an assembler with two fields (a Lagrange field first, so the port's field
+# catches: a port on an assembler with two fields (a Lagrange field first, so the port's field
 # sits at an offset) and a global mask that also marks DOFs of the other field: dirichlet = D & P of the port's
 # field only, norm, profile_norm and amplitude equal to the single-field port's; the name form too
 @needs_8_0
@@ -1117,9 +1115,9 @@ def test_a_port_on_a_multi_field_assembler(k):
 
 
 # ======================================================================================
-# 2.4, 7.4: gradients; a first use under inference_mode
+# gradients; a first use under inference_mode
 # ======================================================================================
-# catches (2.4, 7.4, test 6, planted errors 4 and 6): norm and amplitude(E) not differentiable in the points or with
+# catches: norm and amplitude(E) not differentiable in the points or with
 # a wrong gradient -- T_FF detached in m_P (the term -u^T dT u is a sizeable part of the derivative: control), the
 # Dirichlet set inferred again at perturbed points (the norm jumps) -- against central differences of the port
 # itself (update_points at p +- h d, h = 1e-7 m), on PEC guides (a non-empty inferred rim), degrees 1 and 2
@@ -1209,7 +1207,7 @@ def _run_script(mode):
     return json.loads(lines[-1][len("RESULT "):])
 
 
-# catches (7.6, planted error 20): state of the new code poisoned by a first use under torch.inference_mode -- in a
+# catches: state of the new code poisoned by a first use under torch.inference_mode -- in a
 # fresh process the first port of the process is built and read under inference mode (its own cached tensors and
 # any process-wide caches created there); afterwards (1) that same port and (2) a port on new objects built outside
 # inference mode are differentiated in the points: update_points with points that require grad must not raise, and
@@ -1231,11 +1229,11 @@ def test_first_use_under_inference_mode_then_autograd():
 
 
 # ======================================================================================
-# test 7 (5.7, 7.6 test 7): CUDA
+# CUDA
 # ======================================================================================
-# catches (5.7, 7.6 test 7, 7.2.1, planted error 16): a CUDA port whose vector, norm, profile_norm, dirichlet or
+# catches: a CUDA port whose vector, norm, profile_norm, dirichlet or
 # amplitude differ from the CPU port's or are not on CUDA; a CPU mask on a CUDA port (moved to the port's device);
-# test 1 (norm = my m_P) and test 2 (the energy identity, the system solved on the CPU, the amplitudes on CUDA)
+# norm = my m_P and the energy identity (the system solved on the CPU, the amplitudes on CUDA)
 @needs_cuda
 @needs_8_0                                  # applied first: without the feature, its reason is the one reported
 @pytest.mark.parametrize("k", [1, 2])

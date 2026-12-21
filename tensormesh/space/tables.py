@@ -15,7 +15,7 @@ facet evaluator share one implementation:
   Jacobians built from them (:func:`jacobian`, :func:`geometry`);
 * the lowest order of positive weights at or above a given order
   (:func:`positive_order`), from which the default quadrature orders follow;
-* the physical maps of section 3.2 of the design (:func:`push_value`,
+* the identity and the covariant and contravariant Piola maps (:func:`push_value`,
   :func:`push_derivative`) and their transposes (:func:`pull_value`,
   :func:`pull_derivative`).
 
@@ -28,8 +28,8 @@ map of the reference simplex onto itself with ``σ_K(v̂_a) = v̂_{p[a]}`` and
 :func:`perms` and :func:`embeds`, in the order of :mod:`itertools`.
 
 Layouts. ``Jt[..., i, j] = ∂x_j / ∂ξ_i`` is the Jacobian in the layout of
-:attr:`tensormesh.Transformation.jacobian`, the transpose of the
-``J[i, j] = ∂x_i / ∂ξ_j`` of the design; ``K = J^{-T}`` and ``det = det J``
+:attr:`tensormesh.Transformation.jacobian`, the transpose of
+``J[i, j] = ∂x_i / ∂ξ_j``; ``K = J^{-T}`` and ``det = det J``
 (signed). A table of a vector-valued family has the vector index last.
 
 **Experimental:** the module is not part of the API reference yet and may
@@ -54,7 +54,7 @@ FLOAT64 = torch.float64
 CPU = torch.device("cpu")
 FRAMES = ("sorted", "mesh")
 MAPPINGS = ("identity", "covariant", "contravariant")
-#: the derivative that goes with each mapping (the only combinations of section 3.2)
+#: the derivative that goes with each mapping (the only combinations the maps support)
 DERIVATIVES = {"identity": "grad", "covariant": "curl", "contravariant": "div"}
 
 
@@ -221,7 +221,7 @@ def fold_sorted(space, value: torch.Tensor, deriv: torch.Tensor,
                 p: Sequence[int]) -> Tuple[torch.Tensor, torch.Tensor]:
     r"""Fold ``Dσ`` of the permutation ``p`` into raw sorted-frame tables.
 
-    With ``η = σ^{-1}(ξ)`` the tables of section 3.2 are
+    With ``η = σ^{-1}(ξ)`` the folded tables are
 
     ========================  =====================================  ========================================
     mapping                   value                                  derivative

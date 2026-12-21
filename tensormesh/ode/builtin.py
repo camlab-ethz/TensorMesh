@@ -46,9 +46,9 @@ class ExplicitEuler(ExplicitRungeKutta):
 
     Parameters
     ----------
-    f : callable, optional
+    f : Callable, optional
         The right-hand side ``f(t, u)``, as in :class:`SSPRK3`.
-    stage_hook : callable or sequence of callables, optional
+    stage_hook : Callable or sequence of Callable, optional
         Keyword-only: a stage hook (see
         :class:`~tensormesh.ode.ExplicitRungeKutta`), called with ``u`` and
         with the new state.
@@ -114,11 +114,11 @@ class SSPRK3(ExplicitRungeKutta):
 
     Parameters
     ----------
-    f : callable, optional
+    f : collections.abc.Callable, optional
         The right-hand side ``f(t, u)``; :meth:`forward` returns it. Without
         it, override :meth:`forward` in a subclass (a subclass that does
         ignores ``f``); with neither, :meth:`forward` returns ``u``.
-    stage_hook : callable or sequence of callables, optional
+    stage_hook : Callable or sequence of Callable, optional
         Keyword-only: a stage hook ``hook(t, u, stage)`` (see
         :class:`~tensormesh.ode.ExplicitRungeKutta`), called with ``u``, the
         two inner stage values and the new state.
@@ -186,9 +186,9 @@ class RK4(ExplicitRungeKutta):
 
     Parameters
     ----------
-    f : callable, optional
+    f : collections.abc.Callable, optional
         The right-hand side ``f(t, u)``, as in :class:`SSPRK3`.
-    stage_hook : callable or sequence of callables, optional
+    stage_hook : Callable or sequence of Callable, optional
         Keyword-only: a stage hook (see
         :class:`~tensormesh.ode.ExplicitRungeKutta`).
 

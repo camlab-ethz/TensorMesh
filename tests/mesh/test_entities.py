@@ -1,8 +1,6 @@
 """Tests of ``MeshEntities`` / ``mesh.entities``.
 
-Specification: section 3.1 of the foundation design (draft 5), and tests 1-5 of its
-section 6 (the "Topology" group), restricted to what ``MeshEntities`` alone provides.
-The tests were written from the specification only. Every expected value is computed
+The tests cover what ``MeshEntities`` alone provides. Every expected value is computed
 here by brute force -- plain Python loops over the cells and the local entity tables
 ``Triangle.edge``, ``Tetrahedron.edge`` and ``Tetrahedron.face``, with sets, dicts and
 ``itertools`` -- or written out by hand for two tiny meshes. No expected value comes
@@ -72,12 +70,12 @@ needs_entities = pytest.mark.skipif(
 
 
 def perms(D):
-    """``PERMS`` of the design: permutations of the D + 1 cell vertices, lexicographic."""
+    """``PERMS``: permutations of the D + 1 cell vertices, lexicographic."""
     return list(itertools.permutations(range(D + 1)))
 
 
 def embeds(D):
-    """``EMBEDS`` of the design: ordered choices of D of the D + 1 vertices, lexicographic."""
+    """``EMBEDS``: ordered choices of D of the D + 1 vertices, lexicographic."""
     return list(itertools.permutations(range(D + 1), D))
 
 
@@ -93,7 +91,7 @@ ONLY_3D = ["faces", "cell_faces", "face_edges"]
 # brute-force reference
 # ======================================================================================
 class Reference:
-    """Every array of section 3.1, by brute force from the corner vertex ids alone.
+    """Every array of ``MeshEntities``, by brute force from the corner vertex ids alone.
 
     ``corners``: per cell, the mesh point ids of its corner vertices in the cell's own
     (mesh) local order. ``side_sets``: ``{name: {element_type: [[cell, local facet]]}}``.
@@ -318,7 +316,7 @@ def _torch_save_load(obj):
     return torch.load(buffer, weights_only=False)
 
 
-# ways of copying a mesh that section 3.1 requires to work once its entities are built
+# ways of copying a mesh that must work once its entities are built
 COPIERS = {
     "pickle": lambda obj: pickle.loads(pickle.dumps(obj)),
     "torch-save": _torch_save_load,
@@ -868,7 +866,7 @@ def empty_mesh(name):
     return mesh
 
 
-# connectivity the specification declares invalid (ValueError on first access)
+# connectivity that is invalid (ValueError on first access)
 _P2 = np.array([[0, 0], [1, 0], [0, 1], [1, 1], [2, 0], [2, 1]], dtype=float)
 _P3 = np.array([[0, 0, 0], [1, 0, 0], [0, 1, 0], [0, 0, 1], [1, 1, 1], [-1, -1, -1]], dtype=float)
 INVALID = {
@@ -997,7 +995,7 @@ def test_reference_tiny_matches_hand_written(name):
 
 
 # catches: a misreading of PERMS / EMBEDS, or element tables that no longer follow the
-# opposite-vertex convention that the specification and the brute force rely on, or a
+# opposite-vertex convention that MeshEntities and the brute force rely on, or a
 # side-set facet numbering that is not the one of Element.edge / Element.face
 def test_reference_conventions():
     for D in (2, 3):
@@ -1230,7 +1228,7 @@ def test_reference_vertex_ids_near_the_top_of_a_large_point_range():
 
 
 # ======================================================================================
-# MeshEntities: the module (section 3.1, first paragraph; test 5)
+# MeshEntities: the module
 # ======================================================================================
 # catches: a missing export or module path, a top-level export, a property that rebuilds
 # on every access, entities kept outside the mesh's module tree (the sharing rule: it is a
@@ -1429,7 +1427,7 @@ def test_entities_survive_hand_over_to_a_spawned_process(name, via):
     assert_methods(mesh.entities, ref, names)      # the parent's entities are unaffected
 
 
-# catches: a strong back-reference (the specification asks for a weak one), which keeps
+# catches: a strong back-reference (it must be a weak one), which keeps
 # every mesh alive as long as its entities are referenced
 @needs_entities
 def test_entities_do_not_keep_the_mesh_alive():
@@ -1535,7 +1533,7 @@ def test_invalid_connectivity_raises(kind):
 
 
 # ======================================================================================
-# MeshEntities: the arrays (tests 2 and 3)
+# MeshEntities: the arrays
 # ======================================================================================
 # catches: any deviation from the hand-derived arrays of the two tiny meshes, including
 # facet_ids (order kept, repeats kept) and side_set_facets (unique, ascending, empty
@@ -1700,7 +1698,7 @@ def test_interior_and_boundary_facets(name):
     assert_array(case.mesh.entities, case.ref, "boundary_facets")
 
 
-# catches: violations of the rules of section 3.1 stated without the brute force: two
+# catches: violations of the rules of MeshEntities stated without the brute force: two
 # cells on every interior facet with minus < plus, one cell and -1 in every plus column
 # on the boundary, each side's local facet being that facet, in-range encodings, and in
 # 2-D the identities edge_cell = facet_cells[:, 0], edge_local = facet_local[:, 0]
@@ -1737,7 +1735,7 @@ def test_facet_side_rules(name):
 
 
 # catches: a boundary facet set that disagrees with tensormesh.assemble.topology's
-# incidence test (test 2)
+# incidence test
 @needs_entities
 @pytest.mark.parametrize("name", ALL)
 def test_boundary_facets_match_boundary_facet_mask(name):
@@ -1750,7 +1748,7 @@ def test_boundary_facets_match_boundary_facet_mask(name):
     assert ent.boundary_facets.tolist() == expected
 
 
-# catches: missing or duplicated vertices / edges / faces (test 1), including a domain
+# catches: missing or duplicated vertices / edges / faces, including a domain
 # with a hole (annulus: 0) and a cube with a cavity (2)
 @needs_entities
 @pytest.mark.parametrize("name", ALL)
@@ -1897,7 +1895,7 @@ def test_side_set_facets(name):
 
 
 # ======================================================================================
-# MeshEntities: invariance (test 4)
+# MeshEntities: invariance
 # ======================================================================================
 # catches: entity ids that depend on the cell order or on the local vertex order (edges
 # and faces must be identical; cell-indexed arrays must follow the renumbering), a minus

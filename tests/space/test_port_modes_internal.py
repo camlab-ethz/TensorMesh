@@ -1,10 +1,10 @@
-"""Tests of the numerical port modes of unit 8b: ``port_modes``, ``PortModes``, ``MultiModeWavePort`` on them and
+"""Tests of the numerical port modes: ``port_modes``, ``PortModes``, ``MultiModeWavePort`` on them and
 ``PortSystem`` with per-port corner blocks.
 
 Small connectivity-built guides (``structured_box``, and criss-cross cross-sections extruded into tetrahedra for
 D4-symmetric ports with exactly degenerate modes), float64 on the CPU. References: the analytic admittances of
-``TE`` / ``TM`` / ``TEM`` modes (exact for the Rayleigh admittances of the discrete modes), the 8a port with analytic
-profiles, dense Schur complements of the bordered matrix, and finite differences for the gradients.
+``TE`` / ``TM`` / ``TEM`` modes (exact for the Rayleigh admittances of the discrete modes), the multi-mode port
+with analytic profiles, dense Schur complements of the bordered matrix, and finite differences for the gradients.
 """
 import itertools
 import math
@@ -217,7 +217,7 @@ def test_lossy_and_complex_dtype_lossless():
     lossy = port_modes(mesh, "zmin", K0, eps=torch.where(centroids(mesh)[:, 1] < b / 2, 4.0 - 0.5j, 1.0 + 0j),
                        n_modes=3)
     assert bool((lossy.beta.imag < 0).all()) and bool((lossy.beta.real > 0).all())
-    assert bool(lossy.propagating.all())                                 # Re β² > 0 (§18.5)
+    assert bool(lossy.propagating.all())                                 # Re β² > 0
     assert biorthogonality(lossy) <= 1e-12
     assert lossy.profile(0).is_complex()
 
@@ -238,7 +238,7 @@ def test_d4_square_cluster_is_diagonalised():
 
 def test_lossless_cluster_in_a_complex_dtype_takes_the_real_path():
     """A cluster of real modes of lossless materials given in a complex dtype (eps = 1 + 0j) takes a real basis
-    of span(Re U, Im U) and the real cluster pencil (§19.1): real, power-normalised modes, a unitary S (Takagi's
+    of span(Re U, Im U) and the real cluster pencil: real, power-normalised modes, a unitary S (Takagi's
     complex basis gave 1.1e-5)."""
     a, L = 0.02, 0.012
     mesh = prism(*criss_cross(4, 4, a, a), L, nz=6)
@@ -264,8 +264,8 @@ def test_lossless_cluster_in_a_complex_dtype_takes_the_real_path():
 
 
 def test_te_tm_cluster_in_a_complex_dtype_is_separated():
-    """The tuned rectangle of the verifier (TE20 and TM11 coincide) with eps = 1 + 0j: the real cluster path keeps
-    TE and TM apart (Takagi alone mixed them: Gemini's finding 2)."""
+    """The tuned rectangle (TE20 and TM11 coincide) with eps = 1 + 0j: the real cluster path keeps
+    TE and TM apart (Takagi alone mixed them)."""
     from ._port_modes_reference import k0_of, layer_mesh
     from .test_port_modes import TE_TM_B
     mesh = layer_mesh(0.02, TE_TM_B, 6, 3)
@@ -283,7 +283,7 @@ def test_te_tm_cluster_in_a_complex_dtype_is_separated():
 
 
 def test_nearly_degenerate_modes_use_the_whole_h():
-    """a = 2b at degree 2: TE20/TE01 split by ~1e-7, reported by biorthogonality; the port stays exact (§18.1)."""
+    """a = 2b at degree 2: TE20/TE01 split by ~1e-7, reported by biorthogonality; the port stays exact."""
     a, b, L = 0.02, 0.01, 0.015
     mesh = guide(a, b, L, (6, 3, 3))
     modes = port_modes(mesh, "zmin", K0, n_modes=6, degree=2)
@@ -378,9 +378,9 @@ def test_listing_extends_over_clusters_and_conjugate_pairs():
 
 
 def test_conjugate_pairs_near_the_real_axis_stay_pairs():
-    """Gemini's finding 5: a conjugate pair with 1e-10 < |Im β²| / scale <= 5e-9 (within the cluster tolerance of
+    """A conjugate pair with 1e-10 < |Im β²| / scale <= 5e-9 (within the cluster tolerance of
     each other) stays a pair of complex modes, never a real cluster; a double eigenvalue that LAPACK splits into a
-    nearly real pair still is one. A cluster of a complex matrix is real for lossless materials only (§19.1)."""
+    nearly real pair still is one. A cluster of a complex matrix is real for lossless materials only."""
     pair = _Spectrum(-np.array([1.0 + 2e-9j, 1.0 - 2e-9j]), True, 1.0, 2)
     assert pair.is_real.tolist() == [False, False]
     assert sorted(map(tuple, pair.units)) == [(0,), (1,)]
@@ -397,8 +397,8 @@ def test_conjugate_pairs_near_the_real_axis_stay_pairs():
 
 
 def test_lossy_modes_in_one_half_plane_cluster():
-    """Gemini's second round, finding 2: for lossy materials REAL_RTOL no longer cuts through modes below the real
-    axis (job 4096440, before the fix: TE10/TE01 of a square at Im β² = −0.73e-10 and −1.10e-10 k0², 3.8e-11 k0²
+    """For lossy materials REAL_RTOL does not cut through modes below the real
+    axis (before the fix: TE10/TE01 of a square at Im β² = −0.73e-10 and −1.10e-10 k0², 3.8e-11 k0²
     apart, were split, n_modes = 1 cut them, and gradients were not refused). Real materials keep the side rule."""
     lossy = _Spectrum(-np.array([0.5 - 0.9e-10j, 0.5 - 1.1e-10j]), False, 1.0, 1, lossless=False)
     assert lossy.is_real.tolist() == [True, False]
@@ -419,9 +419,9 @@ def test_lossy_modes_in_one_half_plane_cluster():
 
 
 def test_real_span_refuses_a_defective_cluster():
-    """Gemini's second round, finding 1: in a complex dtype the orthonormal basis of span(Re V, Im V) hid nearly
-    dependent eigenvectors (an exceptional point); V itself is now checked as the real path checks its basis. Job
-    4096440, before the fix: V = [u, u e^{0.7i}] passed, and the normal form below gave x = [1, ∓1] / √2 with eigen-
+    """In a complex dtype the orthonormal basis of span(Re V, Im V) hid nearly
+    dependent eigenvectors (an exceptional point); V itself is now checked as the real path checks its basis.
+    Before the fix: V = [u, u e^{0.7i}] passed, and the normal form below gave x = [1, ∓1] / √2 with eigen-
     residuals of 71 % in a complex dtype, while the real dtype raised."""
     from tensormesh.space.port_modes import _diagonalise, _real_span, _ritz
     u = np.random.default_rng(0).standard_normal((6, 1))
@@ -451,10 +451,10 @@ def test_real_span_refuses_a_defective_cluster():
 
 
 def test_power_decides_the_backward_flip_of_a_complex_cluster(monkeypatch):
-    """Gemini's second round, finding 3: the backward-wave flip of a nearly real mode follows the power Im x_kᴴ r_k,
+    """The backward-wave flip of a nearly real mode follows the power Im x_kᴴ r_k,
     which the complex scaling of x_k by its largest DOF leaves alone, not Im N_k = Im x_kᵀ r_k, which it rotates. The
-    verifier's TE20/TM11 cluster with a tiny loss (eps = 1 − 1e-11j: a Takagi cluster on the forward branch), its
-    Takagi basis turned by a complex orthogonal Q(z), as valid a basis as LAPACK's. Job 4096443, before the fix:
+    tuned TE20/TM11 cluster with a tiny loss (eps = 1 − 1e-11j: a Takagi cluster on the forward branch), its
+    Takagi basis turned by a complex orthogonal Q(z), as valid a basis as LAPACK's. Before the fix:
     mode 4 came out as β = −550.0 + 3.6e-9i (growing, its power −5.0e3) for z = 0.1 + 2i and z = 1.4 + 2i."""
     import importlib
     from ._port_modes_reference import k0_of, layer_mesh
@@ -552,7 +552,7 @@ def test_backward_waves_and_complex_clusters():
     # Round-off of the cluster diagonalisations near degeneracies; it depends on the BLAS summation
     # order (1.28e-12 with one thread per worker on the CI runners), far below the 1e-8 cluster rule.
     assert biorthogonality(backward) <= 1e-10 and biorthogonality(complex_) <= 1e-10
-    for modes in (backward, complex_):                                    # §19.4: real materials, real β² > 0
+    for modes in (backward, complex_):                                    # real materials, real β² > 0
         b2 = modes.beta ** 2
         expected = (b2.real > 0) & (b2.imag.abs() <= 1e-10 * torch.clamp(b2.abs(), min=modes.k0 ** 2))
         assert modes.propagating.tolist() == expected.tolist()
@@ -582,7 +582,7 @@ def test_port_modes_errors():
 
 
 def test_cutoff_and_defective_clusters_raise_value_error(monkeypatch):
-    """Gemini's finding 8: an exact cut-off (λ = 0) and a defective real cluster raise ValueError, not NumPy's
+    """An exact cut-off (λ = 0) and a defective real cluster raise ValueError, not NumPy's
     LinAlgError (from the inverses of the eigenvalue blocks and the Cholesky factor of the cluster's Gram matrix)."""
     from tensormesh.space.port_modes import _diagonalise, _inverse, _Pencil, _ritz
     for singular in (np.zeros((1, 1)), np.diag([2.0, 0.0])):
@@ -612,8 +612,8 @@ def test_cutoff_and_defective_clusters_raise_value_error(monkeypatch):
 
 
 def test_trace_check_allows_the_planarity_defect():
-    """§19.2: a port planar to 1e-10 (one vertex 2e-12 off a 2 cm port) passes the trace check, whose tolerance is
-    max(1e-12, 100 δ); its facets are tilted by about 1e-9 (Gemini's finding 4: a RuntimeError at 1e-12)."""
+    """A port planar to 1e-10 (one vertex 2e-12 off a 2 cm port) passes the trace check, whose tolerance is
+    max(1e-12, 100 δ); its facets are tilted by about 1e-9 (a tolerance of 1e-12 raised RuntimeError)."""
     flat = structured_box((0, 0, 0), (0.02, 0.01, 0.004), cells=(8, 4, 1))
     tilted = structured_box((0, 0, 0), (0.02, 0.01, 0.004), cells=(8, 4, 1))
     p = tilted.points
@@ -705,15 +705,22 @@ def test_gradient_points_in_plane_and_normal_shift():
         mesh.points = p0
 
 
-def test_gradient_backward_is_single():
+def test_gradient_backward_is_differentiable():
+    # the backward of the eigenpairs is itself differentiable: d2 beta / d k0^2 by a double backward equals central
+    # finite differences of the gradient (it raised "differentiable once" before)
     mesh = guide(0.02, 0.01, 0.004, (4, 2, 1))
-    k0 = torch.tensor(K0, dtype=torch.float64, requires_grad=True)
-    beta = port_modes(mesh, "zmin", k0, n_modes=1).beta[0].real
-    (g,) = torch.autograd.grad(beta, k0, create_graph=False)
-    assert math.isfinite(float(g))
-    beta = port_modes(mesh, "zmin", k0, n_modes=1).beta[0].real
-    with pytest.raises(RuntimeError, match="differentiable once"):
-        torch.autograd.grad(beta, k0, create_graph=True)
+
+    def gradient(value, create_graph):
+        k0 = torch.tensor(value, dtype=torch.float64, requires_grad=True)
+        beta = port_modes(mesh, "zmin", k0, n_modes=1).beta[0].real
+        (g,) = torch.autograd.grad(beta, k0, create_graph=create_graph)
+        return k0, g
+    k0, g = gradient(K0, True)
+    (second,) = torch.autograd.grad(g, k0)
+    h = 1e-5 * K0
+    fd = (float(gradient(K0 + h, False)[1]) - float(gradient(K0 - h, False)[1])) / (2 * h)
+    assert math.isfinite(float(second)) and float(second) < 0          # beta = sqrt(k0^2 - kc^2): concave in k0
+    assert float(second) == pytest.approx(fd, rel=1e-6)
 
 
 # ---------------------------------------------------------------------------------------------
@@ -870,12 +877,12 @@ def test_numerical_port_errors():
         analytic.set_modes(modes)
     with pytest.raises(TypeError):
         MultiModeWavePort(vol, "zmin", modes).set_modes(rectangular_modes((0, 0, 0), (a, 0, 0), (0, b, 0), 3))
-    with pytest.raises(TypeError):                                        # 8a unchanged: eps=None is refused
+    with pytest.raises(TypeError):                                        # analytic modes: eps=None is refused
         MultiModeWavePort(vol, "zmin", rectangular_modes((0, 0, 0), (a, 0, 0), (0, b, 0), 2), eps=None)
 
 
 def test_first_refuses_mode_0_in_a_cluster():
-    """§19.3: remainder="first" with mode 0 in a degenerate cluster (an arbitrary basis) raises ValueError, at
+    """remainder="first" with mode 0 in a degenerate cluster (an arbitrary basis) raises ValueError, at
     construction and in set_modes (which then keeps the port's modes and points); a number is accepted."""
     a = 0.02
     square = prism(*criss_cross(4, 4, a, a), 0.004)
@@ -899,7 +906,7 @@ def test_first_refuses_mode_0_in_a_cluster():
 
 
 def test_corner_congruence_gives_the_same_s(monkeypatch):
-    """Gemini's finding 6: the optional congruence of the 2K corner (CORNER_CONGRUENCE) runs and leaves S as it is."""
+    """The optional congruence of the 2K corner (CORNER_CONGRUENCE) runs and leaves S as it is."""
     a, b, L = 0.02, 0.01, 0.02
     mesh = guide(a, b, L, (8, 4, 4))
     eps = lower_half(mesh, b, 4.0)
@@ -1052,9 +1059,9 @@ def test_numerical_port_on_a_field_at_an_offset():
 
 
 def test_set_modes_under_inference_mode_keeps_ordinary_points():
-    """Gemini's finding 7, measured in job 4096191: set_modes under torch.inference_mode() that converts the points
+    """set_modes under torch.inference_mode() that converts the points
     (a float32 port on float64 modes) left inference points in the port's assembler. Later gradients in k0 were still
-    right there (T_p is assembled outside inference mode), but by §14.2 a port keeps no inference tensor for later
+    right there (T_p is assembled outside inference mode), but a port keeps no inference tensor for later
     calls: the converted points keep the kind of their source, ordinary."""
     a, b = 0.02, 0.01
     mesh = guide(a, b, 0.004, (8, 4, 1))
@@ -1086,7 +1093,7 @@ def direct_solver(cond):
     """A direct solve on any device: cuDSS on CUDA when torch-sla has it, else SciPy on the CPU.
 
     Without cuDSS torch-sla falls back on CUDA to Jacobi-preconditioned BiCGStab, which does not converge on these
-    indefinite complex systems (job 4096191: residuals 4e-5 to 2.5e-2, S off by up to 0.16).
+    indefinite complex systems (measured: residuals 4e-5 to 2.5e-2, S off by up to 0.16).
     """
     from torch_sla.backends import is_cudss_available
 
@@ -1118,7 +1125,7 @@ def test_numerical_port_on_cuda():
         solve = direct_solver(Condenser(system.mask(pec)))
         results.append(system.sparameters(S - K0 ** 2 * M, K0, solve).cpu())
     assert float((results[0] - results[1]).abs().max()) <= 1e-10
-    # modes of a CPU mesh for the CUDA port, set under inference mode: ordinary points on CUDA (Gemini's finding 7)
+    # modes of a CPU mesh for the CUDA port, set under inference mode: ordinary points on CUDA
     cpu_mesh = structured_box((0, 0, 0), (a, b, L), cells=(8, 4, 4))
     with torch.inference_mode():
         ports[0].set_modes(port_modes(cpu_mesh, "zmin", K0, eps=lower_half(cpu_mesh, b, 4.0), n_modes=3))

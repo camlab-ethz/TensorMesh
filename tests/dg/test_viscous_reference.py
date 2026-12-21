@@ -1,11 +1,11 @@
 """Self-tests of my references for the viscous terms (``_viscous_reference.py``); they do not need the feature.
 
 What is checked here is the reference itself, by identities that do not reuse its own construction: the liftings of
-continuous data vanish, the dense BR2 residual of continuous P1 data equals the jump formula of 3.3.1 written without
-liftings, the residual of a global polynomial is the L2 projection of div G, the BR2 operator of G = nu grad u is
-symmetric and negative definite with Dirichlet data, conserves (the sum over the DOFs is the boundary integral), is
-compact; the Navier-Stokes flux from primitive variables matches closed forms (shear, heat conduction) and the wall
-states their definitions; the exact solutions solve their equations.
+continuous data vanish, the dense BR2 residual of continuous P1 data equals the jump formula written without
+liftings (``consistency_rhs``), the residual of a global polynomial is the L2 projection of div G, the BR2 operator
+of G = nu grad u is symmetric and negative definite with Dirichlet data, conserves (the sum over the DOFs is the
+boundary integral), is compact; the Navier-Stokes flux from primitive variables matches closed forms (shear, heat
+conduction) and the wall states their definitions; the exact solutions solve their equations.
 """
 import math
 
@@ -51,7 +51,8 @@ def test_reference_liftings_of_continuous_data_vanish(name):
     close(ref["L"], torch.zeros_like(ref["L"]), rtol=0, atol=1e-12, what="L of continuous data")
 
 
-# the dense residual of continuous P1 data equals sum_f int_f [G . n] {phi_i} (3.3.1 without liftings)
+# the dense residual of continuous P1 data equals sum_f int_f [G . n] {phi_i} (the consistency identity without
+# liftings)
 @pytest.mark.parametrize("name", ["small-tri", "hand2", "small-tet"])
 def test_reference_residual_of_continuous_p1_data(name):
     m = V.hand_mesh(2) if name == "hand2" else R.fixture(name)

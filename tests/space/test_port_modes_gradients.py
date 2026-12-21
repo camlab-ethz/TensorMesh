@@ -1,4 +1,4 @@
-"""Tests of unit 8b, part 3: gradients through ``port_modes`` at simple listed eigenvalues (16.5, 17.1, 17.8),
+"""Tests of numerical port modes, part 3: gradients through ``port_modes`` at simple listed eigenvalues,
 against central finite differences of the feature itself and, where it exists, an analytic derivative.
 
 * simple listed modes of the loaded guide, real eps (d beta / d eps), lossy eps (Re and Im directions, PyTorch's
@@ -15,7 +15,8 @@ against central finite differences of the feature itself and, where it exists, a
 * the profiles in 3-D (profile, admittance_profile) along a rotation, an affine map and an in-plane displacement of a
   turned port (the frame follows the points);
 * k0 as a differentiable 0-d tensor;
-* forward-mode AD (torch.autograd.forward_ad, torch.func.jvp): NotImplementedError.
+* forward-mode AD (torch.autograd.forward_ad) along k0, eps, mu and the points: the tangent equals the reverse-mode
+  gradient contracted with the direction (the other derivative modes: test_port_modes_derivative_modes.py).
 
 Finite differences: central, relative step 1e-5 (truncation ~1e-10, rounding ~1e-9 relative); tolerances 1e-6
 relative unless stated. Skipped with "feature not implemented yet: ..." while ``port_modes`` / ``PortModes`` are
@@ -54,7 +55,7 @@ def _fd(fun, p, h):
 
 @needs_8b
 def test_gradient_of_simple_modes_wrt_a_real_permittivity():
-    # catches (16.5, 17.1): a wrong bordered adjoint (w_k in the bottom row scales d lambda), a missing term
+    # catches: a wrong bordered adjoint (w_k in the bottom row scales d lambda), a missing term
     mesh, _ = C.loaded_layer(2)
 
     def L(p, grad=False):
@@ -71,7 +72,7 @@ def test_gradient_of_simple_modes_wrt_a_real_permittivity():
 @needs_8b
 @pytest.mark.parametrize("eps0", [4.0 - 0.4j, 4.0 + 0.0j])
 def test_gradient_wrt_a_complex_permittivity(eps0):
-    # catches (17.1, 17.8): missing Wirtinger conjugations in the bordered adjoint (wrong sign of the Re or Im part),
+    # catches: missing Wirtinger conjugations in the bordered adjoint (wrong sign of the Re or Im part),
     # snapping to real when eps has a complex dtype (the Im direction lost at eps = 4 + 0j). At the lossless point the
     # loss is differentiable from the passive side only (on the active side Im eps > 0 the branch Im beta <= 0 flips
     # beta), so the Im difference there is one-sided towards Im eps < 0 (second order)
@@ -104,7 +105,7 @@ def test_gradient_wrt_a_complex_permittivity(eps0):
 
 @needs_8b
 def test_gradient_of_scale_dependent_outputs():
-    # catches (17.1): w_k (or anything else) in place of u_k = e_{i*} in the right column of the bordered adjoint,
+    # catches: w_k (or anything else) in place of u_k = e_{i*} in the right column of the bordered adjoint,
     # which changes the gauge of d x_k: invisible in beta and S, visible in the columns and the source
     mesh, _ = C.loaded_layer(2)
     V = C.FS(mesh, "N1curl", 1)
@@ -141,7 +142,7 @@ def _septa_guide():
 
 @needs_8b
 def test_gradient_with_degenerate_unlisted_modes():
-    # catches (16.5, 17.1): a backward that divides by lambda_i - lambda_j over the whole spectrum (torch.linalg.eig's:
+    # catches: a backward that divides by lambda_i - lambda_j over the whole spectrum (torch.linalg.eig's:
     # NaN for exactly degenerate unlisted modes); the derivative of the simple fundamental against the analytic
     # k0^2 / (2 beta) of a homogeneous medium (beta^2 = eps k0^2 - kc^2 exactly, also discretely)
     mesh, septa = _septa_guide()
@@ -166,7 +167,7 @@ def test_gradient_with_degenerate_unlisted_modes():
 
 @needs_8b
 def test_a_listed_cluster_refuses_gradients():
-    # catches (16.5, 17.1): gradients through a listed cluster (undefined at a degeneracy) silently returned
+    # catches: gradients through a listed cluster (undefined at a degeneracy) silently returned
     mesh = C.crisscross_square(4)
     E = mesh.entities.n_cell
     p = torch.tensor(1.5, dtype=DT, requires_grad=True)
@@ -186,7 +187,7 @@ def _fresh_loaded(n, points=None):
 
 @needs_8b
 def test_gradient_wrt_the_points():
-    # catches (16.5): point gradients that miss the geometry of the 2-D forms, a frame (o, Q) that does not move with a
+    # catches: point gradients that miss the geometry of the 2-D forms, a frame (o, Q) that does not move with a
     # rigid normal shift of the port plane (which must not change the modes); the directional derivative along an
     # in-plane displacement of the port's vertices against finite differences
     n = 2
@@ -275,7 +276,7 @@ def test_gradient_of_the_profiles_when_the_port_plane_turns():
 
 @needs_8b
 def test_gradient_wrt_k0():
-    # catches (16.5): k0 entering A_tt and B_zz without its graph
+    # catches: k0 entering A_tt and B_zz without its graph
     mesh, eps = C.loaded_layer(2)
 
     def L(k):
@@ -289,36 +290,40 @@ def test_gradient_wrt_k0():
 
 
 @needs_8b
-def test_forward_mode_raises():
-    # catches: forward-mode AD returned wrong tangents without an error (the tangent of beta None, where reverse mode
-    # gives d Re beta / d k0 = 1.278), and torch.func.jvp failed with "Cannot access data pointer of Tensor that
-    # doesn't have storage"; reverse mode is unchanged
+def test_forward_mode_matches_reverse_mode():
+    # catches: forward-mode AD returning no tangent or a wrong one (the tangent of beta was None, where reverse mode
+    # gives d Re beta / d k0 = 1.278; then NotImplementedError): along k0, eps, mu and an in-plane displacement of the
+    # points, the forward tangent of beta, gamma and the normalised vectors equals the reverse-mode gradient contracted
+    # with the direction (the other derivative modes: test_port_modes_derivative_modes.py)
     import torch.autograd.forward_ad as fwAD
     from tensormesh.mesh import structured_box
 
-    def guide():
-        return structured_box((0, 0, 0), (2, 1, 0.5), cells=(4, 2, 1))
-    E = int(guide().elements().shape[0])
+    mesh = structured_box((0, 0, 0), (2, 1, 0.5), cells=(4, 2, 1))
+    E = int(mesh.elements().shape[0])
     one = torch.ones((), dtype=DT)
-    with fwAD.dual_level():
-        k0 = fwAD.make_dual(2.5 * one, one)
-        eps = fwAD.make_dual(2 * torch.ones(E, dtype=DT), torch.ones(E, dtype=DT))
-        mu = fwAD.make_dual(1.5 * one, one)
-        moved = guide()
-        moved.points = fwAD.make_dual(moved.points.to(DT), torch.ones_like(moved.points, dtype=DT))
-        for mesh, kwargs, named in ((guide(), dict(k0=k0), "k0 carries"), (guide(), dict(eps=eps), "eps carries"),
-                                    (guide(), dict(mu=mu), "mu carries"), (moved, {}, "mesh.points carries"),
-                                    (guide(), dict(k0=k0, eps=eps), "k0 and eps carry")):
-            kwargs.setdefault("k0", 2.5)
-            with pytest.raises(NotImplementedError, match="forward-mode automatic differentiation.*" + named):
-                C.port_modes(mesh, "zmin", kwargs.pop("k0"), n_modes=1, **kwargs)
-        assert torch.equal(C.port_modes(guide(), "zmin", 2.5, n_modes=1).beta, C.port_modes(guide(), "zmin", 2.5,
-                                                                                            n_modes=1).beta)
-    for fun, primal in ((lambda k: C.port_modes(guide(), "zmin", k, n_modes=1).beta.real, 2.5 * one),
-                        (lambda e: C.port_modes(guide(), "zmin", 2.5, eps=e, n_modes=1).beta.real,
-                         2 * torch.ones(E, dtype=DT))):
-        with pytest.raises(NotImplementedError, match="forward-mode"):
-            torch.func.jvp(fun, (primal,), (torch.ones_like(primal),))
-    k = torch.tensor(2.5, dtype=DT, requires_grad=True)
-    C.port_modes(guide(), "zmin", k, n_modes=1).beta[0].real.backward()
-    assert float(k.grad) == pytest.approx(1.27822703377, rel=1e-9)
+    p0 = mesh.points.detach().clone().to(DT)
+    in_plane = torch.stack([torch.sin(3 * p0[:, 1]) * p0[:, 0], torch.cos(2 * p0[:, 0]) * p0[:, 1], 0 * p0[:, 2]], 1)
+    primals = dict(k0=2.5 * one, eps=2 * torch.ones(E, dtype=DT), mu=1.5 * one, points=p0)
+    directions = dict(k0=one, eps=torch.linspace(0.5, 1.5, E, dtype=DT), mu=one, points=in_plane)
+
+    def outputs(name, value):
+        args = dict(k0=2.5, eps=None, mu=None)
+        mesh.points = value if name == "points" else p0
+        try:
+            if name != "points":
+                args[name] = value
+            md = C.port_modes(mesh, "zmin", args.pop("k0"), n_modes=2, **args)
+            return torch.cat([md.beta.real, md.gamma.real, md.gamma.imag, md.vectors[md.free_dofs].real.reshape(-1)])
+        finally:
+            mesh.points = p0
+    for name, primal in primals.items():
+        with fwAD.dual_level():
+            tangent = fwAD.unpack_dual(outputs(name, fwAD.make_dual(primal, directions[name]))).tangent
+        weights = torch.cos(1.1 * torch.arange(tangent.numel(), dtype=DT))
+        value = primal.clone().requires_grad_(True)
+        (grad,) = torch.autograd.grad((weights * outputs(name, value)).sum(), value)
+        reverse, forward = float((grad * directions[name]).sum()), float((weights * tangent).sum())
+        print("[measure] %s: reverse %.12e forward %.12e" % (name, reverse, forward))
+        assert abs(forward - reverse) <= 1e-12 * float((weights.abs() * tangent.abs()).sum())
+        if name == "k0":
+            assert float(tangent[0]) == pytest.approx(1.27822703377, rel=1e-9)

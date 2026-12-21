@@ -1,13 +1,11 @@
-"""Tests of tensormesh.dg on periodic meshes (unit 7a).
+"""Tests of tensormesh.dg on periodic meshes.
 
-Specification: ``periodic-topology-design.md`` (draft 4), sections 2.3 (``law.interior`` contains the
-periodic facets, ``boundary=None`` covers the remaining boundary facets, no boundary group on a fully
-periodic mesh, ``h`` and ``time_step`` unchanged), 2.4 (the example), 3.3 (conservation, free stream,
-convergence) and 4 item 6, with 7.8 (gradients with respect to the points). Written from the specification:
-my own dense residual of linear advection takes the plus side of every periodic facet from the plus cell's
-own nodes at its own canonical embedding (``_periodic_reference.side_geometry``), with my own DG basis
-(``tests/space/_reference.py``); the exact solutions are periodic. Meshes from connectivity, made periodic
-with ``make_periodic``.
+``law.interior`` contains the periodic facets, ``boundary=None`` covers the remaining boundary facets, no
+boundary group on a fully periodic mesh, ``h`` and ``time_step`` unchanged; the example; conservation, free
+stream, convergence and gradients with respect to the points. My own dense residual of linear advection takes
+the plus side of every periodic facet from the plus cell's own nodes at its own canonical embedding
+(``_periodic_reference.side_geometry``), with my own DG basis (``tests/space/_reference.py``); the exact
+solutions are periodic. Meshes from connectivity, made periodic with ``make_periodic``.
 
 While ``tensormesh.Mesh`` has no ``make_periodic`` every test skips with a reason that starts with
 "feature not implemented yet:".
@@ -244,7 +242,7 @@ def test_free_stream(name, p, law_kind):
 
 
 # ======================================================================================
-# convergence (3.3)
+# convergence
 # ======================================================================================
 def _advect(law, u, t_end, cfl=0.3):
     stepper = dg_ode("SSPRK3")(lambda t, u: law.rhs(u, t))
@@ -374,7 +372,7 @@ def test_rhs_gradients_with_respect_to_the_points(name, law_kind):
 
 
 # ======================================================================================
-# the example (2.4)
+# the example
 # ======================================================================================
 def _load_example():
     sys.path.insert(0, str(G.EXAMPLE.parent))
@@ -399,7 +397,7 @@ def test_example_run_periodic(monkeypatch):
     law without boundary group, the vortex as initial state, the wrapped vortex as exact solution; t_end = 0
     gives the projection error, equal to the one of the plain run."""
     module = _load_example()
-    assert "periodic" in inspect.signature(module.run).parameters, "run() has no periodic argument (2.4)"
+    assert "periodic" in inspect.signature(module.run).parameters, "run() has no periodic argument"
     Euler = dg("CompressibleEuler")
     seen = {"project": [], "error": []}
     project0, error0 = Euler.project, Euler.error
@@ -413,7 +411,7 @@ def test_example_run_periodic(monkeypatch):
         return error0(self, u, fn) if quadrature_order is None else error0(self, u, fn, quadrature_order)
     monkeypatch.setattr(Euler, "project", project)
     monkeypatch.setattr(Euler, "error", error)
-    with pytest.raises(ValueError, match=r"three|\b3 cells"):        # 9.2: n = 2 raises the P2 error
+    with pytest.raises(ValueError, match=r"three|\b3 cells"):        # n = 2 raises the P2 error
         module.run(2, 1, t_end=0.0, periodic=True)
     out = module.run(3, 1, t_end=0.0, periodic=True)               # 3 cells across: the smallest valid
     plain = module.run(3, 1, t_end=0.0)

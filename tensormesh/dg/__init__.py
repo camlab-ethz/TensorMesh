@@ -53,8 +53,7 @@ or :class:`tensormesh.ode.RK4`.
 The subpackage is imported explicitly (``import tensormesh.dg``); it is not
 part of the top-level namespace.
 
-**Experimental:** not part of the API reference yet; the interface may still
-change.
+**Experimental:** the interface may still change.
 """
 from .shock import ArtificialViscosity
 from .admissibility import AdmissibilityCheck, AdmissibilityReport, InadmissibleStateError
