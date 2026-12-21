@@ -56,14 +56,15 @@ Assembly
     :members:
     :inherited-members: Module
     :special-members: __init__, __call__, __post_init__
-    :exclude-members: fields, complex_basis, n_quadrature, x, JxW, dtype, device, layout, mesh, type, extra_repr
+    :exclude-members: fields, complex_basis, always_probe, n_quadrature, x, JxW, dtype, device, layout, mesh, type,
+        extra_repr
 
 .. autoclass:: tensormesh.space.SpaceFacetAssembler
     :members:
     :inherited-members: Module
     :special-members: __init__, __call__, __post_init__
-    :exclude-members: fields, complex_basis, facets, x, FxW, normal, n_quadrature, dtype, device, layout, mesh,
-        type, extra_repr
+    :exclude-members: fields, complex_basis, always_probe, facets, x, FxW, normal, n_quadrature, dtype, device, layout,
+        mesh, type, extra_repr
 
 .. autoclass:: tensormesh.space.SpaceField
     :members:
@@ -89,6 +90,8 @@ the divergence need affine cells.
 
 .. automodule:: tensormesh.space.derham
     :no-members:
+
+.. currentmodule:: tensormesh.space
 
 .. autofunction:: tensormesh.space.discrete_derivative
 
@@ -204,8 +207,8 @@ own discrete trace space, as :class:`PortModes` for
 .. autoclass:: tensormesh.space.PortModes
     :members:
     :exclude-members: k0, n_modes, n_requested, degree, quadrature_order, facets, dirichlet, beta, gamma, propagating,
-        kinds, clusters, norms, biorthogonality, vectors, functionals, free_dofs, mesh2d, space_t, space_z, e_t, e_z,
-        frame, dtype, device, n_dofs
+        kinds, clusters, norms, aligned, biorthogonality, vectors, functionals, free_dofs, mesh2d, space_t, space_z,
+        e_t, e_z, frame, dtype, device, n_dofs
 
 .. autoclass:: tensormesh.space.PortSystem
     :members:

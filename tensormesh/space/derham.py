@@ -11,15 +11,17 @@ de Rham complexes
   the rotated gradient ``rot u = (∂_y u, -∂_x u)``, the curl of ``u e_z``.
 
 Each derivative maps a function of its source space into the target space,
-so it has a matrix, which :func:`discrete_derivative` assembles as a
-:class:`~tensormesh.sparse.SparseMatrix` of shape ``[target.n_dofs,
-source.n_dofs]``: column ``j`` holds the DOFs, in the target space, of the
-derivative of basis function ``j`` of the source space. For every DOF
-vector ``u`` of the source, ``A @ u`` is the DOF vector of the derivative of
-the function ``u``: ``W.evaluator().value(G @ u)`` equals
-``V.evaluator().grad(u)`` at every point, and so on. :func:`discrete_gradient`,
-:func:`discrete_curl`, :func:`discrete_rot` and :func:`discrete_divergence`
-are the same function, with a check of the operator.
+so it has a matrix, which :func:`~tensormesh.space.discrete_derivative`
+assembles as a :class:`~tensormesh.sparse.SparseMatrix` of shape
+``[target.n_dofs, source.n_dofs]``: column ``j`` holds the DOFs, in the
+target space, of the derivative of basis function ``j`` of the source
+space. For every DOF vector ``u`` of the source, ``A @ u`` is the DOF
+vector of the derivative of the function ``u``:
+``W.evaluator().value(G @ u)`` equals ``V.evaluator().grad(u)`` at every
+point, and so on. :func:`~tensormesh.space.discrete_gradient`,
+:func:`~tensormesh.space.discrete_curl`, :func:`~tensormesh.space.discrete_rot`
+and :func:`~tensormesh.space.discrete_divergence` are the same function,
+with a check of the operator.
 
 *Construction.* Every DOF of the target is a functional of its entity (see
 :class:`~tensormesh.space.FunctionSpace`): the moments of the tangential
