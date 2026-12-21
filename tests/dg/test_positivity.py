@@ -465,6 +465,10 @@ def test_errors():
         PositivityLimiter(law, epsilon="1e-13")
     with pytest.raises(ValueError, match="cfl"):
         PositivityLimiter(law).time_step(smooth_state(law), cfl=0)
+    V2 = FunctionSpace(R.fixture("tri"), "DG", 2)
+    with pytest.raises(ValueError, match="facet_quadrature_order >= 3"):            # the special rule not exact
+        PositivityLimiter(E_.from_space(V2, conditions={"boundary": "wall"}, facet_quadrature_order=2))
+    PositivityLimiter(E_.from_space(V2, conditions={"boundary": "wall"}, facet_quadrature_order=3))
     limiter = PositivityLimiter(law)
     u = smooth_state(law)
     with pytest.raises(RuntimeError, match="torch.func"):

@@ -90,6 +90,15 @@ def _zhang_shu_rule(degree: int, r: np.ndarray, w: np.ndarray) -> Tuple[np.ndarr
     return np.array(points), np.array(weights)
 
 
+def _check_orders(law) -> None:
+    """Refuse a law whose facet rule is not exact for degree ``p + 1``: the special quadrature is then not exact for
+    degree ``p``, and the cell mean no convex combination of the values at ``S_K``."""
+    if law.facet_quadrature_order < law.degree + 1:
+        raise ValueError(f"PositivityLimiter needs a facet rule exact for degree p + 1 = {law.degree + 1} "
+                         f"(facet_quadrature_order >= {law.degree + 1}; the special quadrature of Zhang, Xia and Shu "
+                         f"is then exact for degree p), got facet_quadrature_order = {law.facet_quadrature_order}")
+
+
 def _entry(tensor):
     """A tensor in a memo, ``(weak reference, in-place version)``; ``None`` for an inference tensor (no version
     counter) or a tensor that takes no weak reference."""
@@ -309,6 +318,7 @@ class PositivityLimiter:
         if space.frame != "mesh":
             raise NotImplementedError(f"PositivityLimiter supports 'DG' spaces (a mesh-frame family), got the "
                                       f"{space.family.name!r} family")
+        _check_orders(law)
         if epsilon is not None:
             if isinstance(epsilon, bool) or not isinstance(epsilon, numbers.Real):
                 raise TypeError(f"epsilon must be a real number, got {type(epsilon).__name__}")
@@ -333,6 +343,7 @@ class PositivityLimiter:
         key = (law.quadrature_order, law.facet_quadrature_order, law.degree)
         if self._reference is not None and self._reference[0] == key:
             return self._reference[1], self._reference[2]
+        _check_orders(law)
         space = law.space
         cell = space._cell_tables(law.quadrature_order)["xi"]                         # [Q, D]
         facet = space._facet_tables(law.facet_quadrature_order)
