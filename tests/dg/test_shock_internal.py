@@ -9,7 +9,7 @@
   (``threshold`` over ``threshold_offset`` over the class default, ``−4 log10(p)``).
 * The neighbour table against ``mesh.entities.facet_cells`` (the cell itself in the boundary slots, glued facets of
   periodic meshes as interior ones) and the sweeps.
-* The artificial terms are the BR2 terms of unit 7b for the viscous flux ``ε_K ∇u`` with a homogeneous Neumann
+* The artificial terms are the BR2 terms for the viscous flux ``ε_K ∇u`` with a homogeneous Neumann
   condition (no boundary jump, no boundary flux), split and fused, on straight and curved cells, alone and added to
   the physical terms of Navier–Stokes; with a frozen, jumping ``ε`` and boundary data that differ from the state the
   artificial operator is linear, symmetric and negative semi-definite on straight meshes.
@@ -292,7 +292,7 @@ def test_zero_advection_velocity_parameter():
 
 
 def test_single_precision_velocity_on_a_double_law():
-    """Review finding 5: τ follows the precision the wave speed is computed in: a float32 velocity parameter on a
+    """τ follows the precision the wave speed is computed in: a float32 velocity parameter on a
     float64 law gives τ = 1e-6 (not 1e-12 in float32), and moderate, finite derivatives at a = 0."""
     V = FunctionSpace(_mesh(2, n=2, seed=34), "DG", 2)
     a = nn.Parameter(torch.zeros(2, dtype=torch.float32))
@@ -311,7 +311,7 @@ def test_single_precision_velocity_on_a_double_law():
 
 
 def test_named_indicator_cast_to_the_law_precision():
-    """Review finding 4: the result of a named indicator is cast to the law's precision, as a callable's result is.
+    """The result of a named indicator is cast to the law's precision, as a callable's result is.
     A subclass whose "density" indicator returns float64 on a float32 law gives the float32 sensor and viscosity of
     the plain law; without the cast the modal projection mixes float64 and float32 and raises."""
 
@@ -432,7 +432,7 @@ def test_neighbour_table_periodic(dim):
 # the artificial terms: BR2 with a homogeneous Neumann condition
 # ----------------------------------------------------------------------------
 class _Neumann(ConservationLaw):
-    """``∇·(ε_K ∇u)`` with a frozen cell-wise ``ε`` and a homogeneous Neumann condition, through unit 7b's BR2: the
+    """``∇·(ε_K ∇u)`` with a frozen cell-wise ``ε`` and a homogeneous Neumann condition, through BR2: the
     viscous boundary state is the interior state (no jump, no boundary lifting), the boundary viscous flux zero."""
 
     def __post_init__(self, eps):
@@ -644,7 +644,7 @@ def test_call_state():
     with pytest.raises(ValueError, match="leading shape"):
         law.rhs(u)
     assert id(law) not in law_module._VISCOUS_CALLS.get()                                # cleared after the error
-    # a law without shock capturing keeps the behaviour of unit 7b: no cell values kept between the terms
+    # a law without shock capturing keeps the behaviour of the viscous terms: no cell values kept between the terms
     plain = _Spy.from_space(V, riemann="hllc", conditions={"boundary": "wall"})
     plain.rhs(u), plain.time_step(u)
     assert plain.calls["context"] == [] and plain.calls["cells"] == 2                     # rhs: the volume; dt: 1
@@ -653,7 +653,7 @@ def test_call_state():
 
 @pytest.mark.parametrize("mode", ["no_grad", "inference_mode"])
 def test_context_in_another_mode_keeps_the_gradients(mode):
-    """Review finding 2: a context that computes under no_grad or inference_mode (a frozen ε, the review's FrozenAV)
+    """A context that computes under no_grad or inference_mode (a frozen ε, FrozenAV below)
     leaves no detached or inference cell values in the call: the split residual has the gradient of the fused one,
     and at strength 0 the volume residual has the gradient of the law without shock capturing."""
 
@@ -676,7 +676,7 @@ def test_context_in_another_mode_keeps_the_gradients(mode):
         g_fused, = torch.autograd.grad((w * fused).sum(), u)
         g_split, = torch.autograd.grad((w * split).sum(), u)
         _close(g_split, g_fused, 1e-11)
-        if strength == 0.0:                                                             # the review's example
+        if strength == 0.0:                                                             # the example of the regression
             g_volume, = torch.autograd.grad((w * law.volume_residual(u)).sum(), u)
             g_plain, = torch.autograd.grad((w * plain.volume_residual(u)).sum(), u)
             assert float(g_plain.abs().max()) > 0
@@ -685,7 +685,7 @@ def test_context_in_another_mode_keeps_the_gradients(mode):
 
 
 def test_time_step_inside_a_residual_keeps_the_gradients():
-    """Review finding 2: time_step (under no_grad) called inside an overridden residual with the state and time of the
+    """time_step (under no_grad) called inside an overridden residual with the state and time of the
     enclosing rhs makes its own call instead of joining it: rhs keeps the gradient of the law without the override."""
 
     class Stepping(CompressibleEuler):
@@ -881,7 +881,7 @@ class _NoSpeed(ConservationLaw):
 
 
 def test_default_cell_speed_uses_broadcast_directions():
-    """6.11: the default cell_speed hands max_speed the coordinate directions as broadcast views of one small tensor
+    """The default cell_speed hands max_speed the coordinate directions as broadcast views of one small tensor
     (no D new tensors of the size of x), and the result is sqrt(D) times the largest directional speed."""
     seen = []
 
@@ -1010,7 +1010,7 @@ def _cuda_case(kind, V):
 def test_cuda_matches_cpu_without_host_synchronisation(kind, family):
     """CUDA equals the CPU, and rhs with a tensor time synchronises with the host never after its first call (the
     tables of the space are built once): Euler, and Navier-Stokes and advection-diffusion, whose physical terms add
-    the boundary liftings to the artificial ones (review finding 3), on the "DG" family and on a sorted-frame one
+    the boundary liftings to the artificial ones, on the "DG" family and on a sorted-frame one
     (several table rows)."""
     V = FunctionSpace(_mesh(2, n=3, seed=22), _SortedDG() if family == "sorted" else "DG", 2)
     law, u = _cuda_case(kind, V)
@@ -1035,7 +1035,7 @@ def test_cuda_matches_cpu_without_host_synchronisation(kind, family):
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="needs CUDA")
 @pytest.mark.parametrize("kind", ["navier_stokes", "advection_diffusion"])
 def test_cuda_tables_under_deterministic_algorithms(kind):
-    """Review follow-up: the tables of the space that need a bincount, an index_put or a unique (the layout of the
+    """The tables of the space that need a bincount, an index_put or a unique (the layout of the
     boundary liftings, the table plan of their cells on a sorted-frame space) are built on the CPU, so a first call on
     CUDA with deterministic algorithms requested flags none of these operations, and it equals the CPU. (warn_only:
     the strict mode would also need CUBLAS_WORKSPACE_CONFIG for the matrix products.)"""

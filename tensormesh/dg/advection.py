@@ -39,11 +39,11 @@ class LinearAdvection(ConservationLaw):
 
     Parameters
     ----------
-    velocity : array_like, torch.Tensor, nn.Parameter or callable
+    velocity : array_like, torch.Tensor, nn.Parameter or collections.abc.Callable
         A constant vector ``[D]``, or ``a(x, t) → [..., D]`` with ``x``
         ``[*points, D]`` and ``t`` a 0-d tensor (any result that broadcasts
         to ``[*points, D]``). It may be zero (the heat equation).
-    inflow : number, torch.Tensor, nn.Parameter or callable, optional
+    inflow : number, torch.Tensor, nn.Parameter or collections.abc.Callable, optional
         The exterior state: a constant (a number or a tensor of shape ``()``
         or ``[1]``), or ``g(x, t) → [...]`` or ``[..., 1]``. Default ``None``:
         zero.
@@ -84,7 +84,9 @@ class LinearAdvection(ConservationLaw):
     parameter; any other tensor is kept as it is in a plain attribute (not a
     buffer, not in the ``state_dict``, untouched by casts and moves), so a
     tensor that requires grad, leaf or not, receives gradients; it must be
-    in the law's precision on its device (``ValueError`` otherwise).
+    in the law's precision on its device when it is set (``ValueError``
+    otherwise), and after a move or cast of the law it is yours to move or
+    cast.
     Boolean or complex constants, boolean results of ``inflow`` or
     ``velocity`` callables and complex results of ``inflow`` callables raise
     ``TypeError``. ``load_state_dict`` keeps the kind of
@@ -124,7 +126,8 @@ class LinearAdvection(ConservationLaw):
         heat = LinearAdvection.from_space(FunctionSpace(mesh, "DG", 2), velocity=[0.0, 0.0],
                                           inflow=0.0, diffusion=0.1)
         u = heat.project(lambda x: torch.sin(torch.pi * x[..., 0]) * torch.sin(torch.pi * x[..., 1]))
-        u = stepper.step(0.0, u, heat.time_step(u))           # with stepper = SSPRK3(... heat.rhs ...)
+        stepper = SSPRK3(lambda t, u: heat.rhs(u, t))
+        u = stepper.step(0.0, u, heat.time_step(u))
 
     A square wave advected with shock capturing, its indicator offset from
     zero:

@@ -114,7 +114,7 @@ class SSPRK3(ExplicitRungeKutta):
 
     Parameters
     ----------
-    f : callable, optional
+    f : collections.abc.Callable, optional
         The right-hand side ``f(t, u)``; :meth:`forward` returns it. Without
         it, override :meth:`forward` in a subclass (a subclass that does
         ignores ``f``); with neither, :meth:`forward` returns ``u``.
@@ -186,7 +186,7 @@ class RK4(ExplicitRungeKutta):
 
     Parameters
     ----------
-    f : callable, optional
+    f : collections.abc.Callable, optional
         The right-hand side ``f(t, u)``, as in :class:`SSPRK3`.
     stage_hook : callable or sequence of callables, optional
         Keyword-only: a stage hook (see

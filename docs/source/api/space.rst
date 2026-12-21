@@ -72,6 +72,35 @@ Assembly
     :members:
 
 
+Discrete derivatives
+--------------------
+
+The sparse matrices of the derivatives of the discrete de Rham complex:
+``"Lagrange"`` ``k`` → (grad) ``"N1curl"`` ``k`` → (curl) ``"RT"`` ``k`` →
+(div) ``"DG"`` ``k - 1`` in 3-D; in 2-D ``"Lagrange"`` → (grad)
+``"N1curl"`` → (scalar curl) ``"DG"`` and ``"Lagrange"`` → (rot) ``"RT"`` →
+(div) ``"DG"``. Column ``j`` holds the DOFs, in the target space, of the
+derivative of basis function ``j`` of the source space, so the matrices
+reproduce the derivatives of discrete functions exactly, their products
+vanish to round-off and, with ``essential``, their restrictions to the DOFs
+off a boundary form the complex with essential conditions. The gradient,
+the 3-D curl and the rot do not depend on the geometry; the scalar curl and
+the divergence need affine cells.
+
+.. automodule:: tensormesh.space.derham
+    :no-members:
+
+.. autofunction:: tensormesh.space.discrete_derivative
+
+.. autofunction:: tensormesh.space.discrete_gradient
+
+.. autofunction:: tensormesh.space.discrete_curl
+
+.. autofunction:: tensormesh.space.discrete_rot
+
+.. autofunction:: tensormesh.space.discrete_divergence
+
+
 Electromagnetic forms
 ---------------------
 

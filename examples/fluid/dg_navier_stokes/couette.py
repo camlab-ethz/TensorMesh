@@ -162,7 +162,7 @@ def main(meshes=(2, 4), degrees=(1, 2), device="cpu"):
         norm = math.log(float(results[0]["error"].norm() / results[1]["error"].norm())) / scale
         print(f"p={degree}: observed order {norm:.2f} for the norm of the four errors, "
               f"{['%.2f' % o for o in orders.tolist()]} per component (expected {degree + 1})")
-    # relaxation (7.2 a): the difference of the states of a perturbed and an unperturbed run
+    # relaxation: the difference of the states of a perturbed and an unperturbed run
     n, zero = 2, lambda x: torch.zeros(x.shape[:-1] + (4,), dtype=x.dtype, device=x.device)
     runs = {(t, delta): _simulate(n, 1, t, delta, 0.5, device) for t in (0.0, 0.5 * TAU_D) for delta in (0.0, 0.1)}
     law = runs[0.0, 0.0][0]

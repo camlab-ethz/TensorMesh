@@ -1,24 +1,23 @@
-"""Reference machinery of the tests of the shock capturing of ``tensormesh.dg`` (unit 7c), written from the
-specification only.
+"""Reference machinery of the tests of the shock capturing of ``tensormesh.dg``, written from the
+mathematics only.
 
-Specification: ``dg-shock-capturing-design.md`` draft 3, sections 1 to 7 (sections 6 and 7 override the earlier ones,
-7 over 6), on top of the BR2 viscous terms of unit 7b (``dg-viscous-design.md``) and the residual of unit 5. Nothing
-in this module calls the shock capturing of ``tensormesh.dg``; the guards only record whether it exists, so that the
-self-tests in ``test_shock_reference.py`` run before the feature does.
+The artificial viscosity (after Persson and Peraire) acts through the BR2 viscous terms on top of the DG residual.
+Nothing in this module calls the shock capturing of ``tensormesh.dg``; the guards only record whether it exists, so
+that the self-tests in ``test_shock_reference.py`` run before the feature does.
 
 Contents
 --------
 * Guards: ``ArtificialViscosity`` in ``tensormesh.dg`` (missing while there is neither the export nor
-  ``tensormesh/dg/shock.py``), ``Mesh.make_periodic`` (unit 7a).
+  ``tensormesh/dg/shock.py``), ``Mesh.make_periodic``.
 * My own orthonormal basis of ``P_p`` on the reference simplex: the monomials ordered by total degree,
   orthonormalised for ``D! int p q`` (exact rational Gram matrix, Cholesky factor), so that the last
   ``n_top = dim P_p - dim P_{p-1}`` functions span the orthogonal complement of ``P_{p-1}``.
-* The sensor of section 6.3 (modal energies with the reference weights ``D! w_q`` of the residual's cell rule, the
-  constants delta and r_min of 7.5, ``s = log10(r)``), the ``sin^2`` ramp of 6.3, the default form of the threshold
-  (7.6), the scale ``eps = c theta h lambda / p`` (3.1), the facet-neighbour lists and the Jacobi sweep of 6.5,
-  ``eps~`` of 7.2 and the time step of 7b with ``nu + eps~``.
+* The sensor (modal energies with the reference weights ``D! w_q`` of the residual's cell rule, the
+  constants delta and r_min, ``s = log10(r)``), the ``sin^2`` ramp, the default form of the threshold,
+  the scale ``eps = c theta h lambda / p``, the facet-neighbour lists and the Jacobi sweep,
+  ``eps~`` and the viscous time step with ``nu + eps~``.
 * DG values of my own: the nodal "DG" basis in the mesh frame and in the sorted frame at reference points.
-* The dense artificial residual of 6.1 on small meshes (my own bases, facet geometry, normals and mass matrices;
+* The dense artificial residual on small meshes (my own bases, facet geometry, normals and mass matrices;
   local liftings by dense solves): ``- sum_K eps_K int_K (grad_h u + L_int) . grad phi`` and
   ``sum_f int_f 1/2 (eps- (grad u- + eta r-) + eps+ (grad u+ + eta r+)) . n (phi- - phi+)``, nothing on the
   boundary.
@@ -70,7 +69,7 @@ needs_av = pytest.mark.skipif(
 
 HAVE_PERIODIC = hasattr(Mesh, "make_periodic")
 needs_periodic = pytest.mark.skipif(not HAVE_PERIODIC,
-                                    reason="feature not implemented yet: periodic meshes (unit 7a)")
+                                    reason="feature not implemented yet: periodic meshes")
 
 
 def av_class():
@@ -136,15 +135,15 @@ def n_top(D, p):
 
 
 # ======================================================================================
-# the sensor, the ramp, the scale (sections 3.1, 6.3, 6.5, 7.2, 7.5, 7.6)
+# the sensor, the ramp, the scale
 # ======================================================================================
-#: (delta, r_min) of section 7.5
+#: (delta, r_min) of the sensor
 CONSTANTS = {torch.float32: (1e-8, 1e-12), torch.float64: (1e-30, 1e-16)}
 
 
 def modal_energies(values, xi, w, D, p):
     """(E_top, E_all) [..., E] of values [..., E, Q] at reference points xi [Q, D] with reference weights w [Q]:
-    c_alpha = sum_q D! w_q psi_alpha(xi_q) g_q (section 6.3), in float64."""
+    c_alpha = sum_q D! w_q psi_alpha(xi_q) g_q, in float64."""
     Psi = psi(D, p, xi) * (math.factorial(D) * torch.as_tensor(w, dtype=DT))[:, None]       # [Q, n]
     c = torch.as_tensor(values, dtype=DT) @ Psi
     c2 = c * c
@@ -159,18 +158,18 @@ def sensor_value(E_top, E_all, dtype=torch.float64):
 
 
 def ramp(s, s0, kappa):
-    """theta = sin^2(pi/2 clamp((s - s0) / (2 kappa) + 1/2, 0, 1)) (section 6.3)."""
+    """theta = sin^2(pi/2 clamp((s - s0) / (2 kappa) + 1/2, 0, 1))."""
     z = torch.clamp((torch.as_tensor(s, dtype=DT) - s0) / (2 * kappa) + 0.5, 0.0, 1.0)
     return torch.sin(0.5 * math.pi * z) ** 2
 
 
 def threshold_from_offset(p, offset):
-    """s_0 = -offset - 4 log10(p) (section 7.6)."""
+    """s_0 = -offset - 4 log10(p)."""
     return -offset - 4 * math.log10(p)
 
 
 def scale(theta, h, lam, strength, p):
-    """eps = c theta h lambda / p (section 3.1)."""
+    """eps = c theta h lambda / p."""
     return strength * theta * h * lam / p
 
 
@@ -187,7 +186,7 @@ def neighbour_lists(mesh):
 
 
 def sweep(eps, nbrs, sweeps):
-    """``sweeps`` Jacobi sweeps eps_K <- max(eps_K, 1/2 max_{K' ~ K} eps_K') (section 6.5); eps [..., E]."""
+    """``sweeps`` Jacobi sweeps eps_K <- max(eps_K, 1/2 max_{K' ~ K} eps_K'); eps [..., E]."""
     eps = torch.as_tensor(eps, dtype=DT).clone()
     for _ in range(sweeps):
         new = eps.clone()
@@ -200,7 +199,7 @@ def sweep(eps, nbrs, sweeps):
 
 
 def eps_tilde(eps, nbrs):
-    """eps~_K = max(eps_K, max over the facet neighbours of eps) (section 7.2)."""
+    """eps~_K = max(eps_K, max over the facet neighbours of eps)."""
     eps = torch.as_tensor(eps, dtype=DT)
     out = eps.clone()
     for K, others in enumerate(nbrs):
@@ -226,14 +225,14 @@ def cell_sizes_local(mesh):
 
 
 def euler_av_speed(U, gamma=G.GAMMA):
-    """The smooth wave speed of 6.4 for Euler, sqrt(|v|^2 + 1e-12 c^2) + c, [...]."""
+    """The smooth wave speed for Euler, sqrt(|v|^2 + 1e-12 c^2) + c, [...]."""
     rho, v, p = G.euler_primitive(U, gamma)
     c = torch.sqrt(gamma * p / rho)
     return torch.sqrt((v * v).sum(-1) + 1e-12 * c * c) + c
 
 
 def advection_av_speed(a, dtype=torch.float64):
-    """sqrt(|a|^2 + tau^2), tau = 1e-6 (float32) or 1e-12 (float64) (section 7.3)."""
+    """sqrt(|a|^2 + tau^2), tau = 1e-6 (float32) or 1e-12 (float64)."""
     tau = 1e-6 if dtype == torch.float32 else 1e-12
     a = torch.as_tensor(a, dtype=DT)
     return torch.sqrt((a * a).sum(-1) + tau * tau)
@@ -291,10 +290,10 @@ def physical_points(mesh, xi):
 
 
 # ======================================================================================
-# the dense artificial residual (section 6.1)
+# the dense artificial residual
 # ======================================================================================
 def dense_av_residual(mesh, degree, cell_dofs, U, eps, eta, orders):
-    """(volume, facet) [n_dofs, C] of the artificial term with a frozen cell-wise eps [E] (section 6.1):
+    """(volume, facet) [n_dofs, C] of the artificial term with a frozen cell-wise eps [E]:
 
         volume_i = - sum_K eps_K int_K (grad_h u + L_int) : grad phi_i
         facet_i  = sum_{f interior} int_f ghat . (phi_i^- - phi_i^+),
@@ -362,10 +361,10 @@ def dense_av_matrix(mesh, degree, cell_dofs, n_dofs, eps, eta, orders):
 
 
 # ======================================================================================
-# the time step (7b with nu_K + eps~_K, section 7.2)
+# the time step (the viscous one with nu_K + eps~_K)
 # ======================================================================================
 def cell_speeds(mesh, degree, cell_dofs, U, t, orders, max_speed=None, cell_speed=None, groups=()):
-    """lambda_K [E] of the time step of unit 5 (section 9, item 1 and 10, item 3 of its design): the largest of
+    """lambda_K [E] of the time step of the inviscid residual: the largest of
     cell_speed at the cell points, max_speed (or cell_speed) of both states at the interior facet points (the facet
     value counts for both cells) and of the state (and the exterior state where given) at boundary facet points.
     ``orders`` = (cell, facet); ``groups`` = [(facet ids, exterior(u, n, x, t) or None)]."""
@@ -415,7 +414,7 @@ def cell_speeds(mesh, degree, cell_dofs, U, t, orders, max_speed=None, cell_spee
 
 def viscous_time_step(h, lam, nu, eps_t, p, D, eta, c_v, cfl):
     """cfl min_K 1 / (lambda_K s_K + c_v max(1, eta / (D + 1)) (nu_K + eps~_K) s_K^2), s_K = (p + 1)(p + D) / h_K
-    (unit 7b, sections 6.3 and 7.6, with the diffusivity of section 7.2)."""
+    (the viscous time step with the diffusivity nu_K + eps~_K)."""
     s = (p + 1) * (p + D) / torch.as_tensor(h, dtype=DT)
     rate = torch.as_tensor(lam, dtype=DT) * s + c_v * max(1.0, eta / (D + 1)) * (
         torch.as_tensor(nu, dtype=DT) + torch.as_tensor(eps_t, dtype=DT)) * s * s

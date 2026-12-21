@@ -78,7 +78,7 @@ class CompressibleEuler(ConservationLaw):
     0`` (a gas at rest, the initial state of a shock tube), where
     ``cell_speed`` is not differentiable. The artificial viscosity passes no
     flux through boundary facets, so in a closed box of slip walls the
-    integrals of mass and total energy of :meth:`rhs` vanish with shock
+    integrals of mass and total energy of :meth:`~tensormesh.dg.ConservationLaw.rhs` vanish with shock
     capturing as without it.
 
     Examples
@@ -88,7 +88,7 @@ class CompressibleEuler(ConservationLaw):
         import torch
         from tensormesh.dg import CompressibleEuler
 
-        far = CompressibleEuler.conservative(torch.tensor(1.0), torch.tensor([0.5, 0.0]), torch.tensor(1.0))
+        far = CompressibleEuler.conservative(1.0, [0.5, 0.0], 1.0)          # float64 on the CPU, as V's points
         law = CompressibleEuler.from_space(V, riemann="hllc",
                                            boundary={"wall": "obstacle", "far": "outer"},
                                            conditions={"wall": "wall", "far": far})

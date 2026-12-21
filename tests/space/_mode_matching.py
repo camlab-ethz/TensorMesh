@@ -1,7 +1,7 @@
-"""My own mode-matching reference for H-plane discontinuities of a rectangular guide (tests of unit 8a).
-
-Specification: em-ports-pml design 9.1.7 (thick symmetric inductive iris, asymmetric H-plane step) and the
-derivation of the second review of draft 2 (section C), re-derived here. Nothing in this module uses TensorMesh.
+"""My own mode-matching reference for H-plane discontinuities of a rectangular guide (a thick symmetric inductive iris,
+an asymmetric H-plane step) for the multi-mode port tests: the classical mode-matching method (A. Wexler, Solution of
+waveguide discontinuities by modal analysis, IEEE Trans. Microwave Theory Tech. 15 (1967) 508-517), derived here.
+Nothing in this module uses TensorMesh.
 
 Physics. A y-invariant obstacle in a vacuum guide 0 < x < A driven by TE_m0 modes couples only TE_m0 modes:
 E = E_y(x, z) y^, time convention e^{+i omega t}. In a uniform section the guide modes are the orthonormal
@@ -24,7 +24,7 @@ junction plane, outgoing = S incoming):
     S_nn = 2 Z^-1 diag(gamma_n) - I          S_nw = 2 Z^-1 J^T diag(gamma_w)
     S_wn = 2 J Z^-1 diag(gamma_n)            S_ww = 2 J Z^-1 J^T diag(gamma_w) - I.
 
-The guide sums converge absolutely without relative convergence when M >> (A / W) P (design 9.1.7).
+The guide sums converge absolutely without relative convergence when M >> (A / W) P.
 
 Thick symmetric iris (aperture [w, A - w], thickness t), two independent ways:
 * bisection: even (PMC) and odd (PEC) half problems, the aperture modes terminated by the stub admittances
@@ -36,7 +36,7 @@ The two agree to round-off for the same (P, M) (self-test), which checks the ove
 Asymmetric H-plane step: the junction with x0 = 0, W = a1, A = a2.
 
 Port planes: amplitudes are moved from the junction planes to the ports by e^{-gamma_m d} on each side, and the
-S-parameters are normalised as in the design (12 / 10.4): S_ij = S_ij^amp sqrt(gamma_i) / sqrt(gamma_j), principal
+S-parameters are normalised as in PortSystem: S_ij = S_ij^amp sqrt(gamma_i) / sqrt(gamma_j), principal
 roots of gamma + 0j, which is the power normalisation for propagating modes (the finite-element ports use
 T-orthonormal discrete modes; my phi_m are L2-orthonormal, and a 2-D cross-section of height b scales every mode of
 every port alike, so the two normalisations agree).
@@ -183,7 +183,7 @@ def step_sparameters(a1, a2, k0, d1, d2, M, P, modes1=(1,), modes2=(1, 2)):
 
 
 #: the observed rate of the Galerkin aperture formulation in the aperture mode count P (M = 10 P): the field of a
-#: 90-degree metal corner is singular as r^-1/3, so the error falls as P^-4/3 (job 4094210: successive changes 2.5e-3,
+#: 90-degree metal corner is singular as r^-1/3, so the error falls as P^-4/3 (measured: successive changes 2.5e-3,
 #: 1.0e-3, 4.1e-4 for P = 10 -> 20 -> 40 -> 80 on the iris at 8 GHz, ratio 2.5 = 2^(4/3))
 RATE = 4.0 / 3.0
 

@@ -1,4 +1,4 @@
-"""White-box tests of the normalisation of ``WavePort`` by the discrete mode it launches (unit 8.0).
+"""White-box tests of the normalisation of ``WavePort`` by the discrete mode it launches.
 
 * The face solve: the entries of ``T_FF`` that the port assembles from the
   traces of the closure DOFs of its facets equal the port operator on the
@@ -618,9 +618,9 @@ def plain_factor(values, rows, cols, n, rtol):
 
 
 # a facet rule of too low an order gives a singular but consistent T_FF (c_F lies in its range): an unchecked
-# factorisation returns a plausible m_P (measured, job 4092567: m_P / m = 1 to 1e-15 at order 1, degree 2); the
+# factorisation returns a plausible m_P (measured: m_P / m = 1 to 1e-15 at order 1, degree 2); the
 # checks must raise, for ports in double and in single precision (T_FF is assembled in float64 for both, from the
-# points cast to float64: round-off pivots of either sign, measured at most 7.4e-16 of the largest in job 4092567,
+# points cast to float64: round-off pivots of either sign, measured at most 7.4e-16 of the largest,
 # against the threshold 3.7e-11). Degree 4 at order 2 (3 points per facet): 6 conditions on the 12 face-interior
 # DOFs of each facet, so T_FF is singular whatever the rest (order 3 was used here before, whose rule is refused now)
 @pytest.mark.parametrize("dtype", [torch.float64, torch.float32])
@@ -811,9 +811,9 @@ def test_a_vanishing_projection():
 @pytest.mark.parametrize("order", [3, 7])
 def test_a_facet_rule_with_a_negative_weight_is_refused(order):
     """The triangle rules of orders 3 and 7 have a negative (centroid) weight, with which m_P <= m and the positive
-    definiteness of T_FF fail: on the one-cell port of the review, at order 3, a tensor profile living at the
+    definiteness of T_FF fail: on a one-cell port, at order 3, a tensor profile living at the
     centroids gave profile_norm = -1.125 with norm = 7e-31 (opposite signs on the two facets) or 0.34 (equal signs),
-    and a profile with profile_norm = 0.076 gave norm = 0.18 (measured in job 4093041, before the refusal). The port
+    and a profile with profile_norm = 0.076 gave norm = 0.18 (measured before the refusal). The port
     refuses such a rule at construction, naming the order, before it reads the profile; the rules of the orders
     next to it have positive weights and are accepted, with 0 < norm <= profile_norm; the Gauss rules of 2-D ports
     are positive at every order."""
@@ -924,7 +924,7 @@ def test_a_graded_2d_port(degree):
 @pytest.mark.parametrize("dtype", [torch.float64, torch.float32])
 def test_a_stretched_3d_port(aspect, dtype):
     """Port triangles with legs 1 and 1 / aspect, every rim edge free: lambda_min(T_FF) / max_i T_ii is 4 / (3
-    aspect^2) and the smallest eigenvalue after equilibration 3 / aspect^2 (measured, job 4093041). Unequilibrated,
+    aspect^2) and the smallest eigenvalue after equilibration 3 / aspect^2 (measured). Unequilibrated,
     the test with the tolerance of single precision (2.4e-5) rejects every aspect here, as it rejected float32 ports
     from aspect 1e3 on before their face matrix was assembled in float64, and at 2e5 the test with the tolerance of
     double precision (3.7e-11) rejects it too, as it rejected float64 ports (controls); the port, which assembles

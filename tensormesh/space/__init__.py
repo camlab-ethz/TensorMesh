@@ -16,7 +16,12 @@ any combination of spaces on one mesh, with the fields declared by
 impedance and port conditions, pressure data, Robin and Nitsche terms), with
 the traces of the fields from the cell behind each facet and the outward
 normal, on its own pattern or on that of a volume matrix (``like=K``) so that
-the two add.
+the two add. :func:`discrete_derivative` (with :func:`discrete_gradient`,
+:func:`discrete_curl`, :func:`discrete_rot` and :func:`discrete_divergence`)
+returns the sparse matrices of the derivatives of the discrete de Rham
+complex, ``"Lagrange"`` → ``"N1curl"`` → ``"RT"`` → ``"DG"`` in 3-D and its
+two 2-D variants, also restricted to the DOFs off a boundary with essential
+conditions (:mod:`tensormesh.space.derham`).
 
 The shipped families are ``"Lagrange"``, ``"DG"``, ``"N1curl"`` (Nédélec
 elements of the first kind) and ``"RT"`` (Raviart–Thomas elements); the
@@ -87,9 +92,11 @@ from .facet_assembler import SpaceFacetAssembler
 from .forms import CurlCurl, FacetLoad, TangentialMass, TimeHarmonicMaxwell, VectorMass, tangential
 from .ports import MultiModeWavePort, PortMode, PortSystem, WavePort, rectangular_modes, rectangular_te
 from .port_modes import PortModes, port_modes
+from .derham import discrete_curl, discrete_derivative, discrete_divergence, discrete_gradient, discrete_rot
 
 __all__ = ["FunctionSpace", "SpaceEvaluator", "TraceEvaluator", "ElementFamily",
            "register_family", "get_family", "SpaceField", "SpaceAssembler", "SpaceLayout",
            "SpaceFacetAssembler", "tangential", "CurlCurl", "VectorMass", "TimeHarmonicMaxwell",
            "TangentialMass", "FacetLoad", "WavePort", "rectangular_te", "MultiModeWavePort", "PortSystem",
-           "PortMode", "rectangular_modes", "port_modes", "PortModes"]
+           "PortMode", "rectangular_modes", "port_modes", "PortModes", "discrete_derivative", "discrete_gradient",
+           "discrete_curl", "discrete_rot", "discrete_divergence"]
