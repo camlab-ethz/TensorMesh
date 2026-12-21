@@ -467,6 +467,7 @@ class _AuxiliarySpace:
         coo = self._A.to_sparse_coo().coalesce()
         l1 = torch.zeros(self.n, dtype=values.dtype, device=values.device)
         l1.index_add_(0, coo.indices()[0], coo.values().abs())
+        del coo
         self._dinv = 1.0 / torch.where(l1 > 0, l1, torch.ones_like(l1))
         if smoother == "chebyshev":
             # the spectrum of D_l1⁻¹ A lies in (0, 1]; a few power steps tighten the upper end
@@ -478,6 +479,9 @@ class _AuxiliarySpace:
                 top = float(torch.dot(v, w / self._dinv) / torch.dot(v, v / self._dinv))
                 v = w / torch.linalg.vector_norm(w)
             self._bounds = (0.3 * min(1.0, 1.1 * top), min(1.0, 1.1 * top))
+        if self.device.type == "cuda" and isinstance(solver, str) and solver in ("amgx", "direct"):
+            # AmgX and cuDSS allocate outside PyTorch: release the blocks the sparse products left in its cache
+            torch.cuda.empty_cache()
         # transfers: a list of (name, P, factory or prebuilt solver) for the corrections
         self._corrections = {}
         for name, P, build in transfers:
