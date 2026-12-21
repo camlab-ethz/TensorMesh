@@ -119,9 +119,11 @@ factorization or a callable.
 
 .. autoclass:: tensormesh.space.AMS
     :members: solve
+    :inherited-members:
 
 .. autoclass:: tensormesh.space.ADS
     :members: solve
+    :inherited-members:
 
 .. autofunction:: tensormesh.space.auxiliary.amg_solver
 

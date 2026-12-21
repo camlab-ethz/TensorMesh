@@ -89,8 +89,8 @@ The matrices are what the auxiliary-space preconditioners of Hiptmair and Xu
 (2007) and of Kolev and Vassilevski (2009, 2012) take as the discrete
 gradient and curl; their other ingredient, the interpolation of vector
 ``"Lagrange"`` fields into ``"N1curl"`` and ``"RT"``, is
-:func:`nodal_interpolation`, which applies the same target functionals to the
-values of the source basis.
+:func:`~tensormesh.space.nodal_interpolation`, which applies the same target functionals
+to the values of the source basis.
 
 **Experimental:** the interface may still change.
 """

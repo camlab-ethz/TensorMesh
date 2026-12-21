@@ -87,7 +87,7 @@ in ``β``; with V-cycles they grow as fast as those of the V-cycles on the
 auxiliary problems do (``examples/maxwell/README.md`` has the measurements).
 
 *Use in a Krylov solve.* The preconditioners are callables ``r ↦ z``
-(``[n]`` vectors). :meth:`AMS.solve` runs preconditioned conjugate
+(``[n]`` vectors). :meth:`~tensormesh.space.AMS.solve` runs preconditioned conjugate
 gradients on ``A x = b`` and is differentiable with respect to ``b`` and the
 values of ``A`` (adjoint method: the backward pass solves with ``A`` again,
 preconditioned alike); the preconditioner itself is a fixed linear map
@@ -192,7 +192,7 @@ def amg_solver(method: str = "ruge_stuben", **options) -> Callable:
 
     Parameters
     ----------
-    method : {"ruge_stuben", "smoothed_aggregation"}
+    method : {'ruge_stuben', 'smoothed_aggregation'}
         The coarsening of PyAMG. Default ``"ruge_stuben"`` (classical AMG):
         smoothed aggregation with torch-sla's defaults takes several times
         more iterations on the matrices ``Π_cᵀ A Π_c``, whose curl part has
@@ -608,17 +608,17 @@ class AMS(_AuxiliarySpace):
         :func:`~tensormesh.space.discrete_derivative`: ``True`` for every
         boundary facet, a side-set name, a boolean facet mask or facet ids.
         The auxiliary spaces then vanish on these facets too. Default none.
-    solver : "auto", "amg", "amgx", "direct" or callable, optional
+    solver : 'auto', 'amg', 'amgx', 'direct' or collections.abc.Callable, optional
         The auxiliary solvers (see the module notes). Default ``"auto"``.
-    smoother : "chebyshev" or "l1_jacobi", optional
+    smoother : 'chebyshev' or 'l1_jacobi', optional
         The smoother on ``A`` (see the module notes). Default
         ``"chebyshev"``.
     sweeps : int, optional
         The degree of the Chebyshev polynomial, or the number of l1-Jacobi
         sweeps, before and after the corrections. Default 2.
-    cycle : "multiplicative" or "additive", optional
+    cycle : 'multiplicative' or 'additive', optional
         Default ``"multiplicative"``.
-    vector : "components" or "block", optional
+    vector : 'components' or 'block', optional
         ``"components"`` (default): the vector correction is the sum of the
         corrections of the ``D`` components, ``Σ_c Π_c B_c Π_cᵀ`` with
         ``Π_c = Π[:, c::D]`` and ``B_c`` the solver of ``Π_cᵀ A Π_c`` (``D``
@@ -634,10 +634,11 @@ class AMS(_AuxiliarySpace):
 
     Attributes
     ----------
-    G, Pi : SparseMatrix
-        The discrete gradient and the interpolation (restricted with
-        ``essential``).
-    auxiliary_solver : str or callable
+    G : SparseMatrix
+        The discrete gradient (restricted with ``essential``).
+    Pi : SparseMatrix
+        The interpolation (restricted with ``essential``).
+    auxiliary_solver : str or collections.abc.Callable
         The auxiliary solver in use (``"auto"`` resolved).
     timings : dict
         Seconds spent in the setup: ``"maps"`` (``G`` and ``Π``),
@@ -728,10 +729,11 @@ class ADS(_AuxiliarySpace):
 
     Attributes
     ----------
-    C, Pi : SparseMatrix
-        The discrete curl and the interpolation (restricted with
-        ``essential``).
-    auxiliary_solver : str or callable
+    C : SparseMatrix
+        The discrete curl (restricted with ``essential``).
+    Pi : SparseMatrix
+        The interpolation (restricted with ``essential``).
+    auxiliary_solver : str or collections.abc.Callable
         The auxiliary solver in use (``"auto"`` resolved).
     inner : AMS
         The cycle that approximates ``(Cᵀ A C)⁻¹``.
