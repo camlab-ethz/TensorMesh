@@ -351,7 +351,10 @@ in the notes of each scheme: ``cfl = 0.5`` is within those of
 :class:`~tensormesh.ode.ARS222` needs less than 0.6 at ``p = 3`` and 0.14
 at ``p = 4`` where the convection dominates, and
 :class:`~tensormesh.ode.ARS232` about 1.5 at most also where the diffusion
-dominates.
+dominates. For steps above about ``cfl = 1.5`` where the diffusion
+dominates, use :class:`~tensormesh.ode.ARK324L2SA`, or
+:class:`~tensormesh.ode.ARS222` when second order with two solves suffices
+and the convection is weak.
 
 :class:`AdmissibilityCheck` and :class:`PositivityLimiter` work as stage
 hooks of these schemes: they see every stage value after its solve, before

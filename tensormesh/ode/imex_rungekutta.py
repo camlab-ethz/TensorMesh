@@ -553,9 +553,11 @@ class ARS232(ImplicitExplicitRungeKutta):
       0.088`` for ``c_3 = b^T A A 1 = γ a^E_{32} b^E_3``, the coefficient
       of ``z³`` of the explicit stability polynomial ``P`` (the largest at
       ``a^E_{32} = 1/(4γ)``), while the segment needs ``c_3 > 1/8``:
-      ``|P(iy)|² = 1 + (1/4 - 2 c_3) y⁴ + c_3² y⁶``. :class:`ARS232` has
-      the segment, :class:`ARS222` the vanishing limit, and
-      :class:`ARK324L2SA`, with a third solve, both.
+      ``|P(iy)|² = 1 + (1/4 - 2 c_3) y⁴ + c_3² y⁶``. The bound is the same
+      for an implicit part that also uses the first stage (a stiffly
+      accurate ESDIRK of order 2 with this ``γ`` and any second node).
+      :class:`ARS232` has the segment, :class:`ARS222` the vanishing limit,
+      and :class:`ARK324L2SA`, with a third solve, both.
 
     Parameters
     ----------

@@ -597,6 +597,14 @@ and 2.5 at steps far above the explicit diffusive limit (order reduction);
 measurements, the cost against :class:`~tensormesh.ode.SSPRK3` and the
 limits on distorted curved cells are in ``examples/fluid/dg_imex``.
 
+For steps above about ``cfl = 1.5`` where the diffusion dominates, use
+:class:`~tensormesh.ode.ARK324L2SA`, or :class:`~tensormesh.ode.ARS222`
+when second order with two solves suffices and the convection is weak.
+With :class:`~tensormesh.ode.ARS232` the modes that the diffusion damps
+strongly grow at such steps, and no scheme of its form (three stages, two
+solves) damps them and keeps its stable segment of the imaginary axis as
+well (see its notes).
+
 
 Differentiability
 -----------------

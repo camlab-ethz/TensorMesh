@@ -102,7 +102,7 @@ class ImplicitDiffusion:
     differentiation and through the solve by the adjoint, one solve with the
     transposed factors (``torch_sla.SparseFactorization``), not by
     unrolling an iteration. A factorisation made without gradients (under
-    :func:`torch.no_grad` or :func:`torch.inference_mode`) is not reused by
+    :class:`torch.no_grad` or ``torch.inference_mode``) is not reused by
     a solve that needs the derivative in the values of ``M - h A``; that
     solve factorises again and keeps the new factorisation instead. The
     operator and its factorisations belong to the law as it was at
@@ -272,7 +272,7 @@ class ImplicitDiffusion:
     def _factorization(self, h, value: float):
         """The factorisation of ``M - h A`` and whether it lives on the CPU for a CUDA law.
 
-        A factorisation made without gradients (under :func:`torch.no_grad` or :func:`torch.inference_mode`, or
+        A factorisation made without gradients (under :class:`torch.no_grad` or ``torch.inference_mode``, or
         before the law had parameters that require them) has constant values: it is not reused by a solve that needs
         the derivative in the values of ``M - h A``, which gets a new one in its place."""
         law = self.law

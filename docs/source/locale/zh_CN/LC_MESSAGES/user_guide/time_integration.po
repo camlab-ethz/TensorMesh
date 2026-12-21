@@ -1021,19 +1021,35 @@ msgstr ""
 " 的实测阶数会降至 2 到 2.5 之间（阶数下降）；测量结果、与 :class:`~tensormesh.ode.SSPRK3` "
 "的开销对比以及在畸变曲边单元上的局限，见 ``examples/fluid/dg_imex``\\ 。"
 
-#: ../../source/user_guide/time_integration.rst:602
+#: ../../source/user_guide/time_integration.rst:600
+#: 45bc99098efa47228d209beceebe6c70
+msgid ""
+"For steps above about ``cfl = 1.5`` where the diffusion dominates, use "
+":class:`~tensormesh.ode.ARK324L2SA`, or :class:`~tensormesh.ode.ARS222` "
+"when second order with two solves suffices and the convection is weak. "
+"With :class:`~tensormesh.ode.ARS232` the modes that the diffusion damps "
+"strongly grow at such steps, and no scheme of its form (three stages, two"
+" solves) damps them and keeps its stable segment of the imaginary axis as"
+" well (see its notes)."
+msgstr ""
+"当扩散占主导且步长超过约 ``cfl = 1.5`` 时，请使用 :class:`~tensormesh.ode.ARK324L2SA`\\ "
+"；若二阶精度、每步两次求解已经足够且对流较弱，也可使用 :class:`~tensormesh.ode.ARS222`\\ "
+"。在这样的步长下，:class:`~tensormesh.ode.ARS232` "
+"会使被扩散强烈衰减的模态增长，而同一形式（三级、两次求解）的格式都无法在衰减这些模态的同时保留其在虚轴上的稳定区间（见其说明）。"
+
+#: ../../source/user_guide/time_integration.rst:610
 #: 2223c685e7374bd688ac60bec805266a
 msgid "Differentiability"
 msgstr "可微性"
 
-#: ../../source/user_guide/time_integration.rst:604
+#: ../../source/user_guide/time_integration.rst:612
 #: 0e3c48c97ac2477295bbb76dedddc6bd
 msgid ""
 "Every step is built on a differentiable solve (see :doc:`linear_solvers`), "
 "so back-propagation through a transient simulation is a no-op:"
 msgstr "每一步都建立在可微的求解之上（参见 :doc:`linear_solvers`\\ ），因此对一次瞬态模拟进行反向传播是一件水到渠成的事："
 
-#: ../../source/user_guide/time_integration.rst:616
+#: ../../source/user_guide/time_integration.rst:624
 #: d5c415e02c1847f89574099fbc08d32e
 msgid ""
 "This is what makes transient inverse problems, parameter identification, and"
@@ -1043,31 +1059,31 @@ msgstr ""
 "正是这一点使得瞬态反问题、参数辨识以及基于梯度的偏微分方程设计在 TensorMesh 中变得直截了当 —— 完整的来龙去脉请参见 "
 ":doc:`differentiability`\\ 。"
 
-#: ../../source/user_guide/time_integration.rst:622
+#: ../../source/user_guide/time_integration.rst:630
 #: c9a47988581f498bae91032d116e32fa
 msgid "What's next"
 msgstr "下一步"
 
-#: ../../source/user_guide/time_integration.rst:624
+#: ../../source/user_guide/time_integration.rst:632
 #: cf2dde0b1a974730bf69bce86480e62a
 msgid ":doc:`linear_solvers` — the solver behind every step."
 msgstr ":doc:`linear_solvers` —— 每一步背后的求解器。"
 
-#: ../../source/user_guide/time_integration.rst:625
+#: ../../source/user_guide/time_integration.rst:633
 #: d333f26fa1b044cf9572d1ce78766a97
 msgid ""
 ":doc:`differentiability` — backprop through a transient solve to optimise "
 "parameters or initial conditions."
 msgstr ":doc:`differentiability` —— 通过一次瞬态求解进行反向传播，以优化参数或初始条件。"
 
-#: ../../source/user_guide/time_integration.rst:627
+#: ../../source/user_guide/time_integration.rst:635
 #: 41e4c36087034dbdac84965be8cc5247
 msgid ""
 ":doc:`batched_workflows` — batched initial conditions or parameters with the"
 " same transient driver."
 msgstr ":doc:`batched_workflows` —— 用同一个瞬态驱动器处理批量的初始条件或参数。"
 
-#: ../../source/user_guide/time_integration.rst:629
+#: ../../source/user_guide/time_integration.rst:637
 #: ccb0928d36a84f4886430ec49184f52e
 msgid ""
 ":doc:`../example_gallery/index` — heat, wave, and transient elasticity demos"

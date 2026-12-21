@@ -136,7 +136,10 @@ On ``u' = λ_E u + λ_I u`` the amplification factor ``R(z_E, z_I)``
 ``z_I → -∞`` whatever ``z_E``; that of :class:`ARS232` tends to ``-δ
 z_E`` (``|δ| = 0.943``), so with :class:`ARS232` the step must stay within
 the stability limit of the explicit part also where the implicit part
-dominates.
+dominates. No scheme of the form of :class:`ARS232` (three stages, two
+solves) has both a limit 0 and a segment of the imaginary axis in the
+stability region of its explicit part (see the notes of :class:`ARS232`);
+:class:`ARK324L2SA`, with a third solve, has both.
 
 .. autoclass:: tensormesh.ode.ImplicitExplicitRungeKutta
     :members:
