@@ -7,9 +7,9 @@ with the new state at the end of the step:
 * ``t`` is the time of that state (a 0-d tensor in the dtype of the state, on
   its device);
 * ``u`` the state, of the shape of the integrator's ``u0``;
-* ``stage`` a :class:`Stage`: its index (``0`` is the state at the start of
-  the step, ``stage.count`` the state at the end), the number of stages of
-  the scheme, and the start and size of the step.
+* ``stage`` a :class:`Stage`: its index (``0, …, stage.count - 1`` the
+  stage values, ``stage.count`` the state at the end), the number of stages
+  of the scheme, and the start and size of the step.
 
 The hook returns the state to continue with: ``None`` or ``u`` itself to keep
 it (a check), or a new tensor of the same shape, dtype and device in its
@@ -43,8 +43,14 @@ class Stage:
     Attributes
     ----------
     index : int
-        ``0, …, count - 1`` for the stage values (``0`` is the state at the
-        start of the step), ``count`` for the state at the end of the step.
+        ``0, …, count - 1`` for the stage values, in the order of the
+        scheme, ``count`` for the state at the end of the step. Stage value
+        ``0`` is the state at the start of the step when the first stage is
+        explicit (every scheme of
+        :class:`~tensormesh.ode.ExplicitRungeKutta`); when it is implicit (a
+        DIRK or IMEX scheme with ``a_11 != 0``) it is the result of the
+        first solve, and the state at the start of the step is no stage
+        value.
     count : int
         The number of stages ``s`` of the scheme.
     start : float or torch.Tensor

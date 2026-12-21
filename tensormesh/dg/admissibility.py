@@ -15,8 +15,7 @@ the same check as a stage hook of the time integrators of
 the admissible set, before the right-hand side is evaluated at it and before a
 NaN can appear.
 
-**Experimental:** not part of the API reference yet; the interface may still
-change.
+**Experimental:** the interface may still change.
 """
 import math
 import weakref
