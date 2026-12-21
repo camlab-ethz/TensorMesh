@@ -84,9 +84,13 @@ class ExplicitRungeKutta:
     bitwise); from then on in the Shu–Osher form, each forward Euler step
     first, so that a slope with ``β_mj = 0`` does not enter ``u^(m)`` at
     all: added and subtracted, a slope much larger than a stage value near
-    zero (a vacuum) would wipe out its digits. Without ``alpha`` (``α_i0 =
-    1``, the Butcher form) a replaced value enters only the slope evaluated
-    at it.
+    zero (a vacuum) would wipe out its digits. The steps are combined as
+    ``v_b + Σ_{j ≠ b} α_mj (v_j - v_b)``, ``v_b`` the step of the largest
+    weight, so that the weights sum to one exactly (``1/3 + 2/3`` does
+    not in ``float64``) and a conservative right-hand side keeps the sums
+    of the state to round-off, as in the Butcher form. Without ``alpha``
+    (``α_i0 = 1``, the Butcher form) a replaced value enters only the slope
+    evaluated at it.
 
     Examples
     --------
@@ -364,14 +368,22 @@ def _shu_osher_form(a, b, alpha):
 
 def _shu_osher_stage(form, values, k, h):
     """``u^(m) = Σ_j α_mj (ũ^(j) + γ_mj τ k_j) + Σ_j τ β_mj k_j``, out of place, from the terms ``form`` of
-    :func:`_shu_osher_form` (coefficients 1 and 0 skipped), the stage values ``values`` and the slopes ``k``."""
+    :func:`_shu_osher_form` (coefficients 1 and 0 skipped), the stage values ``values`` and the slopes ``k``.
+
+    The forward Euler steps ``v_j = ũ^(j) + γ_mj τ k_j`` are combined as ``v_b + Σ_{j ≠ b} α_mj (v_j - v_b)``,
+    ``b`` the step of the largest weight: the weights then sum to one exactly (``1/3 + 2/3`` of ``SSPRK3`` is ``1 -
+    5.6e-17`` in ``float64``, which a sum term by term would take from the state in every step), and the state is
+    rounded once, so that a conservative right-hand side keeps the sums of the state to round-off, as in the Butcher
+    form."""
     steps, slopes = form
-    terms = []
+    forward = []
     for j, weight, ratio in steps:
         v = values[j]
         if ratio != 0.0:
             v = v + (h * k[j] if ratio == 1.0 else (ratio * h) * k[j])
-        terms.append(v if weight == 1.0 else weight * v)
-    for j, beta in slopes:
-        terms.append((beta * h) * k[j])
-    return _sum(terms)
+        forward.append((weight, v))
+    b = max(range(len(forward)), key=lambda i: forward[i][0])          # the first of the largest weight
+    base = forward[b][1]
+    terms = [weight * (v - base) for i, (weight, v) in enumerate(forward) if i != b]
+    terms += [(beta * h) * k[j] for j, beta in slopes]
+    return base + _sum(terms) if terms else base

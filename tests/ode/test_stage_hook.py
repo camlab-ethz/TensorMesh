@@ -141,6 +141,25 @@ def test_a_replaced_stage_keeps_the_digits_of_a_state_near_zero(slope):
         assert abs(value - 1e-14) <= 1e-29, f"stage {index}: {value!r}, the Shu-Osher form gives 1e-14"
 
 
+# catches: the Shu-Osher form summed term by term, whose weights 1/3 and 2/3 sum to 1 - 5.6e-17 in float64: every step
+# with a replaced stage value then takes that much of the state away, and a conservative scheme drifts (1.6e-13 here
+# after 3000 steps; 2.3e-14 with the weights made to sum to one but the state rounded in every term)
+def test_a_replaced_stage_keeps_a_conservative_scheme_conservative():
+    def upwind(t, u):                                                # periodic differences: the sum of u is conserved
+        return 50.0 * (torch.roll(u, 1, -1) - u)
+    u0 = 1.0 + 0.5 * torch.rand(400, generator=torch.Generator().manual_seed(0), dtype=DT)
+
+    def run(hook):
+        stepper, u = SSPRK3(upwind, stage_hook=hook), u0
+        for i in range(3000):
+            u = stepper.step(0.01 * i, u, 0.01)
+        return u, abs(float(u.sum() - u0.sum())) / float(u0.sum())
+    (plain, drift_plain), (copied, drift) = run(None), run(lambda t, u, stage: u.clone())
+    assert not torch.equal(copied, plain), "control: a copy counts as replaced, the steps take the Shu-Osher form"
+    assert drift_plain < 2e-15, f"control: the Butcher form keeps the sum ({drift_plain:.1e})"
+    assert drift < 2e-15, f"the Shu-Osher form changed the sum by {drift:.1e} of it in 3000 steps"
+
+
 # catches: the Shu-Osher form (beta from the tableau) computed wrongly for a scheme given by its own alpha (a two-stage
 # SSP scheme, Heun's method in its convex form u1 = u0 + dt f(u0), u_new = 1/2 u0 + 1/2 (u1 + dt f(u1)))
 def test_a_custom_shu_osher_form():
