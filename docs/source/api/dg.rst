@@ -345,6 +345,14 @@ implemented: it needs a Newton iteration per stage (see the notes of
     dt = law.convective_time_step(u, t, cfl=0.5)         # not the diffusive bound of law.time_step
     u = stepper.step(t, u, float(dt))                    # one factorisation for every step of this size
 
+The step must stay within the stability limit of the explicit part, given
+in the notes of each scheme: ``cfl = 0.5`` is within those of
+:class:`~tensormesh.ode.ARS232` and :class:`~tensormesh.ode.ARK324L2SA`;
+:class:`~tensormesh.ode.ARS222` needs less than 0.6 at ``p = 3`` and 0.14
+at ``p = 4`` where the convection dominates, and
+:class:`~tensormesh.ode.ARS232` about 1.5 at most also where the diffusion
+dominates.
+
 :class:`AdmissibilityCheck` and :class:`PositivityLimiter` work as stage
 hooks of these schemes: they see every stage value after its solve, before
 any right-hand side is evaluated at it, and the new state. The positivity

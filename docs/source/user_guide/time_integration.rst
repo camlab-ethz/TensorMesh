@@ -589,12 +589,13 @@ convective bound alone:
 
 The stage hooks of the explicit schemes (``stage_hook=``) are called at
 every stage value after its solve. Gradients go through the solves by the
-adjoint. At steps far above the explicit diffusive limit the observed
-orders of :class:`~tensormesh.ode.ARS232` and
-:class:`~tensormesh.ode.ARK324L2SA` fall below their design orders (order
-reduction); measurements, the cost against
-:class:`~tensormesh.ode.SSPRK3` and the limits on distorted curved cells
-are in ``examples/fluid/dg_imex``.
+adjoint. The step must stay within the stability limit of the explicit
+part (see the notes of each scheme; for :class:`~tensormesh.ode.ARS232`
+also where the diffusion dominates). With time-dependent boundary data the
+observed order of :class:`~tensormesh.ode.ARK324L2SA` falls to between 2
+and 2.5 at steps far above the explicit diffusive limit (order reduction);
+measurements, the cost against :class:`~tensormesh.ode.SSPRK3` and the
+limits on distorted curved cells are in ``examples/fluid/dg_imex``.
 
 
 Differentiability

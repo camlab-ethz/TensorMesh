@@ -1005,32 +1005,35 @@ msgstr ""
 msgid ""
 "The stage hooks of the explicit schemes (``stage_hook=``) are called at "
 "every stage value after its solve. Gradients go through the solves by the"
-" adjoint. At steps far above the explicit diffusive limit the observed "
-"orders of :class:`~tensormesh.ode.ARS232` and "
-":class:`~tensormesh.ode.ARK324L2SA` fall below their design orders (order"
-" reduction); measurements, the cost against "
+" adjoint. The step must stay within the stability limit of the explicit "
+"part (see the notes of each scheme; for :class:`~tensormesh.ode.ARS232` "
+"also where the diffusion dominates). With time-dependent boundary data "
+"the observed order of :class:`~tensormesh.ode.ARK324L2SA` falls to "
+"between 2 and 2.5 at steps far above the explicit diffusive limit (order "
+"reduction); measurements, the cost against "
 ":class:`~tensormesh.ode.SSPRK3` and the limits on distorted curved cells "
 "are in ``examples/fluid/dg_imex``."
 msgstr ""
 "显式格式的级钩子（\\ ``stage_hook=``\\ "
-"）会在每个级值求解之后被调用。梯度通过伴随方法穿过各次求解。当步长远大于显式扩散限制时，:class:`~tensormesh.ode.ARS232`"
-" 和 :class:`~tensormesh.ode.ARK324L2SA` 的实测阶数低于其设计阶数（阶数下降）；测量结果、与 "
-":class:`~tensormesh.ode.SSPRK3` 的开销对比以及在畸变曲边单元上的局限，见 "
-"``examples/fluid/dg_imex``\\ 。"
+"）会在每个级值求解之后被调用。梯度通过伴随方法穿过各次求解。时间步长必须保持在显式部分的稳定性限制之内（见各格式的说明；对于 "
+":class:`~tensormesh.ode.ARS232`\\ "
+"，即使在扩散占主导的情形下也是如此）。当边界数据随时间变化且步长远大于显式扩散限制时，:class:`~tensormesh.ode.ARK324L2SA`"
+" 的实测阶数会降至 2 到 2.5 之间（阶数下降）；测量结果、与 :class:`~tensormesh.ode.SSPRK3` "
+"的开销对比以及在畸变曲边单元上的局限，见 ``examples/fluid/dg_imex``\\ 。"
 
-#: ../../source/user_guide/time_integration.rst:601
+#: ../../source/user_guide/time_integration.rst:602
 #: 2223c685e7374bd688ac60bec805266a
 msgid "Differentiability"
 msgstr "可微性"
 
-#: ../../source/user_guide/time_integration.rst:603
+#: ../../source/user_guide/time_integration.rst:604
 #: 0e3c48c97ac2477295bbb76dedddc6bd
 msgid ""
 "Every step is built on a differentiable solve (see :doc:`linear_solvers`), "
 "so back-propagation through a transient simulation is a no-op:"
 msgstr "每一步都建立在可微的求解之上（参见 :doc:`linear_solvers`\\ ），因此对一次瞬态模拟进行反向传播是一件水到渠成的事："
 
-#: ../../source/user_guide/time_integration.rst:615
+#: ../../source/user_guide/time_integration.rst:616
 #: d5c415e02c1847f89574099fbc08d32e
 msgid ""
 "This is what makes transient inverse problems, parameter identification, and"
@@ -1040,31 +1043,31 @@ msgstr ""
 "正是这一点使得瞬态反问题、参数辨识以及基于梯度的偏微分方程设计在 TensorMesh 中变得直截了当 —— 完整的来龙去脉请参见 "
 ":doc:`differentiability`\\ 。"
 
-#: ../../source/user_guide/time_integration.rst:621
+#: ../../source/user_guide/time_integration.rst:622
 #: c9a47988581f498bae91032d116e32fa
 msgid "What's next"
 msgstr "下一步"
 
-#: ../../source/user_guide/time_integration.rst:623
+#: ../../source/user_guide/time_integration.rst:624
 #: cf2dde0b1a974730bf69bce86480e62a
 msgid ":doc:`linear_solvers` — the solver behind every step."
 msgstr ":doc:`linear_solvers` —— 每一步背后的求解器。"
 
-#: ../../source/user_guide/time_integration.rst:624
+#: ../../source/user_guide/time_integration.rst:625
 #: d333f26fa1b044cf9572d1ce78766a97
 msgid ""
 ":doc:`differentiability` — backprop through a transient solve to optimise "
 "parameters or initial conditions."
 msgstr ":doc:`differentiability` —— 通过一次瞬态求解进行反向传播，以优化参数或初始条件。"
 
-#: ../../source/user_guide/time_integration.rst:626
+#: ../../source/user_guide/time_integration.rst:627
 #: 41e4c36087034dbdac84965be8cc5247
 msgid ""
 ":doc:`batched_workflows` — batched initial conditions or parameters with the"
 " same transient driver."
 msgstr ":doc:`batched_workflows` —— 用同一个瞬态驱动器处理批量的初始条件或参数。"
 
-#: ../../source/user_guide/time_integration.rst:628
+#: ../../source/user_guide/time_integration.rst:629
 #: ccb0928d36a84f4886430ec49184f52e
 msgid ""
 ":doc:`../example_gallery/index` — heat, wave, and transient elasticity demos"

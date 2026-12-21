@@ -131,6 +131,13 @@ fixed step.
      - ESDIRK, L-stable, stiffly accurate, stage order 2
      - not SSP
 
+On ``u' = λ_E u + λ_I u`` the amplification factor ``R(z_E, z_I)``
+(``z = λ τ``) of :class:`ARS222` and :class:`ARK324L2SA` tends to 0 as
+``z_I → -∞`` whatever ``z_E``; that of :class:`ARS232` tends to ``-δ
+z_E`` (``|δ| = 0.943``), so with :class:`ARS232` the step must stay within
+the stability limit of the explicit part also where the implicit part
+dominates.
+
 .. autoclass:: tensormesh.ode.ImplicitExplicitRungeKutta
     :members:
 

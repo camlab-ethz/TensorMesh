@@ -400,7 +400,13 @@ class ARS222(ImplicitExplicitRungeKutta):
     * The scheme is stiffly accurate as a whole (both ``b`` are the last
       rows): the new state is the second solve, ``u_1`` has ``f_I``
       implicitly in it, and with the L-stable implicit part a very stiff
-      ``f_I`` is damped completely.
+      ``f_I`` is damped completely: on ``u' = λ_E u + λ_I u`` the
+      amplification factor ``R(z_E, z_I)`` (``z = λ dt``) tends to 0 as
+      ``z_I → -∞``, whatever ``z_E``. Where the diffusion dominates the
+      convection on every mode that the step makes large (a small cell
+      Péclet number), steps beyond the explicit limit above therefore stay
+      stable: in ``examples/fluid/dg_imex``, ``p = 5``, ``ν = 0.05``, steps
+      of up to 80 times the convective bound (``cfl = 40``).
 
     Parameters
     ----------
@@ -472,7 +478,16 @@ class ARS232(ImplicitExplicitRungeKutta):
       convection-dominated DG problems.
     * The new state is not the last stage value (the explicit ``b`` is not
       the last explicit row); the implicit part is stiffly accurate, so
-      ``u_1`` is the second solve plus explicit increments.
+      ``u_1`` is the second solve plus explicit increments, one of them
+      ``-δ dt f_E(u0)``, which no solve damps: on ``u' = λ_E u + λ_I u``,
+      ``R(z_E, z_I) → -δ z_E`` as ``z_I → -∞`` (``|δ| = 0.943``). A mode
+      that the diffusion damps strongly grows unless ``|z_E| < 1.06``, so
+      the step must stay within the explicit limit also where the diffusion
+      dominates: by the spectral radius of the convective operator on the
+      periodic DG meshes above, ``cfl`` below 1.5 to 2.1 for ``p = 1`` to
+      5 (in ``examples/fluid/dg_imex``, ``p = 5``, ``ν = 0.05``: stable at
+      ``cfl = 2.5``, divergent at 5). :class:`ARS222` and
+      :class:`ARK324L2SA` damp these modes.
 
     Parameters
     ----------
@@ -526,6 +541,9 @@ class ARK324L2SA(ImplicitExplicitRungeKutta):
       the coefficient of ``z⁴`` of its stability polynomial is 0.0286. On
       the periodic mesh of :class:`ARS222` the largest stable ``cfl`` of
       the explicit part was 5.2, 5.8, 6.6 and 6.9 for ``p = 1`` to 4.
+    * Coupled: on ``u' = λ_E u + λ_I u``, ``R(z_E, z_I) → 0`` as ``z_I →
+      -∞`` (like ``1 / z_I``) whatever ``z_E``, as for :class:`ARS222`: a
+      mode that the diffusion damps strongly is damped.
     * The new state is not the last stage value (the explicit ``b`` is not
       the last explicit row), so the hook sees four stage values and the new
       state.

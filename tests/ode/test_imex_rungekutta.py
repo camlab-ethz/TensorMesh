@@ -160,6 +160,22 @@ def test_a_very_stiff_implicit_part(scheme):
 
 # catches: evaluations of slopes that no stage uses (the cost per step), solves with different h (no reuse of one
 # factorisation), the implicit slope of a solved stage evaluated instead of taken from the solve
+# catches: a change of the stiff limit of the coupled scheme on u' = z_E u + z_I u (dt = 1): as z_I -> -inf, ARS222
+# (stiffly accurate as a whole) and ARK324L2SA damp every mode whatever z_E, R -> 0 like 1 / z_I; ARS232 keeps the
+# explicit increment of its first stage, R -> -delta z_E, so a strongly damped mode grows once |z_E| > 1 / |delta|
+@pytest.mark.parametrize("scheme", SCHEMES)
+def test_the_stiff_limit(scheme):
+    zI = -1e8
+    delta = -2.0 * math.sqrt(2.0) / 3.0
+    for zE in (0.5j, 2j, -3.0, 1.0 + 4j):
+        stepper = scheme(lambda t, u: zE * u, lambda t, u: zI * u, lambda t, h, r: r / (1 - h * zI))
+        R = complex(stepper.step(0.0, torch.ones(1, dtype=torch.complex128), 1.0)[0])
+        if scheme is ARS232:
+            assert abs(R + delta * zE) < 1e-6 * abs(zE), f"ARS232: R = {R}, expected {-delta * zE}"
+        else:
+            assert abs(R) < 1e-6, f"{scheme.__name__}: R = {R} at z_E = {zE}"
+
+
 @pytest.mark.parametrize("scheme, explicit, implicit, solves", [(ARS222, 2, 0, 2), (ARS232, 3, 0, 2),
                                                                 (ARK324L2SA, 4, 1, 3)])
 def test_evaluations_per_step(scheme, explicit, implicit, solves):
