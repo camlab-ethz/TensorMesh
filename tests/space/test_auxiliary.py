@@ -5,6 +5,8 @@ Hiptmair and Xu, Nodal auxiliary space preconditioning in H(curl) and H(div) spa
 Parallel auxiliary space AMG solver for H(div) problems, SIAM J. Sci. Comput. 34 (2012).
 """
 import importlib.util
+import re
+import warnings
 
 import pytest
 import torch
@@ -387,7 +389,8 @@ def test_auxiliary_solver_choice():
     with pytest.raises(TypeError):
         AMGX_CONFIG["smoother"]["solver"] = "JACOBI"
     config = json.loads(amgx_solver({"smoother": {"scope": "smoother", "solver": "MULTICOLOR_GS"}}).config)
-    assert config["solver"]["smoother"]["solver"] == "MULTICOLOR_GS" and AMGX_CONFIG["smoother"]["solver"] == "JACOBI_L1"
+    assert config["solver"]["smoother"]["solver"] == "MULTICOLOR_GS"
+    assert AMGX_CONFIG["smoother"]["solver"] == "JACOBI_L1"
     text = '{"config_version": 2, "solver": {"solver": "AMG", "max_iters": 1}}'
     assert amgx_solver(text).config == text
     with pytest.raises(ValueError, match="config_version"):
@@ -528,13 +531,23 @@ def test_matrices_that_are_not_positive_definite(solver):
     x = singular.solve(b, rtol=1e-8)
     assert float((A @ x - b).norm()) <= 1e-7 * float(b.norm())
     Q, A_div = system(mesh, "RT", 1, 1.0, 0.0)
-    # here the round-off of Cᵀ A C is positive (the div-div matrix is assembled from rank-one products of rounded
-    # values): a warning, and conjugate gradients stops at the first step that is not positive definite
-    with pytest.warns(UserWarning, match=r"Cᵀ A C is no larger than the round-off of its products.*β = 0"):
-        ads = ADS(A_div, Q, essential=True, solver=solver)
-    with pytest.warns(UserWarning, match="broke down"):
-        _, info = ads.solve(rhs(A_div.shape[0]), return_info=True)
-    assert not info["converged"] and info["iterations"] < 10
+    # Cᵀ A C is the round-off of the products here, and how the assembly rounds depends on the machine: a diagonal
+    # with zeros (the error), or a positive one (a warning, and conjugate gradients stops at the first step that is
+    # not positive definite); test_auxiliary_matrix_round_off checks both with exact values
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        try:
+            ads = ADS(A_div, Q, essential=True, solver=solver)
+        except ValueError as error:
+            assert re.search(r"Cᵀ A C is not positive definite.*β = 0", str(error)), error
+            ads = None
+    if ads is not None:
+        messages = [str(w.message) for w in caught]
+        assert any(re.search(r"Cᵀ A C is no larger than the round-off of its products.*β = 0", m)
+                   for m in messages), messages
+        with pytest.warns(UserWarning, match="broke down"):
+            _, info = ads.solve(rhs(A_div.shape[0]), return_info=True)
+        assert not info["converged"] and info["iterations"] < 10
     _, A_neg = system(mesh, "N1curl", 1, 1.0, -1000.0)
     with pytest.raises(ValueError, match="negative diagonal entries"):
         AMS(A_neg, W, essential=True, solver=solver)
@@ -543,6 +556,32 @@ def test_matrices_that_are_not_positive_definite(solver):
     with pytest.raises(ValueError, match="not finite"):
         AMS(SparseMatrix(values, A_neg.row_indices, A_neg.col_indices, shape=tuple(A_neg.shape)), W,
             essential=True, solver=solver)
+
+
+# catches: a check of the auxiliary matrices that takes the round-off of a product that vanishes in exact arithmetic
+# for a positive definite matrix, or that flags one above the round-off (the values are exact in any order of the sums)
+def test_auxiliary_matrix_round_off():
+    from tensormesh.space.auxiliary import _auxiliary_matrix
+
+    def matrix(rows):
+        dense = torch.tensor(rows, dtype=DT)
+        row, col = dense.nonzero(as_tuple=True)
+        return SparseMatrix(dense[row, col], row, col, shape=tuple(dense.shape))
+
+    eps = torch.finfo(DT).eps
+    P = matrix([[1.0], [1.0]])
+    # Pᵀ A P = 0: an error
+    with pytest.raises(ValueError, match=r"Pᵀ A P is not positive definite: 1 of its 1 diagonal entries.*the cause"):
+        _auxiliary_matrix(P, matrix([[1.0, -1.0], [-1.0, 1.0]]), "Pᵀ A P", "the cause")
+    # Pᵀ A P = 2 eps, below the bound eps · max|P| · max(|P|ᵀ l1) = eps (4 + 2 eps): a warning
+    with pytest.warns(UserWarning, match=r"Pᵀ A P is no larger than the round-off of its products.*the cause"):
+        Q = _auxiliary_matrix(P, matrix([[1.0, -1.0], [-1.0, 1.0 + 2 * eps]]), "Pᵀ A P", "the cause")
+    assert float(Q @ torch.ones(1, dtype=DT)) == 2 * eps
+    # Pᵀ A P = 8 eps, above it: neither
+    with warnings.catch_warnings():
+        warnings.filterwarnings("error", message="the auxiliary matrix")
+        Q = _auxiliary_matrix(P, matrix([[1.0, -1.0], [-1.0, 1.0 + 8 * eps]]), "Pᵀ A P", "the cause")
+    assert float(Q @ torch.ones(1, dtype=DT)) == 8 * eps
 
 
 # catches: an empty matrix (every DOF on an essential facet) that fails in the setup (the power iteration of the

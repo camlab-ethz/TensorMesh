@@ -247,11 +247,12 @@ def _auxiliary_matrix(P: SparseMatrix, A: SparseMatrix, name: str, cause: str) -
 
     Every column of ``P`` is a nonzero vector that a positive definite ``A`` does not annihilate, so the diagonal
     is positive. A Galerkin matrix that vanishes in exact arithmetic (``Gᵀ A G`` and ``Cᵀ A C`` at ``β = 0``) is
-    the round-off of the products, mostly with diagonal entries of both signs, which no auxiliary solver can take
-    for a positive definite matrix: a ``ValueError`` that gives ``cause``. Its diagonal can also come out positive
-    (where ``A`` is assembled from products of rounded values, ``cᵀ A c`` is a sum of squares): a diagonal
-    no larger than the bound ``eps · max|P| · max(|P|ᵀ l1)`` of that round-off (``l1`` the row sums of ``|A|``)
-    warns, as it may also be a very small ``β``.
+    the round-off of the products, mostly with diagonal entries that are zero or of both signs, which no auxiliary
+    solver can take for a positive definite matrix: a ``ValueError`` that gives ``cause``. Its diagonal can also
+    come out positive (where ``A`` is assembled from products of rounded values, ``cᵀ A c`` is a sum of squares;
+    which of the two depends on how the machine rounds the assembly): a diagonal no larger than the bound
+    ``eps · max|P| · max(|P|ᵀ l1)`` of that round-off (``l1`` the row sums of ``|A|``) warns, as it may also be a
+    very small ``β``.
     """
     Q = _galerkin(P, A)
     values, row, col, shape = _parts(Q)

@@ -1340,9 +1340,11 @@ on patches (vertex stars) or a first step to degree 1 inside the cell
   With the gradient correction, `AMS` raises `ValueError` when a diagonal
   entry of \(G^\top A G\) comes out zero or negative, which the round-off of
   a vanishing product mostly gives, and warns when its diagonal is no larger
-  than that round-off (on structured meshes it can come out positive); `ADS`
-  does the same for \(C^\top A C\), where \(\beta = 0\) makes the inner AMS
-  matrix vanish.
+  than that round-off (it can come out positive on structured meshes,
+  depending on how the machine rounds the assembly); `ADS` does the same for
+  \(C^\top A C\), where \(\beta = 0\) makes the inner AMS matrix vanish (for
+  `"RT"` 1 on a 3 × 3 × 3 box, 111 of its 117 diagonal entries come out
+  exactly zero on x86-64 and all of them positive on Apple silicon).
   It would need a projection of \(b\) and of the result onto the complement
   of the gradients (a Poisson solve with \(G\)) or a gauge (a mixed form with
   a Lagrange multiplier, solved by MINRES with AMS and a Poisson
