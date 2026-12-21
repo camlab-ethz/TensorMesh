@@ -1200,7 +1200,7 @@ class PortModes:
         ``[K]`` bool: the modes aligned to the modes of ``reference=`` of
         :func:`port_modes` (simple modes matched to simple ones, scaled to
         ``|N_k| = 1`` with the sign that follows the reference); all
-        ``False`` without a reference.
+        ``False`` without a reference; a copy, on the mesh's device.
     biorthogonality : float
         ``max_{k≠l} |H_kl| / sqrt(|H_kk H_ll|)`` of ``H = sym(Xᵀ R)`` (``0`` for
         one mode): round-off for well separated modes, larger for nearly
