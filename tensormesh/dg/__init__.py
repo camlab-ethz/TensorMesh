@@ -28,7 +28,12 @@ every stage value of a time step as the stage hook of an integrator.
 triangles) keeps the density and the pressure of the Euler equations
 positive at these points as a stage hook, and rejects a stage value whose
 cell mean is not admissible. Time stepping: :class:`tensormesh.ode.SSPRK3`
-or :class:`tensormesh.ode.RK4`.
+or :class:`tensormesh.ode.RK4`, or an implicit-explicit scheme
+(:class:`tensormesh.ode.ARS232`, :class:`tensormesh.ode.ARK324L2SA`,
+:class:`tensormesh.ode.ARS222`) with the convective terms explicit
+(:meth:`ConservationLaw.convective_rhs`, step
+:meth:`ConservationLaw.convective_time_step`) and the diffusive terms of a
+linear law implicit (:class:`ImplicitDiffusion`).
 
 .. code-block:: python
 
@@ -62,7 +67,8 @@ from .advection import LinearAdvection
 from .euler import CompressibleEuler
 from .navier_stokes import CompressibleNavierStokes
 from .positivity import PositivityLimiter
+from .imex import ImplicitDiffusion
 
 __all__ = ["ConservationLaw", "LinearAdvection", "CompressibleEuler", "CompressibleNavierStokes",
            "ArtificialViscosity", "AdmissibilityCheck", "AdmissibilityReport", "InadmissibleStateError",
-           "PositivityLimiter"]
+           "PositivityLimiter", "ImplicitDiffusion"]
