@@ -163,13 +163,20 @@ class AdmissibilityCheck:
 
     Notes
     -----
-    The state at the start of a step is the new state of the step before:
-    a check of the same tensor, unchanged since (the same object and the
-    same in-place version; not for inference tensors, which count no
-    in-place changes), is skipped, so a step of
-    :class:`~tensormesh.ode.SSPRK3` costs three checks. A check needs the
+    The state at the start of a step is the new state of the step before,
+    checked already: a check of the tensor checked last, unchanged since
+    (the same object and the same in-place version), at the same time and
+    on the same points of the law (``law.evaluator.points``: the same
+    tensor, unchanged, so not after :meth:`~tensormesh.dg.ConservationLaw.update_points`
+    to other points) is skipped, so a step of
+    :class:`~tensormesh.ode.SSPRK3` costs three checks. Never skipped are
+    inference tensors (states or points), which count no in-place changes,
+    and times that require grad. Whatever else the check depends on, the
+    parameters of the law and data of its boundary conditions, is not seen:
+    call :meth:`reset` after changing them between steps. A check needs the
     values of the state: it reads them to the host once (one
-    synchronisation on a GPU), and cannot run inside :func:`torch.func.vmap`
+    synchronisation on a GPU; the time of a skipped check is compared on the
+    host too), and cannot run inside :func:`torch.func.vmap`
     (:class:`RuntimeError`).
 
     Examples
@@ -196,7 +203,7 @@ class AdmissibilityCheck:
         self.law = law
         self.minima: Dict[str, float] = {}
         self.checks = 0
-        self._last = None                                 # (weakref of the last state checked, its version)
+        self._last = None                                 # what the last check depended on (see _memo)
 
     def reset(self) -> None:
         """Forget the minima, the count and the last state checked."""
@@ -205,8 +212,8 @@ class AdmissibilityCheck:
         self._last = None
 
     def __call__(self, t, u, stage=None):
-        last, version = self._last, _version_counter(u)
-        if last is not None and version is not None and last[0]() is u and last[1] == version:
+        memo = self._memo(t, u)
+        if memo is not None and self._last is not None and _same_check(self._last, memo):
             return None                                   # checked already (the new state of the step before)
         self._last = None
         minima = self.law.check_admissible(u, t, stage=stage)
@@ -214,15 +221,51 @@ class AdmissibilityCheck:
         for name, value in minima.items():
             old = self.minima.get(name)
             self.minima[name] = value if old is None or not value >= old else old
-        if version is not None:                           # inference tensors count no in-place changes: no memo
-            try:
-                self._last = (weakref.ref(u), version)
-            except TypeError:                             # a tensor that takes no weak reference
-                pass
+        self._last = memo
         return None
+
+    def _memo(self, t, u):
+        """What a check of ``u`` at ``t`` depends on besides the law: ``(state, its version, points, their version,
+        time)``, the tensors as weak references and a time tensor as a detached copy; ``None`` where that cannot be
+        told (inference tensors count no in-place changes; a time that requires grad; a law without points)."""
+        points = getattr(getattr(self.law, "evaluator", None), "points", None)
+        if not isinstance(points, torch.Tensor):
+            return None
+        version, points_version = _version_counter(u), _version_counter(points)
+        if version is None or points_version is None:
+            return None
+        if isinstance(t, torch.Tensor):
+            if t.requires_grad or _is_functorch(t) or t.numel() != 1:
+                return None
+            t = t.detach().clone()                        # a copy: a time changed in place later is another time
+        try:
+            return (weakref.ref(u), version, weakref.ref(points), points_version, t)
+        except TypeError:                                 # a tensor that takes no weak reference
+            return None
 
     def __repr__(self) -> str:
         return f"AdmissibilityCheck({type(self.law).__name__}, checks={self.checks})"
+
+
+def _same_check(last, memo) -> bool:
+    """Whether two memos of :meth:`AdmissibilityCheck._memo` are of the same state, points and time (the time compared
+    last, on the host, only when the rest agrees)."""
+    if last[0]() is not memo[0]() or last[1] != memo[1] or last[2]() is not memo[2]() or last[3] != memo[3]:
+        return False
+    try:
+        return _time_value(last[4]) == _time_value(memo[4])
+    except (TypeError, ValueError, RuntimeError):         # a time that cannot be read: no memo
+        return False
+
+
+def _time_value(t) -> float:
+    return float(t.detach()) if isinstance(t, torch.Tensor) else float(t)
+
+
+def _is_functorch(u: torch.Tensor) -> bool:
+    """Whether ``u`` is a tensor of a :mod:`torch.func` transform (whose values cannot be read)."""
+    test = getattr(getattr(torch._C, "_functorch", None), "is_functorch_wrapped_tensor", None)
+    return bool(test(u)) if test is not None else False
 
 
 def _location(index: int, shape: Tuple[int, ...]) -> Tuple[int, ...]:

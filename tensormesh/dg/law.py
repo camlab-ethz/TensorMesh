@@ -55,7 +55,7 @@ from ..space.evaluate import SpaceEvaluator, _version_counter
 from ..space.facet_assembler import _select_facets
 from ..space.space import FunctionSpace
 from ..space.tables import positive_order as _positive_order
-from .admissibility import AdmissibilityReport, InadmissibleStateError, _location, _minimum
+from .admissibility import AdmissibilityReport, InadmissibleStateError, _is_functorch, _location, _minimum
 from .shock import ArtificialViscosity, modal_sensor, modal_table
 
 __all__ = ["ConservationLaw"]
@@ -331,12 +331,6 @@ def _neighbour_max(values: torch.Tensor, table: torch.Tensor) -> torch.Tensor:
     """
     gathered = values.index_select(-1, table.reshape(-1))
     return gathered.reshape(tuple(values.shape[:-1]) + tuple(table.shape)).amax(-1)
-
-
-def _is_functorch(u: torch.Tensor) -> bool:
-    """Whether ``u`` is a tensor of a :mod:`torch.func` transform (whose values cannot be read)."""
-    test = getattr(getattr(torch._C, "_functorch", None), "is_functorch_wrapped_tensor", None)
-    return bool(test(u)) if test is not None else False
 
 
 def _pick(states, where: str, side: Optional[str] = None, group: Optional[str] = None):

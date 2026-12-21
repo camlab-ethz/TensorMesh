@@ -434,6 +434,50 @@ def test_admissibility_check_memo_minima_and_reset():
         AdmissibilityCheck(lambda t, u: u)
 
 
+# catches: a memo that skips the check of the state checked last at another time (a boundary state that depends on
+# t) or on other points (update_points, or the points changed in place), or for a time that requires grad
+def test_the_memo_follows_the_time_and_the_points():
+    good, bad = torch.tensor(LEFT, dtype=DT), torch.tensor((1.0, 0.0, 0.0, -1.0), dtype=DT)     # bad: p = -0.4
+
+    def by_time(x, t=0.0):                                         # admissible before t = 0.5, not after
+        return torch.where(torch.as_tensor(t) < 0.5, good.to(x), bad.to(x)).expand(*x.shape[:-1], 4)
+
+    def by_place(x, t=0.0):                                        # admissible for x < 2, not beyond
+        return torch.where(x[..., :1] < 2.0, good.to(x), bad.to(x))
+    law = euler_on("tri", 1, conditions={"boundary": by_time})
+    u = smooth_state(law)
+    check = AdmissibilityCheck(law)
+    check(0.0, u)
+    check(torch.tensor(0.0, dtype=DT), u, Stage(0, 3, 0.0, 0.1))
+    assert check.checks == 1                                       # the same state, time and points: skipped
+    with pytest.raises(InadmissibleStateError) as caught:
+        check(1.0, u)
+    assert (caught.value.report.where, caught.value.report.time) == ("exterior state", 1.0)
+    t = torch.tensor(0.25, dtype=DT, requires_grad=True)
+    check(t, u)
+    check(t, u)
+    assert check.checks == 3                                       # a time that requires grad: always checked
+
+    law = euler_on("tri", 1, conditions={"boundary": by_place})
+    u = smooth_state(law)
+    check = AdmissibilityCheck(law)
+    check(0.0, u)
+    points = law.evaluator.points.detach().clone()
+    shift = torch.tensor([5.0, 0.0], dtype=DT)
+    law.update_points(points + shift)
+    with pytest.raises(InadmissibleStateError) as caught:
+        check(0.0, u)
+    assert caught.value.report.where == "exterior state"
+    law.update_points(points)
+    check(0.0, u)
+    assert check.checks == 2
+    with torch.no_grad():
+        points.add_(shift)                                         # the points of the law, changed in place
+    with pytest.raises(InadmissibleStateError) as caught:
+        check(0.0, u)
+    assert caught.value.report.where == "exterior state"
+
+
 # catches: a hook that detaches, copies or reorders the stage values (the graph of the step changes)
 def test_derivatives_through_a_checked_step():
     law = euler_on("tri", 1, shock_capturing=ArtificialViscosity(threshold=-3.0))
@@ -444,7 +488,7 @@ def test_derivatives_through_a_checked_step():
     def derivatives(hook):
         u = u0.clone().requires_grad_(True)
         step = stepper(law, hook)
-        u1 = step.step(0.0, step.step(0.0, u, dt), dt)
+        u1 = step.step(dt, step.step(0.0, u, dt), dt)
         loss = (u1 ** 2).sum()
         g, = torch.autograd.grad(loss, u, create_graph=True)
         hvp, = torch.autograd.grad((g * direction).sum(), u)
