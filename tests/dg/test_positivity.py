@@ -374,6 +374,37 @@ def test_time_step_bound(degree, factor):
     assert float(PositivityLimiter(law).time_step(u, cfl=0.5)) == pytest.approx(0.5 * float(dt), rel=1e-15)
 
 
+# catches: a time step that is NaN, silently, for a state that is not admissible at a point of S_K that the residual
+# does not evaluate (inside a cell: the density below, at least 0.1 at the cell and facet quadrature points, is -0.41
+# at the point (1/4, 1/4) of the special quadrature of p = 2), or at a cell point
+def test_time_step_rejects_a_state_not_admissible_at_its_points():
+    law = euler_on("tri", 2)
+    limiter = PositivityLimiter(law)
+    u = smooth_state(law)
+    nb = law.space.nb
+    dip = torch.tensor([0.774819, 5.0, 5.0, 0.464787, 0.720845, 0.720845], dtype=DT)
+    u[3 * nb:4 * nb] = E_.conservative(dip, torch.zeros(nb, 2, dtype=DT), torch.ones(nb, dtype=DT), law.gamma)
+    assert law.check_admissible(u)["density"] > 0.09, "control: admissible where the residual evaluates it"
+    assert float(point_values(limiter, u)[3, :, 0].min()) < -0.4
+    with pytest.raises(InadmissibleStateError) as caught:
+        limiter.time_step(u, 0.2)
+    report = caught.value.report
+    assert (report.quantity, report.where, report.index, report.time) == ("density", "limiter point", 3, 0.2)
+    assert report.value == pytest.approx(float(point_values(limiter, u)[3, :, 0].min()), rel=1e-12)
+    xi = limiter._points()[0][report.point]
+    nodes = law.evaluator.points[law.evaluator.elements[3]][:3]
+    assert np.allclose(report.x, (nodes[0] + xi[0] * (nodes[1] - nodes[0]) + xi[1] * (nodes[2] - nodes[0])).tolist(),
+                       atol=1e-13)
+    assert "point %d of the positivity limiter" % report.point in str(caught.value)
+    assert math.isnan(float(limiter.time_step(u, 0.2, check=False)))       # the silent result of before
+    bad = smooth_state(law)
+    bad[6 * nb:7 * nb, 0] = -0.5                                   # the same at every point: a cell point reported
+    report = pytest.raises(InadmissibleStateError, limiter.time_step, bad).value.report
+    assert (report.where, report.index, report.value) == ("cell", 6, -0.5) and report.point < law.space._cell_tables(
+        law.quadrature_order)["xi"].shape[0]
+    assert torch.equal(limiter.time_step(smooth_state(law)), limiter.time_step(smooth_state(law), check=False))
+
+
 # ======================================================================================
 # derivatives
 # ======================================================================================

@@ -47,12 +47,14 @@ class AdmissibilityReport:
         ``"cell"`` (a cell quadrature point), ``"interior facet"``,
         ``"boundary facet"`` (the interior side), ``"exterior state"`` (the
         state a boundary condition gives the numerical flux), ``"viscous
-        exterior state"`` (the one it gives the viscous terms) or ``"cell
+        exterior state"`` (the one it gives the viscous terms), ``"cell
         mean"`` (the mean of a cell, from
-        :class:`~tensormesh.dg.PositivityLimiter`).
+        :class:`~tensormesh.dg.PositivityLimiter`) or ``"limiter point"`` (a
+        point of the set ``S_K`` of
+        :meth:`PositivityLimiter.time_step <tensormesh.dg.PositivityLimiter.time_step>`).
     index : int
-        The cell for ``"cell"`` and ``"cell mean"``, otherwise the facet (a
-        row of ``mesh.entities.facets``).
+        The cell for ``"cell"``, ``"cell mean"`` and ``"limiter point"``,
+        otherwise the facet (a row of ``mesh.entities.facets``).
     cell : int
         The cell whose state it is (for an interior facet, the cell on
         ``side``).
@@ -61,8 +63,8 @@ class AdmissibilityReport:
     group : str or None
         The boundary group of a boundary facet or exterior state.
     point : int or None
-        The quadrature point (of the cell rule, or of the facet rule);
-        ``None`` for a cell mean.
+        The quadrature point (of the cell rule, or of the facet rule), the
+        point of ``S_K`` for a limiter point; ``None`` for a cell mean.
     x : tuple of float
         Its physical coordinates (for a cell mean: of the cell's reference
         centroid).
@@ -98,7 +100,7 @@ class AdmissibilityReport:
         if self.stage is not None:
             describe = getattr(self.stage, "describe", None)
             when += f" ({describe() if callable(describe) else self.stage})"
-        if self.where == "cell":
+        if self.where in ("cell", "limiter point"):
             place = f"cell {self.index}"
         elif self.where == "cell mean":
             place = f"the mean of cell {self.index}"
@@ -115,7 +117,12 @@ class AdmissibilityReport:
         else:
             what = f"{self.quantity} = {self.value:.6g} is not positive"
         minima = ", ".join(f"{k} {v:.6g}" for k, v in self.minima.items())
-        at = "" if self.point is None else f", quadrature point {self.point}"
+        if self.point is None:
+            at = ""
+        elif self.where == "limiter point":
+            at = f", point {self.point} of the positivity limiter"
+        else:
+            at = f", quadrature point {self.point}"
         over = "all cell means" if self.where == "cell mean" else "all points"
         return (f"inadmissible state at {when}: {what} at {place}{at}, x = ({point})"
                 f"{batch}" + (f"; smallest values over {over}: {minima}" if minima else ""))

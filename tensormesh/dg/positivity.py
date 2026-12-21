@@ -569,7 +569,7 @@ class PositivityLimiter:
     # ------------------------------------------------------------------ #
     # the time step of the positivity property, statistics
     # ------------------------------------------------------------------ #
-    def time_step(self, u: torch.Tensor, t=0.0, cfl: float = 1.0) -> torch.Tensor:
+    def time_step(self, u: torch.Tensor, t=0.0, cfl: float = 1.0, *, check: bool = True) -> torch.Tensor:
         r"""The step of the positivity property, ``cfl · (2/3) ŵ_1 min_K |K| / (|∂K| a_K)``, without gradients.
 
         ``a_K`` is the largest ``cell_speed`` (``|v| + c``) at the points
@@ -589,12 +589,27 @@ class PositivityLimiter:
             The time.
         cfl : float, optional
             A factor, default 1 (the bound itself).
+        check : bool, optional
+            Keyword-only: check first that the state is admissible at these
+            points (default; one host synchronisation), where ``a_K`` is not
+            defined otherwise. ``False``: no check, and a step that is NaN
+            for such a state.
 
         Returns
         -------
         torch.Tensor
             0-d, the minimum over the cells and the batch (``inf`` without
             cells or for a batch of size zero).
+
+        Raises
+        ------
+        InadmissibleStateError
+            With ``check``, if the state is not finite or its density or
+            pressure is not positive at a point of ``S_K`` (``where =
+            "cell"`` at a cell quadrature point, otherwise ``"limiter
+            point"``, ``point`` its index in ``S_K``: a point of a facet of
+            the cell or inside it, which the residual need not evaluate) or
+            at such an exterior state (``"exterior state"``).
         """
         law = self.law
         if isinstance(cfl, bool) or not isinstance(cfl, numbers.Real) or not cfl > 0:
@@ -607,19 +622,32 @@ class PositivityLimiter:
             t = law._time(t)
             tables = self._tables(u.dtype, u.device)
             c = u.reshape(tuple(u.shape[:-2]) + (E, nb, C))
-            values = torch.einsum("pb,...ebc->...epc", tables["value"], c)
-            a = law._call_cell_speed(values, self._x(tables), t).amax(-1)            # [*batch, E]
-            a = torch.maximum(a, _neighbour_max(a, law._neighbour_table()))
+            values = torch.einsum("pb,...ebc->...epc", tables["value"], c)            # [*batch, E, P, C]
+            x = self._x(tables)                                                       # [E, P, D]
+            exterior = []                                                             # (trace, exterior state)
             if law._overrides("boundary_state") and not law._overrides("boundary_flux"):
                 ut = u.movedim(-1, -2)
                 for name, trb in zip(law._boundary_names, law._boundary_traces):
-                    if not trb.facets.shape[0]:
-                        continue
-                    um = law._on_side(trb, ut, "minus")
-                    ub = law._call_boundary_state(name, um, trb.normal, trb.x, t)
-                    s = law._call_cell_speed(ub, trb.x, t).amax(-1)                   # [*batch, F]
-                    cells = trb.cells("minus")
-                    a = a.scatter_reduce(-1, cells.expand(s.shape), s, reduce="amax", include_self=True)
+                    if trb.facets.shape[0]:
+                        um = law._on_side(trb, ut, "minus")
+                        exterior.append((name, trb, law._call_boundary_state(name, um, trb.normal, trb.x, t)))
+            if check:
+                if _is_functorch(u):
+                    raise RuntimeError("PositivityLimiter.time_step checks the state on the host and cannot run "
+                                       "inside a torch.func transform; pass check=False")
+                n_cell = self._points()[1]
+                # the cell quadrature points first, so that the worst of them is reported as a point of the cell
+                sets = [("cell", None, None, values[..., :n_cell, :], x[:, :n_cell], None, None),
+                        ("limiter point", None, None, values, x, None, None)]
+                sets += [("exterior state", None, name, ub, trb.x, trb.facets, trb.cells("minus"))
+                         for name, trb, ub in exterior]
+                law._admissibility_check(sets, t, None)
+            a = law._call_cell_speed(values, x, t).amax(-1)                           # [*batch, E]
+            a = torch.maximum(a, _neighbour_max(a, law._neighbour_table()))
+            for name, trb, ub in exterior:
+                s = law._call_cell_speed(ub, trb.x, t).amax(-1)                       # [*batch, F]
+                cells = trb.cells("minus")
+                a = a.scatter_reduce(-1, cells.expand(s.shape), s, reduce="amax", include_self=True)
             n = _lobatto_size(law.degree)
             factor = 1.0 if law.degree == 0 else 2.0 / (3.0 * n * (n - 1))
             ratio = law._cell_size() / (2 * law.space.dim)                            # |K| / |∂K|
