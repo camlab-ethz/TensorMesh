@@ -1,7 +1,6 @@
 """Tests of ``SSPRK3``, ``RK4`` and of ``ExplicitRungeKutta.step`` on states of any shape.
 
-Specification: section 2.4 of the DG design (draft 3), item 10 of section 9, and test 10 of section 5
-(the time-stepping half; the ``time_step`` half is in tests/dg). ``SSPRK3(f=None)`` is the Shu-Osher
+The tests of ``time_step`` are in tests/dg. ``SSPRK3(f=None)`` is the Shu-Osher
 scheme with the Butcher tableau ``a = [[0, 0, 0], [1, 0, 0], [1/4, 1/4, 0]]``, ``b = [1/6, 1/6, 2/3]``,
 ``c = [0, 1, 1/2]``; ``RK4(f=None)`` the classical one; both store their tableaux in float64 and call
 ``f(t, u)`` when it is given. ``step(t0, u0, dt)`` accepts ``u0`` of any shape (0-d included), passes
@@ -36,7 +35,7 @@ RK4_C = [0.0, 0.5, 0.5, 1.0]
 
 def api(name):
     if not hasattr(tm_ode, name):
-        pytest.fail("tensormesh.ode does not export %r (section 2.4)" % name)
+        pytest.fail("tensormesh.ode does not export %r" % name)
     return getattr(tm_ode, name)
 
 
@@ -89,9 +88,9 @@ def ode(t, u):
 # ======================================================================================
 # the tableaux
 # ======================================================================================
-# catches (section 2.4): tableaux built in float32 (1/6 and 2/3 rounded, ~3e-8 per step), entries of
+# catches: tableaux built in float32 (1/6 and 2/3 rounded, ~3e-8 per step), entries of
 # another scheme (Heun's or Kutta's third-order method, the 3/8 rule), c not [0, 1, 1/2] / [0, 1/2, 1/2,
-# 1]: a, b and c are float64 tensors equal entry by entry to the fractions of the design (to 2 ulp)
+# 1]: a, b and c are float64 tensors equal entry by entry to the exact fractions (to 2 ulp)
 @needs_tableaux
 @pytest.mark.parametrize("name, a, b, c", [("SSPRK3", SSPRK3_A, SSPRK3_B, SSPRK3_C), ("RK4", RK4_A, RK4_B, RK4_C)])
 def test_tableau_entries_in_float64(name, a, b, c):
@@ -105,7 +104,7 @@ def test_tableau_entries_in_float64(name, a, b, c):
     assert stepper.s == len(b)
 
 
-# catches (section 2.4): a tableau that is not of order 3 (SSPRK3) / 4 (RK4), or whose c is not the row
+# catches: a tableau that is not of order 3 (SSPRK3) / 4 (RK4), or whose c is not the row
 # sums of a: the order conditions hold exactly in float64 for the stored tableau
 @needs_tableaux
 @pytest.mark.parametrize("name, order", [("SSPRK3", 3), ("RK4", 4)])
@@ -121,7 +120,7 @@ def test_order_conditions(name, order):
     assert float(torch.triu(a).abs().max()) == 0.0, "explicit: a strictly lower triangular"
 
 
-# catches (section 2.4): SSPRK3 replaced by another three-stage third-order scheme (all of which pass
+# catches: SSPRK3 replaced by another three-stage third-order scheme (all of which pass
 # the order conditions and the observed order), a wrong c, float32 tableaux: one step on a nonlinear,
 # non-autonomous ODE equals the Shu-Osher form to round-off (and RK4 the classical scheme), for vector
 # states and several step sizes
@@ -136,7 +135,7 @@ def test_one_step_equals_the_schemes(dt):
     assert float((heun - shu_osher(ode, t0, u0, dt)).abs().max()) > 1e-8, "control: Heun's RK3 differs"
 
 
-# catches (section 2.4): a scheme of lower order (a wrong weight, a wrong stage time): the observed
+# catches: a scheme of lower order (a wrong weight, a wrong stage time): the observed
 # orders on an autonomous ODE (u' = -u^2, u = 1 / (1 + t)) and a non-autonomous one (u' = -2 t u + cos t,
 # solved by my RK4 with a tiny step) are 3 and 4
 @needs_tableaux
@@ -175,7 +174,7 @@ def test_observed_orders(name, order):
 # ======================================================================================
 # step on states of any shape
 # ======================================================================================
-# catches (section 2.4): a step that flattens the state before calling forward (forward must receive
+# catches: a step that flattens the state before calling forward (forward must receive
 # the shape of u0), flattens and reassembles in the wrong order, rejects 0-d or multi-dimensional
 # states, modifies u0 in place or returns u0 itself: on a [2, 3, 4] state with a right-hand side that
 # acts along the last axis (a matrix product) the step equals my Butcher step on the same state and
@@ -212,7 +211,7 @@ def test_step_on_states_of_any_shape(name, tableau):
     close(out0, butcher(*tableau, lambda t, u: -u * u, 0.0, s0, 0.1), what="0-d state")
 
 
-# catches (section 2.4, "for 1-D states the results are unchanged"): the existing behaviour of
+# catches: the existing behaviour of
 # ExplicitRungeKutta.step for 1-D states: ExplicitEuler subclasses, a custom tableau given as float32
 # tensors (converted to the state's dtype), an integer t0, a float32 state giving a float32 result
 def test_existing_behaviour_for_1d_states():
@@ -244,7 +243,7 @@ class _Param(nn.Module):
         self.theta = theta
 
 
-# catches (section 2.4): stages combined in place (k[i] += f breaks the backward of any scheme with two
+# catches: stages combined in place (k[i] += f breaks the backward of any scheme with two
 # or more stages), dt or t detached, a step that is not twice differentiable: the gradients of a
 # scalar of the step with respect to u0, dt (a 0-d tensor) and a parameter of forward (a tensor that
 # requires grad and an nn.Parameter) equal those of my out-of-place Butcher step, and so do the
@@ -300,7 +299,7 @@ def test_first_and_second_derivatives_through_a_step(name, tableau, param):
 # ======================================================================================
 # f= and the subclass form
 # ======================================================================================
-# catches (section 9, item 10): f ignored, f stored after the base constructor (a __post_init__ that
+# catches: f ignored, f stored after the base constructor (a __post_init__ that
 # calls forward then fails), a non-callable f accepted, no fallback to the base forward without f
 # (u' = u), a subclass whose forward is ignored in favour of f
 @needs_tableaux

@@ -335,7 +335,7 @@ class TraceEvaluator(EvaluatorBase):
         return jacobian(points[rows], dN)
 
     def _map_geometry(self, side: str, positions=None) -> Geometry:
-        r"""Geometry of the map of section 3.2 on ``side``: ``J_K`` (mesh frame) or ``J̃ = J_K Dσ`` (sorted).
+        r"""Geometry of the reference-to-physical map on ``side``: ``J_K`` (mesh frame) or ``J̃ = J_K Dσ`` (sorted).
 
         For all facets it is cached; for a subset (``positions``) the cache is
         read if present but never written.

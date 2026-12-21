@@ -1,7 +1,7 @@
 """Self-tests of the reference machinery (``_reference.py``) and of the mesh fixtures.
 
 None of these tests needs ``tensormesh.space``. They establish the controls the feature
-tests rely on -- closed-form integrals, the statements of the design about the reference
+tests rely on -- closed-form integrals, the conventions of the reference
 cells, TensorMesh's existing ``Transformation`` for the geometry, internal consistency of
 the bases (duality, de Rham identities, continuity of the mapped bases on curved meshes) --
 and check that the fixtures have the properties the feature tests need (local orders that
@@ -187,7 +187,7 @@ def test_reference_quadrature_is_exact(n):
                 assert abs(got - exact) < 1e-15, (a, b, c)
 
 
-# catches: a misreading of the canonical normal (section 3.1) -- the design states that on
+# catches: a misreading of the canonical normal -- on
 # the reference cells the canonical normals of facets 0, 1, 2(, 3) point outward, inward,
 # outward(, inward); this is what makes the outward-normal RT convention wrong
 @pytest.mark.parametrize("D", [2, 3])
@@ -202,7 +202,7 @@ def test_reference_canonical_normals_of_the_reference_cells(D):
 
 
 # catches: reference Whitney / RT bases that are not dual to the circulation / flux
-# functionals of section 3.3 (normalisation, sign (-1)^k, factor 2 in 3-D), and wrong
+# functionals (normalisation, sign (-1)^k, factor 2 in 3-D), and wrong
 # reference curls / divergences (checked by central differences)
 @pytest.mark.parametrize("D", [2, 3])
 def test_reference_bases_are_dual_on_the_reference_cell(D):
@@ -258,9 +258,9 @@ def test_reference_nodal_bases(D, degree):
 
 
 # --------------------------------------------------------------------------------------
-# the degree-4 family of test 14
+# the degree-4 sorted-frame family
 # --------------------------------------------------------------------------------------
-# catches: a test family that is not what test 14 says (nodal property, the dual functionals
+# catches: a test family that is not what the tests assume (nodal property, the dual functionals
 # matching the local order, P4 reproduction and gradients, sub-entity consistency: on every
 # reference edge / face the functions not attached to its closure vanish)
 @pytest.mark.parametrize("D", [2, 3])
@@ -277,7 +277,7 @@ def test_reference_custom_family(D):
     assert tuple(tab["value"].shape) == (nb, nb) and tuple(tab["grad"].shape) == (nb, nb, D)
     close(tab["value"], torch.eye(nb, dtype=DT), what="nodal property")
     # the dual functionals, mapped onto the reference sub-entities in the order of the
-    # Element tables, reproduce exactly the node list (hence the local order of 3.3)
+    # Element tables, reproduce exactly the node list (hence the local order)
     dual = fam.dual(cell, 4)
     assert len(dual) == D + 1
     V = R.ref_vertices(D)
@@ -326,7 +326,7 @@ def test_reference_custom_family(D):
 
 
 # --------------------------------------------------------------------------------------
-# geometry and the maps of section 3.2
+# geometry and the identity / Piola maps
 # --------------------------------------------------------------------------------------
 # catches: a geometry reference that is not TensorMesh's geometry map (node order of P2
 # cells, curved cells), or a reference Jacobian with the layout of Transformation.jacobian
@@ -413,7 +413,7 @@ def test_reference_duality_on_fixture_cells(name):
 
 
 # catches: wrong incidence matrices -- C G must vanish, and on these simply connected
-# domains rank G = V - 1 and rank C = E - V + 1 (test 13)
+# domains rank G = V - 1 and rank C = E - V + 1
 @pytest.mark.parametrize("name", R.MAIN)
 def test_reference_incidence_matrices(name):
     ent = R.fixture(name).entities
@@ -426,7 +426,7 @@ def test_reference_incidence_matrices(name):
 
 
 # catches: sign conventions of the reference that are inconsistent with each other -- the
-# discrete de Rham identities of test 13 must hold for my own mapped bases on straight and
+# discrete de Rham identities must hold for my own mapped bases on straight and
 # curved cells: sum (G u)_e phi_e = grad of P1(u), curl of it = 0, sum (C w)_f psi_f =
 # curl sum w_e phi_e, div of it = 0 (this pins C against the RT canonical normals)
 @pytest.mark.parametrize("name", R.MAIN)
@@ -459,7 +459,7 @@ def test_reference_de_rham_identities_per_cell(name):
         close(div, torch.zeros_like(div), atol=1e-11 * float(rt["div"].abs().max()), what="div RT(Cw)")
 
 
-# catches: wrong matching points (facet_embed / EMBEDS, section 3.4), wrong facet geometry
+# catches: wrong matching points (facet_embed / EMBEDS), wrong facet geometry
 # from the nodes, or reference bases that are not sub-entity consistent: on straight and
 # curved meshes, both sides map the matching points to the facet's own point, N1curl has
 # continuous tangential, RT continuous normal and the degree-4 family continuous traces,
@@ -508,7 +508,7 @@ def test_reference_continuity_across_interior_facets(name):
         close(flux, (1.0 if D == 2 else 2.0) * own, what="RT phi . N_c on its own facet")
 
 
-# catches: a reference for test 11 that is wrong on curved edges: from every incident cell,
+# catches: a reference for the edge-continuity tests that is wrong on curved edges: from every incident cell,
 # at points of every edge, phi . t = 1 for the N1curl function of the edge and 0 for the
 # others, with t = dx/dr from the edge's own nodes; the points coincide physically
 @pytest.mark.parametrize("name", R.STRAIGHT_3D + R.CURVED_3D)
@@ -534,7 +534,7 @@ def test_reference_tangential_traces_on_edges(name):
 # --------------------------------------------------------------------------------------
 # reference pipelines: interpolation by my own functionals reproduces the spaces
 # --------------------------------------------------------------------------------------
-# catches: inconsistent references for tests 8 and 14 -- my own interpolation (circulations,
+# catches: inconsistent references for the reproduction tests -- my own interpolation (circulations,
 # fluxes, nodal values at custom_node_positions) followed by my own mapped bases with
 # sorted_cell_dofs / custom_cell_dofs reproduces a + b x x / a + c x and P4 polynomials on
 # straight meshes
@@ -644,8 +644,8 @@ def test_reference_lagrange_node_tables(name):
         assert torch.equal(nodes["edges"][:, 0], R.edge_nodes(mesh)[:, 2])
 
 
-# catches: test 9b being vacuous -- on the curved fixtures the circulations and fluxes of the
-# 9b fields along the curved entities differ from the straight-chord values by orders of
+# catches: the curved-interpolation tests being vacuous -- on the curved fixtures the circulations and
+# fluxes of their fields along the curved entities differ from the straight-chord values by orders of
 # magnitude more than the test tolerance (1e-10 relative); and my exact values are converged
 # (two rule sizes agree)
 @pytest.mark.parametrize("name", R.CURVED_2D + R.CURVED_3D)
@@ -669,7 +669,7 @@ def test_reference_curved_controls_for_test_9b(name):
         assert float(((exact - flat).abs() > 1e-6 * scale).double().mean()) > 0.8
 
 
-# catches: test 10 being vacuous -- the grid fixtures have interior edges whose two endpoints
+# catches: the boundary_dofs tests being vacuous -- the grid fixtures have interior edges whose two endpoints
 # are boundary vertices (a vertex-flag test would select them), and the 3-D grid interior
 # faces whose three vertices are boundary vertices
 @pytest.mark.parametrize("name", ["tri", "tet", "tri6c", "tet10c"])
@@ -691,11 +691,11 @@ def test_reference_boundary_closure_controls(name):
 
 
 # --------------------------------------------------------------------------------------
-# traces (section 3.4, second half): the references of test_trace.py / test_trace_state.py
+# traces: the references of test_trace.py / test_trace_state.py
 # --------------------------------------------------------------------------------------
 # catches: a wrong facet rule in the trace references -- another element or interval, weights
 # that do not sum to the reference facet measure (1 on [0, 1], 1/2 on the triangle), a rule
-# below the exactness asked for (section 3.4: get_quadrature(order) of Line / Triangle)
+# below the exactness asked for (get_quadrature(order) of Line / Triangle)
 @pytest.mark.parametrize("order", [1, 2, 3, 4, 7, 10])
 def test_reference_facet_rules(order):
     w, r = R.facet_rule(2, order)
@@ -711,14 +711,14 @@ def test_reference_facet_rules(order):
             assert abs(got - exact) < 1e-13, (a, b)
 
 
-# catches: a wrong reference for the trace geometry (tests 20, 21, 23): on both sides F_K at the
+# catches: a wrong reference for the trace geometry: on both sides F_K at the
 # matching points facet_xi(facet_embed) is the facet's own point at r_q (straight and curved);
 # J_K^{-T} N_out is normal to the curved facet; FxW = w_q |N_c| from the nodes equals the formula
-# of 3.4, w_q sqrt(det(J_f^T J_f)) with J_f = J_K D iota; the normal is unit and points away from
+# w_q sqrt(det(J_f^T J_f)) with J_f = J_K D iota; the normal is unit and points away from
 # the centroid of the minus cell and towards that of the plus cell; the orientation equals the
-# formula of 3.4, (-1)^k sign(det J~) of the minus cell at every facet point (k =
+# formula (-1)^k sign(det J~) of the minus cell at every facet point (k =
 # facet_sorted_local), and takes both signs; sigma_K^{-1}(xi_q) is the sorted-frame point
-# sum_a lambda_a(r_q) v_{s[a]} of 3.4 (s: the sorted vertices other than k), on both sides
+# sum_a lambda_a(r_q) v_{s[a]} (s: the sorted vertices other than k), on both sides
 @pytest.mark.parametrize("name", R.MAIN)
 @pytest.mark.parametrize("order", [1, 2, 4])
 def test_reference_trace_geometry(name, order):
@@ -783,7 +783,7 @@ def test_reference_trace_basis_matches_side_tables(name):
                 close(grouped[key], ref[key], atol=1e-9, what="%s %s, %s side" % (family, key, side))
 
 
-# catches: references of test 21 that are wrong: with my own geometry the sum over the facets of
+# catches: references of the orientation tests that are wrong: with my own geometry the sum over the facets of
 # every cell of +-int normal dS vanishes on straight and curved cells (the order-2 rule integrates
 # N_c of a P2 facet exactly); per cell, the divergence theorem holds for my own RT basis (both
 # integrands are constant in the reference coordinates) and for mesh-order Lagrange vector fields
@@ -827,9 +827,9 @@ def test_reference_closure_and_divergence_theorem(name):
         close(rhs, lhs, what="divergence theorem, %s" % family)
 
 
-# catches: references of test 20 that are wrong, or a test 20 that cannot pass: the measures are
+# catches: references of the facet-measure tests that are wrong, or such a test that cannot pass: the measures are
 # exact on straight facets (chord length, flat triangle area); on curved ones they are converged
-# (12 and 16 points agree), my own order-16 facet rule is within 1e-10 of them (test 20 asks 1e-9
+# (12 and 16 points agree), my own order-16 facet rule is within 1e-10 of them (the tests ask 1e-9
 # of tr.FxW at order 16; order 10 is off by 5e-9 on a facet of gen-tri6c), and the straight chord
 # / flat triangle differs by more than 1e-5 on most facets (a straight-facet formula cannot pass)
 @pytest.mark.parametrize("name", R.MAIN)
@@ -851,7 +851,7 @@ def test_reference_facet_measures(name):
     assert float(((m - flat).abs() > 1e-5 * m).double().mean()) > 0.8, "control: the facets are curved"
 
 
-# catches: a vacuous test 22a: my per-cell polynomials, set as DG DOFs through the nodal property,
+# catches: vacuous one-sided trace tests: my per-cell polynomials, set as DG DOFs through the nodal property,
 # are reproduced with their gradients on both sides by my own trace basis (straight: physical
 # polynomials; curved: reference ones) and jump across every interior facet by far more than the
 # tolerance; for random N1curl / RT fields the full one-sided vectors differ between the sides on
@@ -898,7 +898,7 @@ def test_reference_one_sided_controls(name):
             "control: the full one-sided %s vectors differ between the sides" % family
 
 
-# catches: a wrong reference for test 9b through the trace: orientation (g . normal) FxW =
+# catches: a wrong reference for curved interpolation through the trace: orientation (g . normal) FxW =
 # w_q g . N_c pointwise, so that its sum is my own flux with the same rule; in 2-D also
 # orientation (g . rot(normal)) FxW = w_q g . t, the circulation (rot: +90 degrees)
 @pytest.mark.parametrize("name", R.CURVED_2D + R.CURVED_3D + ["tri", "tet"])
@@ -920,7 +920,7 @@ def test_reference_trace_flux_identities(name):
             close(circ, R.circulations(mesh, g, geo["r"][:, 0], geo["w"]), what="circulation identity, order %d" % order)
 
 
-# catches: a FacetRuleFamily (test 9b) that is not a valid protocol family: dual[d] is None
+# catches: a FacetRuleFamily that is not a valid protocol family: dual[d] is None
 # exactly where it has no DOF, the weights sum to the facet measure, and its basis is dual to its
 # own functionals on the reference cell (flux through every facet with N_c / circulation along
 # every edge with t, by the facet rule)
@@ -950,7 +950,7 @@ def test_reference_facet_rule_family(kind, D, order):
             close(torch.einsum("q,qn->n", W[0, :, 0], val @ t), torch.eye(3, dtype=DT)[i], what="circulation along edge %d" % i)
 
 
-# catches: wrong cell-facet signs for test 21: every interior facet is listed by its two cells,
+# catches: wrong cell-facet signs for the orientation tests: every interior facet is listed by its two cells,
 # with +1 by its minus cell and -1 by its plus cell; every boundary facet once, with +1
 @pytest.mark.parametrize("name", R.MAIN)
 def test_reference_cell_facet_signs(name):
@@ -963,7 +963,7 @@ def test_reference_cell_facet_signs(name):
     assert torch.equal(torch.bincount(cf[sign < 0], minlength=ent.n_facet), (fc[:, 1] >= 0).long())
 
 
-# catches: references of the reflection part of test 21: with the points reflected through a
+# catches: references of the reflection part of the orientation tests: with the points reflected through a
 # coordinate plane every orientation flips, the normals and points are the reflected ones and
 # the weights are unchanged
 @pytest.mark.parametrize("name", ["tri", "tri6c", "tet", "tet10c"])
@@ -993,7 +993,7 @@ def test_reference_trace_helpers():
 
 
 # --------------------------------------------------------------------------------------
-# unit 2: the reference assembler of the SpaceAssembler tests (assembler design, draft 3)
+# the reference assembler of the SpaceAssembler tests
 # --------------------------------------------------------------------------------------
 # catches: a dense reference placement that swaps rows (test DOFs) and columns (trial DOFs), drops
 # repeated entries, lifts components component-major instead of node-major (dof * c + k), or a dense
@@ -1099,9 +1099,9 @@ def _whitney_field(D, seed):
 
 
 # catches: a reference assembler whose Gram matrices are not those of the bases (orientation, Piola
-# maps, placement by the numbering rules of 3.3): for fields in the lowest-order spaces, with DOFs
+# maps, placement by the numbering rules): for fields in the lowest-order spaces, with DOFs
 # from my own functionals, u^T M u = int |g|^2 and u^T K u = int |curl g|^2, int (div g)^2, and the
-# identity M_N1 G of test 7 (P1 gradients in N1curl) holds for my reference blocks
+# identity M_N1 G (P1 gradients in N1curl) holds for my reference blocks
 @pytest.mark.parametrize("name", ["tri", "tet"])
 def test_reference_gram_matrices_reproduce_known_integrals(name):
     mesh = R.fixture(name)
@@ -1122,7 +1122,7 @@ def test_reference_gram_matrices_reproduce_known_integrals(name):
     gx = g(t["x"].reshape(-1, D)).reshape(t["x"].shape)
     close(u @ M @ u, ((gx * gx).sum(-1) * w).sum(), what="N1curl: u^T M u")
     close(u @ K @ u, torch.as_tensor(float((curl * curl).sum()) * vol, dtype=DT), what="N1curl: u^T K u")
-    # the M_N1 G identity of test 7 with my own P1 tables (all points are corners here)
+    # the M_N1 G identity with my own P1 tables (all points are corners here)
     assert ent.n_vertex == mesh.n_points
     tp = R.tables(mesh, "Lagrange", 1, rule)
     cells = mesh.cells[mesh.default_element_type].cpu().long()
@@ -1159,9 +1159,9 @@ def test_reference_gram_matrices_reproduce_known_integrals(name):
     close(ud @ Md @ ud, (pv * pv * t["JxW"]).sum(), what="DG1: u^T M u")
 
 
-# catches: wrong closed forms of the manufactured solutions (tests 4 and 6) -- curl E, curl curl E =
+# catches: wrong closed forms of the manufactured solutions -- curl E, curl curl E =
 # pi^2 E, u = -grad p, f = div u, p = 0 on the boundary of the mapped unit square / cube -- against
-# autograd, and a wrong cavity reference list (validation catalog G-1, G-2)
+# autograd, and a wrong cavity reference list
 @pytest.mark.parametrize("D", [2, 3])
 def test_reference_manufactured_solutions(D):
     gen = torch.Generator().manual_seed(8)
@@ -1235,7 +1235,7 @@ def test_reference_unit_grids_and_norms(D, k, kind):
     assert abs(R.rate(4.0, 1.0) - 2.0) < 1e-14
 
 
-# catches: a warped curved family (test 4) that is not the image of the straight P2 grid under
+# catches: a warped curved family that is not the image of the straight P2 grid under
 # R.warp, folds cells, or flips their orientation
 @pytest.mark.parametrize("D, k", [(2, 6), (3, 3)])
 def test_reference_warped_grids(D, k):
@@ -1255,7 +1255,7 @@ def test_reference_warped_grids(D, k):
 
 
 # ======================================================================================
-# unit 3: the references of the facet assembler (facet-forms design, draft 3)
+# the references of the facet assembler
 # ======================================================================================
 # catches: my own facet rules not exact to the degree they promise (every own-rule comparison of the
 # facet tests relies on them), a library facet rule that is not facet_rule with points and weights
@@ -1312,7 +1312,7 @@ def test_reference_facet_geometry(name):
 # catches: facet tables that are not the per-cell tables at the matching points of the cell behind
 # (facet_space_tables against trace_basis, minus side, every family); the geometry basis that does not
 # interpolate the points; point data x[0] whose gradient is not e_0 and a . x whose gradient is not a,
-# on straight and curved cells (the exact values test 13 relies on); facet_field that is not the
+# on straight and curved cells (the exact values the data-channel tests rely on); facet_field that is not the
 # contraction of the table with the DOFs of the cell behind (with components: [c] and [c, D])
 @pytest.mark.parametrize("name", R.MAIN)
 def test_reference_facet_tables_and_point_data(name):
@@ -1372,9 +1372,9 @@ def test_reference_tangential_and_facet_placement():
     close(R.facet_place_vector(local[:2, :, 0], rd, cells, 5), R.place_vector(local[:2, :, 0], rd[cells], 5))
 
 
-# catches: wrong parallelotope faces for test 6: on the grid fixtures (x = A s + b) the faces' measures
-# sum to my own measure of the mesh boundary, sum_f |f| n_f = 0, and the boundary facets whose normal is
-# a face's outward normal add up to that face's measure
+# catches: wrong parallelotope faces for the identities with the volume assembler: on the grid fixtures
+# (x = A s + b) the faces' measures sum to my own measure of the mesh boundary, sum_f |f| n_f = 0, and the
+# boundary facets whose normal is a face's outward normal add up to that face's measure
 @pytest.mark.parametrize("name, sizes", [("tri", (4, 3)), ("tet", (2, 2, 2)), ("dyadic-tri", (3, 2))])
 def test_reference_parallelotope_faces(name, sizes):
     mesh = R.fixture(name)
@@ -1425,11 +1425,11 @@ def _fba_conventions_form(self, u, v, gradv, n, rho, gradrho):
     return rho * u * v + (gradv @ n) * u + 0.5 * (gradrho @ gradv) * u
 
 
-# catches: references of test 1 that cannot be established: that FacetBilinearAssembler's u indexes the
-# rows (a non-symmetric form against my reference with the row index on u; the transpose is far), that
-# its default quadrature order is 2, that it integrates with the curved surface measure, the outward
-# normal at every point and point data from the geometry basis (curved fixtures, at the library's
-# points of the same order), on the whole boundary and on a side set; and that FacetAssembler's vector
+# catches: references of the FacetBilinearAssembler comparison that cannot be established: that
+# FacetBilinearAssembler's u indexes the rows (a non-symmetric form against my reference with the row index on u;
+# the transpose is far), that its default quadrature order is 2, that it integrates with the curved surface
+# measure, the outward normal at every point and point data from the geometry basis (curved fixtures, at the
+# library's points of the same order), on the whole boundary and on a side set; and that FacetAssembler's vector
 # equals my reference likewise
 @pytest.mark.parametrize("name", ["tri", "tri6c", "tet", "tet10c", "gen-tri6c"])
 def test_reference_facet_bilinear_assembler_conventions(name):
@@ -1465,7 +1465,7 @@ def test_reference_facet_bilinear_assembler_conventions(name):
 
 
 # ======================================================================================
-# unit 4 (em-slice design, draft 3): the reference machinery of test_forms.py, test_ports.py and
+# the reference machinery of test_forms.py, test_ports.py and
 # test_waveguide_example.py
 # ======================================================================================
 # catches: a comparison helper that cannot compare a lazily conjugated tensor (x.conj(), as autograd returns for
@@ -1691,7 +1691,7 @@ def test_reference_kuhn_box_and_selections(seed):
 
 # catches: a hand-made pipeline that is not a valid discrete reference: on my own Kuhn boxes the plug S-parameters
 # converge to my closed form (the errors decrease from n = 4 to 8, as test_plug_converges expects of the feature),
-# the discrete power is <= 1 + 1e-10 for a real eps_r (section 3.4) and below the lossless value for a lossy plug;
+# the discrete power is <= 1 + 1e-10 for a real eps_r and below the lossless value for a lossy plug;
 # the result does not depend on the numbering or on the orientation of the cells (shuffled vs ordered box: equal to
 # round-off, 1e-10)
 @R.needs_facet
@@ -1715,15 +1715,15 @@ def test_reference_hand_made_pipeline():
                 close(torch.stack([T11, T21]), torch.stack([S11, S21]), rtol=1e-10, atol=1e-10,
                       what="shuffled vs ordered Kuhn box")
         print("[measure] hand-made pipeline, eps_r %s: max |S - S_analytic| at n = 4, 8: %s" % (eps_r, errors))
-        # measured (job 4071741): real 1.00e-1 -> 2.38e-2, lossy 9.2e-2 -> 2.24e-2 (rate 2.1)
+        # measured: real 1.00e-1 -> 2.38e-2, lossy 9.2e-2 -> 2.24e-2 (rate 2.1)
         assert errors[1] < 0.5 * errors[0] and errors[1] < 8e-2, errors
 
 
 # --------------------------------------------------------------------------------------
-# unit 5: load (the references of test_load.py)
+# load (the references of test_load.py)
 # --------------------------------------------------------------------------------------
 def _own_cell_dofs(mesh, family, degree):
-    """(cell_dofs, n_dofs) by the numbering rules (section 3.3 of the foundation design), without the space."""
+    """(cell_dofs, n_dofs) by the numbering rules, without the space."""
     E = mesh.entities.n_cell
     if family == "DG":
         nb = R.lagrange_nodes(mesh.entities.dim, degree).shape[0]
@@ -1765,13 +1765,13 @@ def test_reference_dense_load_is_the_transpose(name, family, degree):
 
 
 # --------------------------------------------------------------------------------------
-# unit 6: Nedelec (first kind) and Raviart-Thomas of degree 1 to 4 (high-order design, draft 3)
+# Nedelec (first kind) and Raviart-Thomas of degree 1 to 4
 # --------------------------------------------------------------------------------------
 HO_CASES = [(f, D, k) for f in R.HO_FAMILIES for D in (2, 3) for k in R.HO_DEGREES]
 
 
-# catches: a test basis that is not the one of 2.3 / 9.1 -- the monomial order (2-D: 1; r1, r2; r1^2, r1 r2, r2^2;
-# 3-D degree 2 exactly as listed in 2.3), the reference values of 9.1 (edge q_1 = sqrt3 (2r - 1), triangle q_1 =
+# catches: a wrong scalar test basis -- the monomial order (2-D: 1; r1, r2; r1^2, r1 r2, r2^2;
+# 3-D degree 2: r1^2, r1 r2, r1 r3, r2^2, r2 r3, r3^2), the reference values (edge q_1 = sqrt3 (2r - 1), triangle q_1 =
 # sqrt2 (3 r1 - 1), q_2 = sqrt6 (r1 + 2 r2 - 1); the next edge ones are the shifted Legendre polynomials), q_0 = 1 in
 # every dimension, orthonormality under d! int p q (by my own quadrature, not by the Gram matrix the basis was built
 # from), lower-triangular coefficients with a positive diagonal; and an exact moment formula
@@ -1795,7 +1795,7 @@ def test_reference_ho_test_bases():
     t = torch.cat([R.random_ref_points(2, 9, seed=601, margin=0.0), R.ref_vertices(2)])
     close(R.ortho_basis(2, 1)(t), torch.stack([torch.ones(t.shape[0], dtype=DT), math.sqrt(2) * (3 * t[:, 0] - 1),
                                                math.sqrt(6) * (t[:, 0] + 2 * t[:, 1] - 1)], 1),
-          rtol=1e-14, atol=1e-14, what="triangle q_0, q_1, q_2 (9.1)")
+          rtol=1e-14, atol=1e-14, what="triangle q_0, q_1, q_2")
     for d, mmax in ((1, 3), (2, 3), (3, 2)):
         rr, ww = R.unit_simplex_rule(d, 8)
         for m in range(mmax + 1):
@@ -1808,7 +1808,7 @@ def test_reference_ho_test_bases():
             close(qq[:, 0], torch.ones(len(ww), dtype=DT), rtol=0, atol=1e-15, what="q_0 = 1 (d %d)" % d)
 
 
-# catches: dimensions and counts of 2.1 to 2.3 that do not add up (my entity list, the table of 2.2, the dimension
+# catches: dimensions and counts that do not add up (my entity list, the DOFs per entity, the dimension
 # formulas), and spanning sets that do not span the space: the rank of each of my two spanning sets, sampled at many
 # points, is dim R_k / dim D_k
 @pytest.mark.parametrize("family, D, k", HO_CASES)
@@ -1829,7 +1829,7 @@ def test_reference_ho_counts_and_spanning_sets(family, D, k):
         assert int((sv > 1e-10 * sv[0]).sum()) == N, (span.__name__, sv.tolist())
 
 
-# catches: my construction disagreeing with the closed forms of degree 1 (3.3 of the foundation design, validated in
+# catches: my construction disagreeing with the closed forms of degree 1 (validated in
 # test_reference_bases_are_dual_on_the_reference_cell): at k = 1 my dual basis -- from both spanning sets -- equals
 # the Whitney forms / the RT basis, values and derivatives, also at points with zero coordinates
 @pytest.mark.parametrize("family", R.HO_FAMILIES)
@@ -1845,10 +1845,10 @@ def test_reference_ho_degree_one(family, D):
 
 
 # catches: an inaccurate dual basis of mine (an inaccurate solve, functionals of my own that are not exact): A C = I to
-# round-off (measured, job 4073221: at most 1.3e-13 with my barycentric spanning set, whose matrix has a condition
-# number of at most 1.5e3; up to 3.5e-12 with the monomial set of 2.4, condition number up to 6.5e4 at k = 4 in 3-D),
+# round-off (measured: at most 1.3e-13 with my barycentric spanning set, whose matrix has a condition
+# number of at most 1.5e3; up to 3.5e-12 with the monomial set, condition number up to 6.5e4 at k = 4 in 3-D),
 # the duality ell_i(phi_j) = delta_ij re-checked with rules of about twice as many points, and the two spanning sets
-# (barycentric, and the monomial one of 2.4) giving the same functions, values and derivatives, at interior points and
+# (barycentric, and the monomial one) giving the same functions, values and derivatives, at interior points and
 # at points with zero coordinates (to 1e-10: the monomial construction carries its larger condition number); the
 # condition numbers of the matrices A are printed
 @pytest.mark.parametrize("family, D, k", HO_CASES)
@@ -1882,7 +1882,7 @@ def test_reference_ho_derivatives(family, D, k):
 
 
 # catches: a basis of mine that does not span the space or is not attached to its entities: my interpolation (my
-# functionals, then my basis) reproduces every function of the spanning set of 2.4 (P_{k-1}^D, rot(eta) P~_{k-1},
+# functionals, then my basis) reproduces every function of the monomial spanning set (P_{k-1}^D, rot(eta) P~_{k-1},
 # eta x P~_{k-1}^3, eta P~_{k-1}); the tangential (N1curl) / normal (RT) trace of a basis function vanishes on every
 # reference edge, face or facet whose closure does not hold its entity, and the attached ones do have a trace
 @pytest.mark.parametrize("family, D, k", HO_CASES)
@@ -1910,7 +1910,7 @@ def test_reference_ho_span_and_traces(family, D, k):
 
 
 # catches: mapped bases, numbering or entity integrals of mine that disagree with each other: at k = 1 my own DOFs
-# (own_dofs) are the circulations / fluxes of the earlier units (straight and curved); on straight fixtures my own DOFs
+# (own_dofs) are the lowest-order circulations / fluxes (straight and curved); on straight fixtures my own DOFs
 # of a field of P_{k-1}^D, contracted with my mapped tables through my cell_dofs, give back the field; on one curved
 # cell my own DOFs of my mapped basis functions (located by Newton) are the unit vectors (Piola invariance of my
 # functionals on curved entities, both orientations of the sorted frame)
@@ -1951,10 +1951,10 @@ def test_reference_ho_mapped_bases_and_own_dofs(family, D):
                   what="own DOFs of my mapped basis on a curved cell (seed %d, k %d)" % (seed, k))
 
 
-# catches: unit-6 meshes without the properties the tests rely on: random_id_mesh covers every relative position of a
-# shared facet (all (D + 1)^2 pairs, my ranks equal to MeshEntities.facet_sorted_local) and both signs of det J~;
-# single_cell_mesh is a valid, genuinely curved cell whose sorted frame is not the mesh frame; locate finds points
-# mapped from known reference points in a cell that holds them; invert_cell inverts the curved map
+# catches: high-order test meshes without the properties the tests rely on: random_id_mesh covers every relative
+# position of a shared facet (all (D + 1)^2 pairs, my ranks equal to MeshEntities.facet_sorted_local) and both signs
+# of det J~; single_cell_mesh is a valid, genuinely curved cell whose sorted frame is not the mesh frame; locate finds
+# points mapped from known reference points in a cell that holds them; invert_cell inverts the curved map
 @pytest.mark.parametrize("D", [2, 3])
 def test_reference_ho_meshes(D):
     for curved in (False, True):

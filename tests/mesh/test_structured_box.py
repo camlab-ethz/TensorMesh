@@ -1,16 +1,15 @@
-"""Tests of unit 8a's structured meshes: ``structured_box``, ``box_cells`` and ``plane_facets`` of
-``tensormesh/mesh/structured.py`` (em-ports-pml design 2.4 and 9.1.6, normative over 2.4), and the example's
-``box_mesh`` unchanged (constraint 1).
+"""Tests of the structured meshes: ``structured_box``, ``box_cells`` and ``plane_facets`` of
+``tensormesh/mesh/structured.py``, and the example's ``box_mesh`` unchanged.
 
-My references: the grid of 9.1.6 written out by hand (every interval between consecutive planes, cutout faces
+My references: the grid written out by hand (every interval between consecutive planes, cutout faces
 included, divided into max(1, round(length / h_axis)) cells, h_axis = (upper - lower) / cells when cells is given),
 the Kuhn split checked through its defining property (every simplex holds the diagonal of its grid cell from the
 lowest to the highest corner), boundary facets and side sets checked by coordinates, cutouts by cell centres, and a
-copy of the example's box_mesh algorithm as of dev 6a95e7b (the "unchanged" reference). Meshes are compared as sets
+copy of the example's box_mesh algorithm as of commit 6a95e7b (the "unchanged" reference). Meshes are compared as sets
 of coordinates (point and cell numbering is free).
 
-API point the design leaves open: ``planes`` is read as one sequence of extra coordinates per axis, and the
-``bounds`` of ``plane_facets`` as a pair (lower [D], upper [D]) of box corners (reported to the coordinator).
+API point left open: ``planes`` is read as one sequence of extra coordinates per axis, and the
+``bounds`` of ``plane_facets`` as a pair (lower [D], upper [D]) of box corners.
 
 Skipped with "feature not implemented yet: ..." while the module tensormesh.mesh.structured does not exist.
 """
@@ -38,12 +37,12 @@ def _structured():
 
 MODULE = _structured()
 needs_structured = pytest.mark.skipif(
-    MODULE is None, reason="feature not implemented yet: there is no module tensormesh.mesh.structured (unit 8a)")
+    MODULE is None, reason="feature not implemented yet: there is no module tensormesh.mesh.structured")
 
 
 def fn(name):
     if not hasattr(MODULE, name):
-        pytest.fail("tensormesh.mesh.structured does not define %r (unit 8a)" % name)
+        pytest.fail("tensormesh.mesh.structured does not define %r" % name)
     return getattr(MODULE, name)
 
 
@@ -51,7 +50,7 @@ def fn(name):
 # my references
 # ======================================================================================
 def my_axis(lo, hi, extra, h):
-    """9.1.6: grid coordinates from lo to hi through the extra planes, every interval max(1, round(l / h)) cells."""
+    """Grid coordinates from lo to hi through the extra planes, every interval max(1, round(l / h)) cells."""
     stops = sorted(set([lo, hi] + [float(p) for p in extra if lo < p < hi]))
     out = [stops[0]]
     for s0, s1 in zip(stops[:-1], stops[1:]):
@@ -144,8 +143,8 @@ def expected_axes(lower, upper, kw):
     return [my_axis(lower[d], upper[d], extra[d], hs[d]) for d in range(D)]
 
 
-# catches (2.4, 9.1.6): a grid other than 9.1.6's (cells per axis, a cell size h per axis, extra planes with
-# max(1, round(l / h_axis)) cells per interval), a split that is not the conforming Kuhn split, a measure other
+# catches: a grid other than the expected one of expected_axes (cells per axis, a cell size h per axis, extra planes
+# with max(1, round(l / h_axis)) cells per interval), a split that is not the conforming Kuhn split, a measure other
 # than the box's, points not float64 on the CPU, side sets xmin ... zmax that overlap, miss a boundary facet, hold a
 # facet off their face or an interior facet
 @needs_structured
@@ -162,7 +161,7 @@ def test_structured_box_3d(case):
     assert mesh.cells["tetra"].shape[0] == 6 * n[0] * n[1] * n[2], (mesh.cells["tetra"].shape, n)
     grid = np.stack(np.meshgrid(*axes, indexing="ij"), -1).reshape(-1, 3)
     assert point_set(mesh.points.detach().cpu().to(DT), scale) == point_set(torch.tensor(grid), scale), \
-        "the points are not the grid of 9.1.6"
+        "the points are not the expected per-axis grid"
     X, vol = check_kuhn(mesh, axes, tol)
     np.testing.assert_allclose(float(vol.sum()), float(np.prod(np.subtract(upper, lower))), rtol=1e-12)
     ids, F = boundary_by_coordinates(mesh)
@@ -180,7 +179,7 @@ def test_structured_box_3d(case):
             assert len(sets[name]) == 2 * n[others[0]] * n[others[1]], name
 
 
-# catches (9.1.6): the 2-D box -- Kuhn triangles (two per grid square, along the diagonal (0, 0) -> (1, 1)), side
+# catches: the 2-D box -- Kuhn triangles (two per grid square, along the diagonal (0, 0) -> (1, 1)), side
 # sets xmin, xmax, ymin, ymax only, float64
 @needs_structured
 def test_structured_box_2d():
@@ -200,7 +199,7 @@ def test_structured_box_2d():
     assert "zmin" not in mesh.side_sets
 
 
-# catches (9.1.6): exactly one of cells and h; a bool for cells; non-positive or ill-shaped cells / h; lower >= upper
+# catches: exactly one of cells and h; a bool for cells; non-positive or ill-shaped cells / h; lower >= upper
 @needs_structured
 def test_structured_box_errors():
     box = fn("structured_box")
@@ -217,7 +216,7 @@ def test_structured_box_errors():
 
 
 # ======================================================================================
-# cutouts (9.1.6)
+# cutouts
 # ======================================================================================
 def _cells_outside(mesh, boxes, tol):
     X = corners_of(mesh)
@@ -251,7 +250,7 @@ def _check_cutout_sides(mesh, names, boxes, lower, upper, tol):
     return sets
 
 
-# catches (9.1.6): the H-plane step as the box minus a cutout -- cells inside the cutout kept, cutout faces not grid
+# catches: the H-plane step as the box minus a cutout -- cells inside the cutout kept, cutout faces not grid
 # planes, an exposed-facet side set missing or wrong, outer side sets that keep facets of the removed part (zmin
 # must be the narrow port only), counts
 @needs_structured
@@ -276,7 +275,7 @@ def test_structured_box_with_a_cutout_step():
     assert len(sets["xmax"]) == 2 * ny * (nz - nz1)
 
 
-# catches (9.1.6): a sequence of cutouts named cutout0, cutout1 (the thick iris: two jaws), interior cutout faces
+# catches: a sequence of cutouts named cutout0, cutout1 (the thick iris: two jaws), interior cutout faces
 # as side sets, and the mesh equal (as sets of coordinates) to my own Kuhn mesh of the grid minus the jaws
 @needs_structured
 def test_structured_box_with_two_cutouts_iris():
@@ -313,9 +312,9 @@ def test_structured_box_with_two_cutouts_iris():
 
 
 # ======================================================================================
-# box_cells, plane_facets (9.1.6)
+# box_cells, plane_facets
 # ======================================================================================
-# catches (9.1.6): box_cells that is not the cells inside a box ([E] bool), that accepts a box straddling cells,
+# catches: box_cells that is not the cells inside a box ([E] bool), that accepts a box straddling cells,
 # that misses cells touching the box faces from inside
 @needs_structured
 def test_box_cells():
@@ -333,7 +332,7 @@ def test_box_cells():
         fn("box_cells")(mesh, (0.0, 0.0, 0.0125), (0.02, 0.01, 0.02))       # z = 0.0125 cuts through cells
 
 
-# catches (9.1.6): plane_facets that misses interior or boundary facets of a coordinate plane, returns facets off
+# catches: plane_facets that misses interior or boundary facets of a coordinate plane, returns facets off
 # it, or ignores its bounds
 @needs_structured
 def test_plane_facets():
@@ -353,10 +352,10 @@ def test_plane_facets():
 
 
 # ======================================================================================
-# the example's box_mesh: unchanged (constraint 1, 2.4)
+# the example's box_mesh: unchanged
 # ======================================================================================
 def _dev_box_mesh(a, b, L, n, planes=()):
-    """The example's box_mesh algorithm as of dev 6a95e7b: points [P, 3], tetrahedra [E, 4] (point ids), side sets
+    """The example's box_mesh algorithm as of commit 6a95e7b: points [P, 3], tetrahedra [E, 4] (point ids), side sets
     as (cell, local facet) pairs."""
     cuts = sorted(float(z) for z in planes)
     stops = [0.0] + cuts + [L]
@@ -390,7 +389,7 @@ def _example():
     return importlib.import_module("waveguide_sparams")
 
 
-# catches (constraint 1, 2.4): box_mesh changed -- its signature, its points and tetrahedra (as sets of coordinates,
+# catches: box_mesh changed -- its signature, its points and tetrahedra (as sets of coordinates,
 # against the dev algorithm), its side sets port1, port2, pec, or their relation to structured_box's zmin, zmax and
 # the four walls on the same grid
 @needs_structured
@@ -416,7 +415,7 @@ def test_box_mesh_unchanged(args):
         assert coords(mesh, side(mesh, mine)) == coords(ref, theirs), mine
 
 
-# catches (2.4): structured_box not exported from tensormesh.mesh
+# catches: structured_box not exported from tensormesh.mesh
 @needs_structured
 def test_exported():
     import tensormesh.mesh as mesh_pkg

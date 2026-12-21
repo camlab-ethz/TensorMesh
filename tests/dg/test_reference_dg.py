@@ -28,9 +28,9 @@ def gen(seed):
 # quadrature
 # ======================================================================================
 # catches: a wrong P(q) (the default orders of every law test depend on it): the values read from the
-# rules equal the list of section 9 (triangles 1, 2, 4, 4, 5, 6, 8, 8, 9, 10; tetrahedra 1, 2, 5, 5, 5, 6,
+# rules equal the expected list (triangles 1, 2, 4, 4, 5, 6, 8, 8, 9, 10; tetrahedra 1, 2, 5, 5, 5, 6,
 # 7, 8, 9, 10; lines q), and the library's rules are exact to the order claimed (the consistency and
-# free-stream degrees of section 3.2 rely on it)
+# free-stream degrees rely on it)
 def test_reference_positive_orders_and_exactness():
     assert [G.positive_order(G.cell_element(2), q) for q in range(1, 11)] == [1, 2, 4, 4, 5, 6, 8, 8, 9, 10]
     assert [G.positive_order(G.cell_element(3), q) for q in range(1, 11)] == [1, 2, 5, 5, 5, 6, 7, 8, 9, 10]
@@ -108,7 +108,7 @@ def test_reference_cell_sizes_by_hand():
 # ======================================================================================
 # catches: wrong Euler formulas in the reference: primitive / conservative not inverse to each other,
 # a flux whose Jacobian in the direction n does not have the eigenvalues q - c, q (D times), q + c (the
-# speeds the max_speed formula of section 2.3 bounds), a flux that is not rotation covariant
+# speeds the max_speed formula bounds), a flux that is not rotation covariant
 @pytest.mark.parametrize("D", [2, 3])
 def test_reference_euler_formulas(D):
     g = gen(3)
@@ -146,7 +146,7 @@ def _branch_states(D, g, branch, count=40):
     return UL, UR, n
 
 
-# catches: my two HLLC references disagreeing (the vector formulas of section 2.3 and Toro's rotated
+# catches: my two HLLC references disagreeing (HLLC in vector form and Toro's rotated
 # frame), a reference that is not consistent or conservative, that does not resolve a moving contact
 # with shear exactly or upwind supersonic states, or a wall state with mass or energy flux; Rusanov
 # consistent and conservative
@@ -190,7 +190,7 @@ def test_reference_hllc_and_rusanov(D):
 # exact solutions
 # ======================================================================================
 # catches: an exact solution that is not one (the convergence tests and the example test use them as
-# references): the residual of the PDE by autograd vanishes to round-off for the vortex of section 2.5
+# references): the residual of the PDE by autograd vanishes to round-off for the isentropic vortex
 # (and its density and pressure stay positive: T_min = 0.7541...), the density wave and the rotated
 # advection profile; control: the vortex with 16 gamma pi^2 instead of 8 gamma pi^2 is not a solution
 def test_reference_exact_solutions():
@@ -245,8 +245,8 @@ def _ode(t, u):
     return -u * u + torch.cos(3 * t) * u
 
 
-# catches: my own steps not being the schemes of section 2.4: the Shu-Osher form equals the Butcher step
-# of the tableau of the design, the classical RK4 that of its tableau; the tableaux satisfy the order
+# catches: my own steps not being SSPRK3 and RK4: the Shu-Osher form equals the Butcher step
+# of the SSPRK3 tableau, the classical RK4 that of its tableau; the tableaux satisfy the order
 # conditions (3 and 4) exactly; the observed orders on a non-autonomous ODE are 3 and 4; the controls
 # (Heun's and Kutta's third-order schemes) have order 3 but differ from SSPRK3 in one step
 def test_reference_runge_kutta_steps():
