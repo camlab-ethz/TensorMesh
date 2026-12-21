@@ -490,7 +490,7 @@ def _condenser_with_cached_block(s, g, via):
 def _assert_condensed_rhs_dtype(f_inner, mat, g, rhs):
     all_real = not (mat.is_complex or g.dtype.is_complex or rhs.dtype.is_complex)
     if all_real and mat == F32 and rhs.dtype == F64:
-        # Two readings of the specification disagree here. "Precision of
+        # Two readings of the rules above disagree here. "Precision of
         # K_io" gives float32; "all-real input behaves exactly as before"
         # gives float64, which is what the type promotion of the unfixed code
         # returns. Only the realness is pinned.
@@ -828,7 +828,7 @@ class TestAllRealRegression:
         assert not cond.dirichlet_value.is_complex()
 
     def test_float64_values_with_float32_matrix(self):
-        """The example of the specification: float64 boundary values and
+        """An example of the dtype rule: float64 boundary values and
         right-hand side with a float32 matrix give float32 results, and
         ``recover`` of the float32 solution is float32.
 

@@ -1,7 +1,6 @@
-"""Reference machinery of the periodic-topology tests (unit 7a), written from the design only.
+"""Reference machinery of the periodic-topology tests, written independently of the implementation.
 
-Specification: ``periodic-topology-design.md`` (draft 4), sections 1 to 4 with the clarifications of
-sections 7 and 8 (8 over 7 over the rest). Nothing in this module calls ``Mesh.identify_points``,
+Nothing in this module calls ``Mesh.identify_points``,
 ``Mesh.make_periodic``, ``Mesh.periodic_image`` or reads ``mesh.entities``: every expected value is
 computed here by brute force from the raw connectivity, the coordinates the tests chose and the
 representative map the tests derive themselves (grid indices, or my own quadratic matcher). The guard
@@ -12,23 +11,26 @@ Contents
 --------
 * Guards: ``needs_periodic`` (skips every feature test while ``tensormesh.Mesh`` has no
   ``make_periodic``), ``needs_cuda``.
-* Conventions of the design: ``PERMS``, ``EMBEDS``, local entity tables, reference vertices and the
+* Conventions: ``PERMS``, ``EMBEDS``, local entity tables, reference vertices and the
   outward normals of the reference facets.
 * Meshes from connectivity (``build``): structured grids of triangles / Kuhn tetrahedra, orders 1 to 3,
   shared higher-order nodes, cells shuffled, local vertex orders permuted, point ids relabelled at random,
   a smooth warp applied to every node (curved glued facets that stay translates of each other when the
   warp commutes with the translations, and curved interior nodes), unused points, swapped edge nodes.
-  Hand-made meshes for each validity check, the geometric checks and the warning of section 8.1.
+  Hand-made meshes for each validity check, the geometric checks and the warning about unglued facets.
 * Classes: union-find, the identification from grid indices, the representative map (smallest id).
-* ``Quotient``: every array of section 2.2 by brute force over the cells, with representatives, plus
+* ``Quotient``: every array of the quotient's entities by brute force over the cells, with representatives, plus
   ``periodic_facets`` and the raw corners of each side of each facet in the canonical frame.
-* ``check_flags``: C0, P1, P2, P3, P3b, T4a, T4b evaluated one by one, by brute force (not with the
-  tensor algorithms the design prescribes), to verify each construction trips exactly the intended
-  check.
-* The matcher of section 2.1 / 8.2 by brute force (quadratic, exact float64 predicate) and the expected
+* ``check_flags``: the validity checks of an identification evaluated one by one, by brute force (not with the
+  tensor algorithms of the library), to verify each construction trips exactly the intended check. Its keys:
+  ``C0``, a class holds corner points only or none; ``P1``, no cell has two corners in one class; ``P2``, the
+  neighbours of a point lie in distinct classes; ``P3``, a facet has at most two cells; ``P3b``, no two cells
+  have the same corner classes; ``T4a`` and ``T4b``, the corners and the edges of a class are connected through
+  glued facets.
+* The matcher of ``make_periodic`` by brute force (quadratic, exact float64 predicate) and the expected
   outcome of ``make_periodic`` (pairs, or which error), G1 (slot positions at the order-m lattice, the
-  midrange shift, the outward normals) and G2 (the two-sided rule of 7.5 and the one-sided rule of
-  draft 2).
+  midrange shift, the outward normals) and G2 (the two-sided rule and, for comparison, a one-sided
+  rule).
 * My own geometry map of orders 1 to 3 (nodal basis on ``Element.get_basis`` nodes, my Vandermonde),
   facet points, measures and outward normals on either side of a facet from that side's own nodes.
 """
@@ -51,7 +53,7 @@ DT = torch.float64
 # guards
 # ======================================================================================
 HAVE_PERIODIC = hasattr(Mesh, "make_periodic")
-NOT_YET = "feature not implemented yet: tensormesh.Mesh has no make_periodic (unit 7a, periodic topology)"
+NOT_YET = "feature not implemented yet: tensormesh.Mesh has no make_periodic (periodic topology)"
 needs_periodic = pytest.mark.skipif(not HAVE_PERIODIC, reason=NOT_YET)
 HAVE_CUDA = torch.cuda.is_available()
 needs_cuda = pytest.mark.skipif(not HAVE_CUDA, reason="needs CUDA")
@@ -59,7 +61,7 @@ needs_cuda = pytest.mark.skipif(not HAVE_CUDA, reason="needs CUDA")
 ELEMENT_TYPE = {(2, 1): "triangle", (2, 2): "triangle6", (2, 3): "triangle10",
                 (3, 1): "tetra", (3, 2): "tetra10", (3, 3): "tetra20"}
 
-#: the cell types the two quotient tests compare, in the design's attribute names
+#: the cell types the two quotient tests compare, in the attribute names of MeshEntities
 INT_NAMES = ["dim", "n_vertex", "n_edge", "n_face", "n_facet", "n_cell"]
 ARRAY_NAMES = ["vertices", "vertex_g2l", "edges", "faces", "cell_edges", "cell_faces", "face_edges",
                "cell_perm", "edge_cell", "edge_local", "facets", "cell_facets", "facet_cells", "facet_local",
@@ -413,7 +415,7 @@ def class_sizes(rep, points=None):
 # the quotient entities by brute force
 # ======================================================================================
 class Quotient:
-    """Every array of section 2.2 by brute force over the cells.
+    """Every array of the quotient's entities by brute force over the cells.
 
     ``corners``: per cell the raw corner ids in the cell's own local order; ``rep`` [n_points] the
     representative of every point (identity without identification). Attributes carry the names of
@@ -426,7 +428,7 @@ class Quotient:
         corners = [tuple(int(v) for v in c[:nv]) for c in np.asarray(corners).tolist()]
         rep = [int(v) for v in rep]
         rc = [tuple(rep[v] for v in c) for c in corners]
-        assert all(len(set(c)) == nv for c in rc), "a cell has two corners in one class (P1)"
+        assert all(len(set(c)) == nv for c in rc), "a cell has two corners in one class"
         self.D, self.corners, self.rep, self.rc = D, corners, rep, rc
         PERM, EMB = perms(D), embeds(D)
         ledges, lfaces = local_edges(D), local_faces(D)
@@ -483,7 +485,7 @@ class Quotient:
                 out.append(row)
             self.facet_raw.append(raws)
             self.facet_loc.append(locs)
-        assert max(self.facet_count, default=0) <= 2, "a facet with more than two cells (P3)"
+        assert max(self.facet_count, default=0) <= 2, "a facet with more than two cells"
         interior = [f for f in range(len(facets)) if fc[f][1] != -1]
         boundary = [f for f in range(len(facets)) if fc[f][1] == -1]
         periodic = [f for f in interior if self.facet_raw[f][0] != self.facet_raw[f][1]]
@@ -537,7 +539,7 @@ def quotient_of(built, rep=None):
 
 
 # ======================================================================================
-# the validity checks of 2.2, one by one, by brute force
+# the validity checks, one by one, by brute force
 # ======================================================================================
 CHECKS = ["C0", "P1", "P2", "P3", "P3b", "T4a", "T4b"]
 
@@ -607,7 +609,7 @@ def first_failure(flags):
 
 
 # ======================================================================================
-# candidates, matcher, G1, G2 (section 2.1, 7.2 to 7.5, 8.1, 8.2)
+# candidates, matcher, G1, G2
 # ======================================================================================
 def raw_boundary_corners(corners, D):
     """The corner points of the facets with one cell in the mesh without identification, ascending."""
@@ -632,7 +634,7 @@ def match(points, candidates, a, tol):
 
 
 def default_tol(points, dtype):
-    """eps^{3/4} * max(diagonal of the bounding box, largest absolute coordinate) (2.1)."""
+    """eps^{3/4} * max(diagonal of the bounding box, largest absolute coordinate)."""
     eps = torch.finfo(dtype).eps
     X = np.asarray(points, dtype=np.float64)
     diag = float(np.linalg.norm(X.max(0) - X.min(0))) if X.size else 0.0
@@ -641,7 +643,7 @@ def default_tol(points, dtype):
 
 
 def expected_make_periodic(points, corners, D, translations, tol):
-    """('ok', rep, pairs_by_translation) or ('error', kind): the matcher's rules of 2.1 by brute force,
+    """('ok', rep, pairs_by_translation) or ('error', kind): the matcher's rules by brute force,
     kinds 'no-pair', 'two-plus', 'two-minus', 'both', 'pre-check' (|a|_inf <= 2 tol)."""
     cand = raw_boundary_corners(corners, D)
     n = len(points)
@@ -687,7 +689,10 @@ def slot_table(D, m):
 
 
 def g1_reference(points, cells, D, order, Q, tol):
-    """For every periodic facet of Q: (position ok, normal ok, d_f), by the rules of 7.4."""
+    """For every periodic facet of Q: (position ok, normal ok, d_f). Position ok: the node slots of its two copies
+    at the order-m lattice differ by one translation d_f (the midrange of their differences) to within 2 tol, and
+    d_f is not zero; normal ok: the outward normals of the two sides at the facet centroid point in opposite
+    directions."""
     X = np.asarray(points, dtype=np.float64)
     cells = np.asarray(cells)
     table = slot_table(D, order)
@@ -713,7 +718,7 @@ def g1_reference(points, cells, D, order, Q, tol):
 
 
 def g2_reference(Q, pairs_by_t):
-    """(two-sided flagged facet ids, one-sided flagged facet ids) over all translations (7.5, draft 2)."""
+    """(two-sided flagged facet ids, one-sided flagged facet ids) over all translations."""
     two, one = set(), set()
     bnd = Q.boundary_facets.tolist()
     for pairs in pairs_by_t:
@@ -844,7 +849,8 @@ def cube_box(n, centre_split=None, lengths=None):
 
 
 def c0_case(D):
-    """C0 fails first: an order-1 box with one unused point identified with a corner."""
+    """C0 fails first (a class holds corner points only or none): an order-1 box with one unused point
+    identified with a corner."""
     b = box(D, (3,) * D, seed=11, unused=1)
     unused = sorted(set(range(b.n_points)) - set(int(v) for v in b.cells.reshape(-1)))[0]
     image = np.arange(b.n_points)
@@ -853,7 +859,8 @@ def c0_case(D):
 
 
 def c0_case_high_order(D):
-    """C0 fails first: an order-2 box with a mid-edge node identified with a corner."""
+    """C0 fails first (a class holds corner points only or none): an order-2 box with a mid-edge node
+    identified with a corner."""
     b = box(D, (3,) * D, order=2, seed=12)
     mid = int(b.cells[0, D + 1])
     image = np.arange(b.n_points)
@@ -871,28 +878,32 @@ def _side_image(b, n, pairs_of):
 
 
 def p1_case(D):
-    """P1 fails first: a box one cell wide in x with x = 0 identified with x = 1."""
+    """P1 fails first (no cell has two corners in one class): a box one cell wide in x with x = 0 identified
+    with x = 1."""
     n = (1,) + (3,) * (D - 1)
     b = box(D, n, seed=21)
     return b, _side_image(b, n, lambda idx: (0,) + idx[1:] if idx[0] == 1 else None)
 
 
 def p2_case(D):
-    """P2 fails first: a box two cells wide in x, periodic in x (a periodic direction two cells across)."""
+    """P2 fails first (the neighbours of a point lie in distinct classes): a box two cells wide in x, periodic
+    in x (a periodic direction two cells across)."""
     n = (2,) + (3,) * (D - 1)
     b = box(D, n, seed=22)
     return b, _side_image(b, n, lambda idx: (0,) + idx[1:] if idx[0] == 2 else None)
 
 
 def p3_case(D):
-    """P3 fails first: a box six cells long, the side x = 0 identified with the interior plane x = 3."""
+    """P3 fails first (a facet has at most two cells): a box six cells long, the side x = 0 identified with the
+    interior plane x = 3."""
     n = (6,) + (3,) * (D - 1)
     b = box(D, n, seed=23)
     return b, _side_image(b, n, lambda idx: (3,) + idx[1:] if idx[0] == 0 else None)
 
 
 def p3b_case(D):
-    """P3b fails first: two disjoint cells whose corners are identified pairwise."""
+    """P3b fails first (no two cells have the same corner classes): two disjoint cells whose corners are
+    identified pairwise."""
     nv = D + 1
     pts = np.concatenate([ref_vertices(D).numpy(), ref_vertices(D).numpy() + 5.0])
     b = mesh_from(D, pts, [list(range(nv)), list(range(nv, 2 * nv))])
@@ -902,8 +913,8 @@ def p3b_case(D):
 
 
 def t4a_case(D):
-    """T4a fails first: a box three cells wide in x where only the corners of the box are matched in x
-    (the intermediate nodes of the sides are not)."""
+    """T4a fails first (the corners of a class are connected through glued facets): a box three cells wide in x
+    where only the corners of the box are matched in x (the intermediate nodes of the sides are not)."""
     n = (3,) * D
     b = box(D, n, seed=24)
 
@@ -915,7 +926,8 @@ def t4a_case(D):
 
 
 def t4b_case():
-    """T4b fails first: two slabs [0, 1] x [0, 3]^2 and [1, 2] x [0, 3]^2, each one cell wide and Kuhn-split,
+    """T4b fails first (the edges of a class are connected through glued facets): two slabs [0, 1] x [0, 3]^2
+    and [1, 2] x [0, 3]^2, each one cell wide and Kuhn-split,
     built as separate pieces; the slab faces x = 1 are identified with each other and the face x = 0 of the
     first with the face x = 2 of the second (a ring two cells around). Every raw star is injective (P2
     passes), every class is connected by glued facets (T4a passes), but the edge (0,0,0)-(1,0,0) of the
@@ -1009,8 +1021,8 @@ def vnose_mesh():
     """A valid 2-D mesh periodic in x and y (period 4) with an obstacle straddling the periodic boundary:
     the triangle (4,1),(3,2),(4,3) whose back edge lies on x = 4 = 0. The left side has no vertex at
     (0, 2), so its wall facet (0,1)-(0,3) has both corners matched in +x; their partners (4,1), (4,3) lie
-    on no -x-matched remaining facet (the nose facets end at the unmatched (3,2)). The two-sided rule of
-    7.5 flags nothing; the one-sided rule of draft 2 flags that wall facet."""
+    on no -x-matched remaining facet (the nose facets end at the unmatched (3,2)). The two-sided rule
+    flags nothing; the one-sided rule flags that wall facet."""
     pts = [(i, j) for i in range(5) for j in range(5) if (i, j) not in ((0, 2), (4, 2))]
     pid = {p: k for k, p in enumerate(pts)}
     cells = []
@@ -1059,7 +1071,7 @@ def extrude(points2d, tris, zs):
 
 
 def multilobe_cross_section():
-    """The 2-D cross-section of the multi-lobe channel of the third review, corrected: zigzag sides
+    """The 2-D cross-section of a multi-lobe channel: zigzag sides
     p_k = (g_k, k), g = (-0.5, 0.5, -0.5, 0.5, -0.5), and q_k = p_k + (4, 0); left lobes F = (p1, p2, p3)
     (chord x = 0.5 from y = 1 to 3), H0 = (p0, c0, p1), H4 = (p3, c4, p4); right lobes G1 = (q0, q1, q2),
     G2 = (q2, q3, q4) (chords x = 3.5); a core between x = 0.5 (vertices at y = 0, 1, 3, 4) and x = 3.5
@@ -1098,10 +1110,10 @@ def multilobe_cross_section():
 
 
 def multilobe_channel():
-    """The multi-lobe channel (8.6): the cross-section extruded over z in {0, 1, 2, 3}, flat walls at
+    """The multi-lobe channel: the cross-section extruded over z in {0, 1, 2, 3}, flat walls at
     y = 0, 4 and z = 0, 3, periodic in x with period 4. Valid; the two-sided rule flags the wall triangle F
     (on both walls z = 0 and z = 3). Not periodic in y: the vertex q2 = (3.5, 2) is a neighbour of both
-    q0 and q4 through the lobe chords, which P2 forbids for a period of 4 in y."""
+    q0 and q4 through the lobe chords, which the neighbour check (P2) forbids for a period of 4 in y."""
     pts2, tris = multilobe_cross_section()
     pts, cells = extrude(pts2, tris, [0.0, 1.0, 2.0, 3.0])
     return mesh_from(3, pts, cells), ([4.0, 0.0, 0.0],)
@@ -1181,7 +1193,7 @@ def assert_rows(name, actual, expected):
 
 
 def assert_entities(ent, ref, names=None):
-    """Every count and array of 2.2 (long tensors, shapes, values) against the brute force."""
+    """Every count and array of the periodic entities (long tensors, shapes, values) against the brute force."""
     for name in INT_NAMES:
         got, want = getattr(ent, name), getattr(ref, name)
         assert isinstance(got, int) and not isinstance(got, bool), "%s is %r" % (name, type(got))

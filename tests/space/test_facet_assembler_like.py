@@ -1,14 +1,13 @@
-"""Tests of ``like=`` (section 2.3 of the facet-forms design, draft 3): test 11 of its section 5 and the
-``like`` items of section 9 item 9.
+"""Tests of ``like=`` of ``SpaceFacetAssembler``: a boundary form on the pattern of a volume matrix K.
 
 The values of a boundary form on the pattern of K are checked against the same assembler without
 ``like`` (its own pattern, pinned against my references in test_facet_assembler.py), entry by entry on
 dense matrices, and -- for repeated entries -- on ``B.values`` against my own search for the first
-occurrence in storage order. Measured before writing them (job 4070411, torch 2.14.1, CPU): freed long
+occurrence in storage order. Measured before writing them (torch 2.14.1, CPU): freed long
 tensors of one size get the same address again (11 to 19 hits in 20 rounds), so freed patterns collide
 in ``layout_signature`` (17 of 20); an in-place copy_ into ``K.row_indices`` changes the signature and
 keeps the tensor object; pickling a weak reference raises TypeError and deepcopy keeps its referent;
-``index_add_`` of complex values into a real buffer raises. Job 4070355 (in the design): ``K + B`` keeps
+``index_add_`` of complex values into a real buffer raises; ``K + B`` keeps
 the left operand's tensors, also for cloned index tensors of equal content -- so ``K + B`` working does
 not show that B is on the tensors of K. Skipped while ``from tensormesh.space import
 SpaceFacetAssembler`` raises ImportError; the CUDA test also needs a GPU.
@@ -88,9 +87,9 @@ def first_occurrence_values(K, own, dtype):
 
 
 # ======================================================================================
-# test 11: K + B
+# K + B
 # ======================================================================================
-# catches (test 11, 2.3): a result not on the row and column tensor objects of K (cloned index tensors
+# catches: a result not on the row and column tensor objects of K (cloned index tensors
 # of the same content: K + B still works, measured, but the signature differs), values not at the
 # matching positions, a real K with a complex form not giving a complex matrix, K + B that differs from
 # the dense sum or loses the signature of K, a Condenser built on K that rejects K + B (or K after it)
@@ -119,7 +118,7 @@ def test_k_plus_b_on_the_tensors_of_k(name):
     cond(K, b)
 
 
-# catches (test 11): forms with two fields on a K whose pattern has more blocks than the boundary form,
+# catches: forms with two fields on a K whose pattern has more blocks than the boundary form,
 # and integrands with different executed pairs through func= on the same K -- a map cached by the
 # signature of K alone (without the set of executed pairs) reused for another integrand: values at
 # wrong positions or a map of another length
@@ -138,7 +137,7 @@ def test_two_fields_and_different_executed_pairs(name):
     assert len(K.values) > len(bnd(func=funcs[3]).values), "control: K has more entries"
 
 
-# catches (test 11): gradients through like lost or wrong (the scatter onto the pattern of K detached,
+# catches: gradients through like lost or wrong (the scatter onto the pattern of K detached,
 # the map applied to the gradient in the wrong direction), with respect to a scalar coefficient and to
 # the points (the normal and FxW depend on them), against central finite differences; chunked too
 @pytest.mark.parametrize("name", ["small-tri6c", "small-tet"])
@@ -168,7 +167,7 @@ def test_gradients_through_like(name):
     bnd.update_points(base_points)
 
 
-# catches (test 11, 2.3): the map from the assembler's entries to positions in K built inside inference
+# catches: the map from the assembler's entries to positions in K built inside inference
 # mode on a first call there (measured: an index tensor created in inference mode cannot be used by
 # index_add_ under autograd), so that a later call outside raises or cannot be differentiated
 @pytest.mark.parametrize("name", ["tri", "tet"])
@@ -184,7 +183,7 @@ def test_a_first_like_call_in_inference_mode(name):
     close(R.dense(B.detach()), 0.5 * R.dense(B0), **TIGHT)
 
 
-# catches (test 11, 2.3): K with repeated (row, column) entries where the boundary value does not go to
+# catches: K with repeated (row, column) entries where the boundary value does not go to
 # the first occurrence in storage order (the last one, every one, or one chosen by an unstable sort),
 # checked on B.values (not on the dense sum, which cannot tell); duplicates not adjacent, entries of K
 # permuted
@@ -212,7 +211,7 @@ def test_repeated_entries_of_k(name):
     assert float((last - expected).abs().max()) > 1e-6, "control: first and last occurrences differ"
 
 
-# catches (test 11, 2.3): an entry of the boundary form missing from K accepted (values dropped or
+# catches: an entry of the boundary form missing from K accepted (values dropped or
 # written to a wrong position) instead of ValueError: a pair the volume form does not execute, a matrix
 # on another numbering, a missing key larger than every key of K (a search that runs off the end), a K
 # without entries; the message names the missing (row, column)
@@ -251,7 +250,7 @@ def test_missing_entries_raise(name):
         bnd(func=lambda E, F, n: (tan(n, E) * tan(n, F)).sum(), like=K_empty)
 
 
-# catches (test 11, 2.3, section 9 item 9): like of a wrong type (a dense tensor, a torch_sla.SparseTensor
+# catches: like of a wrong type (a dense tensor, a torch_sla.SparseTensor
 # that is not a SparseMatrix) not TypeError; a wrong shape not ValueError; K with index tensors created
 # in inference mode not ValueError (reading its layout_signature raises RuntimeError, measured, so the
 # check must come first)
@@ -274,7 +273,7 @@ def test_like_type_shape_and_inference_errors(name):
         bnd(scalar_data={"gamma": 1.0}, like=K_inf)
 
 
-# catches (test 11, 2.3): a K freed and another pattern of the same size created in a loop receiving the
+# catches: a K freed and another pattern of the same size created in a loop receiving the
 # old map (a cache keyed by layout_signature alone, without live weak references identical to K's
 # tensors). A freed pattern's address is reused in practice (measured: 17 of 20 signatures came back,
 # but not reliably for every size), so the reuse is also made certain: every pattern is written into
@@ -311,7 +310,7 @@ def test_a_freed_pattern_never_gives_its_map_to_another(name):
     assert len(set(sigs)) == 1, "control: the patterns must share one signature (%d distinct)" % len(set(sigs))
 
 
-# catches (section 9 item 9): an in-place change of K.row_indices / K.col_indices (same tensor objects,
+# catches: an in-place change of K.row_indices / K.col_indices (same tensor objects,
 # new version, hence a new signature) that is served the old map
 @pytest.mark.parametrize("name", ["tri", "tet"])
 def test_an_in_place_change_of_k_gives_a_new_map(name):
@@ -329,7 +328,7 @@ def test_an_in_place_change_of_k_gives_a_new_map(name):
     close(R.dense(B), own, what="after an in-place change of the index tensors", **TIGHT)
 
 
-# catches (section 9 item 9): K = bnd() (the assembler's own pattern) given back as like: a result that
+# catches: K = bnd() (the assembler's own pattern) given back as like: a result that
 # differs from bnd() entry by entry, not on K's tensors, or that writes into (aliases) K.values
 @pytest.mark.parametrize("name", ["tri", "tet10c"])
 def test_like_on_the_own_pattern(name):
@@ -342,7 +341,7 @@ def test_like_on_the_own_pattern(name):
     assert B.values.data_ptr() != K0.values.data_ptr() and torch.equal(K0.values, before), "a fresh values tensor"
 
 
-# catches (section 9 item 9): the values of K read -- NaN in K.values propagated, the dtype taken from K
+# catches: the values of K read -- NaN in K.values propagated, the dtype taken from K
 # (a complex or float32 K with a real form must give a float64 result, a real K with a complex form a
 # complex one)
 @pytest.mark.parametrize("name", ["tri", "tet"])
@@ -358,7 +357,7 @@ def test_the_values_of_k_are_not_read(name):
     assert bnd(scalar_data={"gamma": 1j}, like=K).values.dtype == torch.complex128
 
 
-# catches (section 9 item 9, 2.3): more than four patterns used in turn and then the first again (an
+# catches: more than four patterns used in turn and then the first again (an
 # eviction that drops the wrong entry or keeps a stale one), and chunked like
 @pytest.mark.parametrize("name", ["tri", "tet"])
 def test_eviction_and_chunked_like(name):
@@ -378,7 +377,7 @@ def test_eviction_and_chunked_like(name):
         close(R.dense(bnd(scalar_data={"gamma": 1.4}, like=Ks[0], batch_size=bs)), own, what="chunked like", **TIGHT)
 
 
-# catches (test 11, 2.3, section 9 item 9): an empty selection with like -- not zeros on the tensors of K,
+# catches: an empty selection with like -- not zeros on the tensors of K,
 # not validated (wrong type / shape still raise), in the dtype of K instead of the rule for empty
 # results (complex data used: complex; real data: real, also on a complex K), raising for a K without
 # entries (none is missing)
@@ -418,7 +417,7 @@ def picklable_class():
     return cls
 
 
-# catches (section 9 item 9): after a call with like, a deepcopy or a pickle that fails (the cache holds
+# catches: after a call with like, a deepcopy or a pickle that fails (the cache holds
 # weak references: pickling them raises TypeError, measured) or whose copy assembles wrongly -- with and
 # without like on the copy's K
 @pytest.mark.parametrize("name", ["tri", "tet"])
@@ -441,7 +440,7 @@ def test_copies_after_a_call_with_like(name, how):
     close(R.dense(bnd(scalar_data={"gamma": 1.5}, like=K)), R.dense(B), what="the original afterwards", **TIGHT)
 
 
-# catches (section 9 item 9, 2.3): after bnd(like=K_cpu) and bnd.to("cuda"), like=K_cuda failing or
+# catches: after bnd(like=K_cpu) and bnd.to("cuda"), like=K_cuda failing or
 # served the CPU map (the cache is emptied by a device move), like=K_cpu accepted (another device:
 # ValueError); the result on the tensors of the CUDA K
 @needs_cuda

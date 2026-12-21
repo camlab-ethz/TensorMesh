@@ -1,14 +1,14 @@
-"""Tests of the amendments after implementation (section 9 of the assembler design, normative).
+"""Tests of further rules of ``SpaceAssembler``.
 
-* 2 -- the probe: draws of opposite sign (scalar abs / relu rejected deterministically: test 26 in
+* the probe: draws of opposite sign (scalar abs / relu rejected deterministically: tested in
   test_space_layout.py), the cross-field check (products of two trial or of two test fields), the
   verdict cached per integrand (code object, matrix or vector form, asm.dtype, complex_basis) without
   anything becoming accepted through the cache, the probe skipped without cells;
-* 3 -- lazily created evaluators outside state_dict, one geometry after load_state_dict (after casts,
+* lazily created evaluators outside state_dict, one geometry after load_state_dict (after casts,
   deepcopy, pickling, with assign=True);
-* 4 -- kinds of data (boolean data stays boolean, integer data becomes real);
-* 5 -- reserved names; 6 -- SpaceLayout.cat with 0-d tensors, None and NumPy scalars; 7 -- error types;
-* 8 -- batch_size >= E is one chunk, asm.type keeps the index tensors, points of another dtype.
+* kinds of data (boolean data stays boolean, integer data becomes real);
+* reserved names; SpaceLayout.cat with 0-d tensors, None and NumPy scalars; error types;
+* batch_size >= E is one chunk, asm.type keeps the index tensors, points of another dtype.
 
 Expected values come from the same assembler on another route the earlier tests pin (quadrature_data,
 one-field forms), from a fresh assembler at the reference points, or from _reference.py. Skipped while
@@ -40,9 +40,9 @@ def n1_p1(name):
 
 
 # ======================================================================================
-# amendment 2: the cross-field check
+# the cross-field check
 # ======================================================================================
-# catches (amendment 2): a probe without the cross-field check -- a product of two trial fields or of
+# catches: a probe without the cross-field check -- a product of two trial fields or of
 # two test fields vanishes in every one-pair evaluation (the other fields are zero there), so the
 # one-hot extraction would drop it silently -- in the matrix and in the vector form; ValueError, on
 # every call
@@ -69,7 +69,7 @@ def test_the_probe_rejects_products_across_fields(name):
                 target.assemble_vector(func=func)
 
 
-# catches (amendment 2): a cross-field check that rejects valid multi-field forms, in particular forms
+# catches: a cross-field check that rejects valid multi-field forms, in particular forms
 # where some pair is not executed (its field has no argument on one side) or where only off-diagonal
 # pairs carry values; their matrices and vectors are the sums of the one-pair forms
 @pytest.mark.parametrize("name", ["tri", "tet10c"])
@@ -97,7 +97,7 @@ def test_valid_multi_field_forms_keep_passing(name):
 
 
 # ======================================================================================
-# amendment 2: the cached verdict
+# the cached verdict
 # ======================================================================================
 def _invalid_function(u, v):
     return u * u * v
@@ -111,7 +111,7 @@ def _also_invalid_function(u, v):
     return 3.0 * u * v * v
 
 
-# catches (amendment 2): a verdict cache that lets a rejected integrand through on a later call
+# catches: a verdict cache that lets a rejected integrand through on a later call
 # ("seen" recorded instead of the rejection), or that confuses two integrands passed one after the
 # other through func= -- defined as functions, and as lambdas on different lines (a key by __name__
 # would make every lambda one integrand)
@@ -146,7 +146,7 @@ def test_nothing_becomes_accepted_through_the_cache(name):
             bad()
 
 
-# catches (amendment 2): the matrix and the vector form of one class judged together (a valid forward
+# catches: the matrix and the vector form of one class judged together (a valid forward
 # lending its verdict to an invalid forward_vector or the reverse), or one function used as matrix and
 # as vector form getting the verdict of the other use
 @pytest.mark.parametrize("name", ["tri", "tet"])
@@ -179,7 +179,7 @@ def test_matrix_and_vector_forms_are_judged_separately(name):
     good_bad.assemble_vector(func=h)
 
 
-# catches (amendment 2): a verdict that ignores asm.dtype -- a form nonlinear at the level 1e-4
+# catches: a verdict that ignores asm.dtype -- a form nonlinear at the level 1e-4
 # passes the single-precision tolerance 1e-3 and must fail the double-precision one 1e-6 after
 # asm.double() -- and valid forms that stop passing after asm.float() / asm.double()
 @pytest.mark.parametrize("name", ["tri6c", "tet"])
@@ -206,7 +206,7 @@ def test_the_verdict_depends_on_the_precision(name):
     asm(func=slightly)
 
 
-# catches (amendment 2): a verdict shared between assemblers in which the same function means another
+# catches: a verdict shared between assemblers in which the same function means another
 # form -- p a scalar datum in one (bilinear), a trial field in the other (a product of two trial
 # fields) -- in both orders (a global cache keyed by the code object alone accepts or rejects wrongly)
 @pytest.mark.parametrize("name", ["tri", "tet"])
@@ -224,7 +224,7 @@ def test_the_verdict_is_not_shared_between_assemblers(name):
     one(func=g2, scalar_data={"p": 2.0})
 
 
-# catches (amendment 2): a probe repeated on every call (the device synchronisations the cache removes):
+# catches: a probe repeated on every call (the device synchronisations the cache removes):
 # the integrand is called fewer times on the second call with it than on the first, and as often on
 # the third as on the second
 @pytest.mark.parametrize("name", ["tri", "tet"])
@@ -243,7 +243,7 @@ def test_the_probe_is_not_repeated(name):
     assert counts[1] < counts[0] and counts[2] == counts[1], counts
 
 
-# catches (amendment 2): a mesh without cells on which errors of the signature are not raised (no
+# catches: a mesh without cells on which errors of the signature are not raised (no
 # trial or test argument, an unknown name, a trial argument in a linear form), or on which the probe
 # is not skipped (the empty matrix of a non-bilinear form)
 @pytest.mark.parametrize("D", [2, 3])
@@ -262,7 +262,7 @@ def test_without_cells_the_probe_is_skipped_but_the_signature_is_checked(D):
 
 
 # ======================================================================================
-# amendment 3: one geometry after load_state_dict
+# one geometry after load_state_dict
 # ======================================================================================
 def fd_form(self, E, F, w):
     # the declared field and a field_data field: both evaluators matter
@@ -284,7 +284,7 @@ def clone_state(asm):
     return {k: v.detach().clone() for k, v in asm.state_dict().items()}
 
 
-# catches (amendment 3): an assembler with more than one geometry after load_state_dict -- an evaluator
+# catches: an assembler with more than one geometry after load_state_dict -- an evaluator
 # created for a field_data space after update_points(p1) that keeps its own points when a state saved at
 # p0 is loaded, after asm.float(); asm.double() have separated the evaluators' buffers, with assign=True
 # (which replaces the buffers), in a deepcopy and in a pickled copy (both keep the evaluators' shared
@@ -323,7 +323,7 @@ def test_one_geometry_after_load_state_dict(name, case):
     close(target.x, R.Geometry(ref_mesh).map(xi)[0], what="asm.x at p0", **TIGHT)
 
 
-# catches (amendment 3): state_dict keys that change with calls introducing new field_data spaces, a
+# catches: state_dict keys that change with calls introducing new field_data spaces, a
 # state saved before such calls that does not load strictly after them, a state saved after them that
 # does not load strictly into an assembler that never made them
 @pytest.mark.parametrize("name", ["tri6c", "tet"])
@@ -345,9 +345,9 @@ def test_state_dict_keys_do_not_depend_on_field_data(name):
 
 
 # ======================================================================================
-# amendment 4: kinds of data
+# kinds of data
 # ======================================================================================
-# catches (amendment 4): boolean scalar / element / quadrature data converted to floating point (a
+# catches: boolean scalar / element / quadrature data converted to floating point (a
 # torch.where on them then fails), integer data left integer, boolean or integer point data and
 # field_data not converted to the real dtype of the assembler's precision; the values of the form
 @pytest.mark.parametrize("name", ["tri6c", "tet"])
@@ -391,9 +391,9 @@ def test_kinds_of_data(name):
 
 
 # ======================================================================================
-# amendment 5: reserved names
+# reserved names
 # ======================================================================================
-# catches (amendment 5): x or gradx accepted as data keys; a field_data key that reserves only its own
+# catches: x or gradx accepted as data keys; a field_data key that reserves only its own
 # space's derivative instead of every prefix; a point_data key reserving more than grad; Python
 # keywords accepted as field names; field_data under a test name accepted (KeyError: fields are
 # identified by their trial name)
@@ -429,9 +429,9 @@ def test_reserved_names():
 
 
 # ======================================================================================
-# amendment 6: SpaceLayout.cat
+# SpaceLayout.cat
 # ======================================================================================
-# catches (amendment 6): a 0-d tensor treated as a weak scalar instead of a constant whose dtype takes
+# catches: a 0-d tensor treated as a weak scalar instead of a constant whose dtype takes
 # part in the promotion, None rejected instead of counting as missing, NumPy scalars rejected or
 # treated as tensors (they are weak like Python numbers)
 @pytest.mark.parametrize("name", ["tri", "tet10c"])
@@ -461,9 +461,9 @@ def test_cat_with_constants_none_and_numpy_scalars(name):
 
 
 # ======================================================================================
-# amendment 7: further error types
+# further error types
 # ======================================================================================
-# catches (amendment 7): points that are not floating point accepted or rejected with another error
+# catches: points that are not floating point accepted or rejected with another error
 # than TypeError (in __call__, assemble_vector and update_points), a non-callable func not ValueError,
 # dof_index with component None or a bool not TypeError, components that are not an int >= 1 not
 # ValueError
@@ -499,9 +499,9 @@ def test_further_error_types():
 
 
 # ======================================================================================
-# amendment 8: further rules
+# further rules
 # ======================================================================================
-# catches (amendment 8): batch_size >= E not one chunk -- once the verdict is cached, the integrand is
+# catches: batch_size >= E not one chunk -- once the verdict is cached, the integrand is
 # evaluated as often for E, E + 1 and 10 E, and more often for E - 1 (two chunks) -- and results that
 # differ from the unchunked assembly
 @pytest.mark.parametrize("name", ["tri", "tet"])
@@ -523,7 +523,7 @@ def test_batch_size_beyond_the_cells_is_one_chunk(name):
     assert counts[E] == counts[E + 1] == counts[10 * E] < counts[E - 1], counts
 
 
-# catches (amendment 8): asm.type(dtype) that casts the index buffers (nn.Module.type casts every
+# catches: asm.type(dtype) that casts the index buffers (nn.Module.type casts every
 # buffer), or that rebuilds the index tensors when nothing changes; points given in another floating
 # dtype that do not change asm.dtype
 @pytest.mark.parametrize("name", ["tri6c", "tet"])

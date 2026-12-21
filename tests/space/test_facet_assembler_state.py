@@ -1,11 +1,9 @@
-"""Mechanics and state of ``SpaceFacetAssembler``: chunking and layout identity (test 12), gradients
-(test 14), facet selection (test 15), ``from_assembler`` (test 16) and state (test 17) of section 5 of the
-facet-forms design (draft 3), with the items of its section 9 (2, 4 and the from_assembler, selection and
-autograd parts of 9).
+"""Mechanics and state of ``SpaceFacetAssembler``: chunking and layout identity, gradients,
+facet selection, ``from_assembler`` and state.
 
 Expected values come from my own references (_reference.py), from the same assembler unchunked / on
 the CPU / freshly built at the reference points, or from finite differences. Measured before writing
-them (job 4070411, torch 2.14.1): pickling a weak reference raises TypeError and deepcopy keeps its
+them (torch 2.14.1): pickling a weak reference raises TypeError and deepcopy keeps its
 referent. Skipped while ``from tensormesh.space import SpaceFacetAssembler`` raises ImportError; the
 CUDA tests also need a GPU.
 """
@@ -70,9 +68,9 @@ def n1_bnd(mesh, facets=None, V=None):
 
 
 # ======================================================================================
-# test 12: chunked and unchunked; layout identity
+# chunked and unchunked; layout identity
 # ======================================================================================
-# catches (test 12, 2.3): the last, smaller chunk dropped, facet_data / quadrature_data / point_data /
+# catches: the last, smaller chunk dropped, facet_data / quadrature_data / point_data /
 # field_data not sliced with the chunk, values scattered with the edge ids of another chunk, batch_size
 # >= F not one chunk -- for the matrix and the vector, real and complex data, every batch size including
 # sizes that do not divide the number of facets and sizes beyond it
@@ -91,7 +89,7 @@ def test_chunked_and_unchunked_agree(name):
             close(call_vector(bnd, W, d, batch_size=bs), ref_b, what="vector, batch_size %d" % bs, **TIGHT)
 
 
-# catches (test 12, 2.3): index tensors rebuilt per call (a Condenser built on the first matrix rejects
+# catches: index tensors rebuilt per call (a Condenser built on the first matrix rejects
 # the next), other index tensors for complex data, another batch_size, func= with the same executed
 # pairs, or after a no-op cast or move; another set of executed pairs sharing them
 @pytest.mark.parametrize("name", ["tri", "tet10c"])
@@ -125,7 +123,7 @@ def test_layout_signature_is_stable(name):
     cond(K, b)
 
 
-# catches (test 12, 2.3): the pattern of a pair not "the unique (row DOF, column DOF) pairs among the DOFs
+# catches: the pattern of a pair not "the unique (row DOF, column DOF) pairs among the DOFs
 # of the cells behind the selected facets" -- only the facet's closure stored (lowest-order N1curl: 4
 # times fewer entries in 3-D; DG has no DOF on a facet at all), repeated entries for a cell behind two
 # selected facets, unexecuted pairs stored
@@ -143,7 +141,7 @@ def test_the_pattern_is_every_dof_pair_of_the_cells_behind(name, family):
     assert set(stored) == expected
 
 
-# catches (test 12, 2.3 of unit 2): an executed pair whose values are zero not stored (sparsity is decided by
+# catches: an executed pair whose values are zero not stored (sparsity is decided by
 # the signature alone; nothing is pruned by value), a pair that is not executed stored
 @pytest.mark.parametrize("name", ["tri", "tet10c"])
 def test_executed_pairs_with_zero_values_are_stored(name):
@@ -162,7 +160,7 @@ def test_executed_pairs_with_zero_values_are_stored(name):
     assert bool(((only.row_indices < nE) & (only.col_indices < nE)).all()), "only the executed pair is stored"
 
 
-# catches (amendment 8 of unit 2 on facets): batch_size >= F not one chunk -- once the verdict is cached the
+# catches: batch_size >= F not one chunk -- once the verdict is cached the
 # integrand is evaluated as often for F, F + 1 and 10 F as unchunked, and more often for F - 1
 @pytest.mark.parametrize("name", ["tri", "tet"])
 def test_batch_size_beyond_the_facets_is_one_chunk(name):
@@ -184,7 +182,7 @@ def test_batch_size_beyond_the_facets_is_one_chunk(name):
 
 
 # ======================================================================================
-# test 14: gradients with respect to data and points
+# gradients with respect to data and points
 # ======================================================================================
 def functional(K, weights):
     return (K.values * weights[K.row_indices, K.col_indices]).sum()
@@ -223,7 +221,7 @@ def gradient_check(bnd, W, base, batch_size, seed):
     bnd.update_points(base["points"])
 
 
-# catches (test 14): gradients with respect to scalar, facet, quadrature, point and field data and to the
+# catches: gradients with respect to scalar, facet, quadrature, point and field data and to the
 # points (through x, the curved FxW and the normal) that are lost or wrong, unchunked and chunked
 # (chunk values detached, the in-place scatter breaking the graph)
 @pytest.mark.parametrize("name, batch_size", [("small-tri6c", -1), ("small-tet", -1), ("small-tri6c", 3),
@@ -237,7 +235,7 @@ def test_gradients_against_finite_differences(name, batch_size):
     gradient_check(bnd, W, base, batch_size=batch_size, seed=142)
 
 
-# catches (section 9 item 9, test 14): the gradient with respect to the points through the normal alone
+# catches: the gradient with respect to the points through the normal alone
 # lost (n detached, or treated as a constant): (n . c) v integrates n FxW, whose derivative is not that of
 # FxW-weighted constants; the matrix (n . c) u v as well; against finite differences, chunked too
 @pytest.mark.parametrize("name", ["small-tri6c", "small-tet10c", "small-tet"])
@@ -268,7 +266,7 @@ def test_gradient_through_the_normal(name):
     bnd.update_points(base)
 
 
-# catches (section 9 item 9, test 17 of unit 2): geometry cached from points that require grad (the second
+# catches: geometry cached from points that require grad (the second
 # backward raises), gradients that do not accumulate over two calls with the same leaf points, a warm
 # cache that serves the old geometry after points=moved; matrix and vector
 @pytest.mark.parametrize("name", ["small-tri6c", "small-tet"])
@@ -310,9 +308,9 @@ def test_a_second_backward_and_a_warm_cache(name):
 
 
 # ======================================================================================
-# test 15: facet selection
+# facet selection
 # ======================================================================================
-# catches (test 15, 2.1, section 9 item 4): selector forms normalised differently from
+# catches: selector forms normalised differently from
 # FunctionSpace.boundary_dofs -- None, a side-set name, a boolean mask, ids as a long or int32 tensor, a
 # list, a tuple, a NumPy array, a 0-d and a 2-d tensor; ids from a mask, a side set or None not
 # ascending, given ids not kept in their order; asm.facets not long or not on the assembler's device
@@ -337,7 +335,7 @@ def test_every_selector_form(name):
         assert tuple(bnd.x.shape[:1]) == (len(expected.reshape(-1)),)
 
 
-# catches (test 15, 2.1, section 9 item 9): interior facets accepted (as ids, in a mask, through a side set
+# catches: interior facets accepted (as ids, in a mask, through a side set
 # of interior facets), a repeated id accepted, and the error types of boundary_dofs: an unknown side set
 # (KeyError), a floating selector, also empty (TypeError), an id out of range, negative ones included
 # (IndexError), a mask of the wrong length (ValueError)
@@ -367,7 +365,7 @@ def test_selection_errors(name):
             cls.from_spaces({"E": V}, facets=torch.zeros(n, dtype=torch.bool))
 
 
-# catches (test 15, 2.3, section 9 item 9): an empty selection that raises or gives other shapes -- an
+# catches: an empty selection that raises or gives other shapes -- an
 # empty [N, N] matrix, a zero vector [N], x [0, Q, D] --, a probe that runs on it (a non-bilinear form is
 # accepted: nothing to probe), errors of the signature not raised (unknown names, no trial argument); a
 # mesh without cells likewise; the dtype of the empty result from the data the integrand uses
@@ -403,7 +401,7 @@ def test_empty_selections(which):
         bnd.assemble_vector(func=lambda u, v: u * v)
 
 
-# catches (test 15): a side set on a curved boundary (the generator's circle, curved P2 facets) whose
+# catches: a side set on a curved boundary (the generator's circle, curved P2 facets) whose
 # geometry is the straight chord or whose facets are not the side set's, ascending
 def test_a_side_set_on_a_curved_boundary():
     mesh = R.fixture("gen-tri6c")
@@ -425,7 +423,7 @@ def test_a_side_set_on_a_curved_boundary():
 
 
 # ======================================================================================
-# test 16: from_assembler
+# from_assembler
 # ======================================================================================
 def vol_n1_p1(mesh):
     VE, VP = FS(mesh, "N1curl", 1), FS(mesh, "Lagrange", 1)
@@ -439,7 +437,7 @@ def bnd_form(self, E, G, phi, chi, n):
     return (tan(n, E) * tan(n, G)).sum() + phi * chi + (E @ n) * chi
 
 
-# catches (test 16, 2.1): from_assembler that does not accept a SpaceAssembler or a SpaceFacetAssembler,
+# catches: from_assembler that does not accept a SpaceAssembler or a SpaceFacetAssembler,
 # requires the same test names, accepts other trial names, another order or other components
 # (ValueError), accepts a non-assembler (TypeError); that inherits the facets or the quadrature order
 # (None always means every boundary facet and the default); layouts that differ, or are one object
@@ -470,7 +468,7 @@ def test_from_assembler_rules(name):
             cls.from_assembler(bad)
 
 
-# catches (test 16, section 9 item 2): from_assembler that starts at mesh.points instead of the current
+# catches: from_assembler that starts at mesh.points instead of the current
 # points of asm (after asm.update_points), in another dtype (after asm.float()) or on another device
 # (CUDA test), state applied after __post_init__ (which must see it), extra arguments not reaching
 # __post_init__; later update_points / casts of either assembler propagating to the other; the alias of
@@ -521,9 +519,9 @@ def test_from_assembler_state(name):
 
 
 # ======================================================================================
-# test 17: state
+# state
 # ======================================================================================
-# catches (test 17): float32 geometry kept after float(); double() (float32 precision is all it can give)
+# catches: float32 geometry kept after float(); double() (float32 precision is all it can give)
 # not restored by update_points with float64 points; x, FxW and normal not following update_points; an
 # in-place change of mesh.points not seen
 @pytest.mark.parametrize("name", ["tri6c", "tet10c"])
@@ -565,7 +563,7 @@ def test_casts_update_points_and_in_place_changes(name):
     close(R.dense(K_of2()), A2, what="after an in-place change of mesh.points", **TIGHT)
 
 
-# catches (test 17, 25 of unit 2 on facets): update_points that reaches only the evaluators of the fields the
+# catches: update_points that reaches only the evaluators of the fields the
 # last integrand used, a field_data space first used after update_points (or after a cast) evaluated at
 # the mesh points or in another dtype instead of the assembler's current points and precision
 @pytest.mark.parametrize("name", ["tri6c", "tet"])
@@ -620,7 +618,7 @@ def same_state(a, b):
         assert a[k][1] == b[k][1] and a[k][2] == b[k][2] and torch.equal(a[k][0], b[k][0]), "state_dict[%s]" % k
 
 
-# catches (test 17, 2.2): index tensors created inside inference mode on a first call (layout_signature,
+# catches: index tensors created inside inference mode on a first call (layout_signature,
 # a Condenser and later calls then fail outside), geometry cached in inference mode that breaks a
 # backward outside, a state_dict changed by calls (index tensors and lazily created evaluators of
 # field_data spaces must not be part of it)
@@ -671,7 +669,7 @@ def picklable_class():
     return cls
 
 
-# catches (test 17, amendment 3 of unit 2): more than one geometry after load_state_dict -- an evaluator of
+# catches: more than one geometry after load_state_dict -- an evaluator of
 # a field_data space created at p1 that keeps its points when a state saved at p0 is loaded, after
 # float() / double(), with assign=True, in a deepcopy or a pickled copy --, lazily created evaluators in
 # the state_dict (the strict load fails), a copy that does not assemble like the original
@@ -708,7 +706,7 @@ def test_one_geometry_after_load_state_dict_and_copies(name, case):
     close(K, ref, what="after load_state_dict (%s): every evaluator at p0" % case, **TIGHT)
 
 
-# catches (test 17, amendment 8 of unit 2, 2.2): asm.type(dtype) that casts the index buffers (facets
+# catches: asm.type(dtype) that casts the index buffers (facets
 # included) or rebuilds the index tensors when nothing changes, points of another dtype that do not
 # change asm.dtype; an assembler that holds the mesh or its entities as a submodule, so that casts and
 # moves touch them
@@ -744,7 +742,7 @@ def test_type_points_dtype_and_the_mesh_untouched(name):
     close(R.dense(K64p), R.dense(K), **TIGHT)
 
 
-# catches (test 17, 15): bnd.to("cuda") that leaves facets, index tensors, evaluators (also of field_data
+# catches: bnd.to("cuda") that leaves facets, index tensors, evaluators (also of field_data
 # spaces) or the layout on the CPU, results that differ from the CPU ones, data and points on the CPU not
 # moved; an assembler built on a GPU mesh; a selector on another device; from_assembler of a CUDA volume
 # assembler starting on the CPU
