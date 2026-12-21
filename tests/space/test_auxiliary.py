@@ -140,6 +140,27 @@ def test_solve_follows_in_place_changes_of_the_matrix():
     assert relative(x, torch.linalg.solve(matrix.to_dense(), b)) < 1e-8
 
 
+# catches: a solve that converts A to CSR again although the preconditioner holds it unchanged (a second copy of A
+# at every solve), or that keeps that copy after the values changed in place
+def test_solve_reuses_the_matrix_of_the_setup(monkeypatch):
+    import tensormesh.space.auxiliary as auxiliary
+
+    mesh = structured_box((0, 0, 0), (1, 1, 1), cells=2)
+    W, A = system(mesh, "N1curl", 1, 1.0, 1.0)
+    values = A.values.clone()
+    matrix = SparseMatrix(values, A.row_indices, A.col_indices, shape=tuple(A.shape))
+    ams = AMS(matrix, W, essential=True, solver="direct")
+    built, csr = [], auxiliary._csr
+    monkeypatch.setattr(auxiliary, "_csr", lambda *args: built.append(1) or csr(*args))
+    b = rhs(A.shape[0])
+    x = ams.solve(b, rtol=1e-12)
+    assert built == [] and relative(x, torch.linalg.solve(matrix.to_dense(), b)) < 1e-8
+    with torch.no_grad():
+        values.mul_(2.0)
+    x = ams.solve(b, rtol=1e-12)
+    assert built == [1] and relative(x, torch.linalg.solve(matrix.to_dense(), b)) < 1e-8
+
+
 # catches: a pluggable auxiliary solver that is not called with the auxiliary matrices, or whose result is not used
 def test_pluggable_auxiliary_solver():
     mesh = structured_box((0, 0, 0), (1, 1, 1), cells=2)

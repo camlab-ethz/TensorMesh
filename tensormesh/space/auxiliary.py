@@ -143,6 +143,11 @@ def _csr(values, row, col, shape) -> torch.Tensor:
     return coo.to_sparse_csr()
 
 
+def _identity(values, row, col, shape):
+    """What identifies a matrix and the state of its values: storage, version counter, indices and shape."""
+    return (values.data_ptr(), values._version, values.dtype, row.data_ptr(), col.data_ptr(), tuple(shape))
+
+
 def _mv(A: torch.Tensor, x: torch.Tensor) -> torch.Tensor:
     return (A @ x.unsqueeze(-1)).squeeze(-1)
 
@@ -156,7 +161,8 @@ def _galerkin(P: SparseMatrix, A: SparseMatrix) -> SparseMatrix:
 
     The product of torch holds all intermediate products ``A[i, k] P[k, j]`` at once (on a GPU, cuSPARSE's
     SpGEMM), many more than the entries of the result at high degree, so the columns of ``P`` are taken in
-    blocks of about ``_GALERKIN_BUDGET`` intermediate products of ``A P`` each.
+    blocks of about ``_GALERKIN_BUDGET`` intermediate products of ``A P`` each, and on a GPU the cache of
+    PyTorch's allocator is emptied after each block.
     """
     Av, Ar, Ac, As = _parts(A)
     Pv, Pr, Pc, Ps = _parts(P)
@@ -180,6 +186,9 @@ def _galerkin(P: SparseMatrix, A: SparseMatrix) -> SparseMatrix:
             rows.append(r)
             cols.append(c + start)
             values.append(v)
+            if Pv.is_cuda:
+                # the blocks differ in size: free cached blocks would pile up instead of being reused
+                torch.cuda.empty_cache()
         row, col, values = torch.cat(rows), torch.cat(cols), torch.cat(values)
         order = torch.argsort(row * Ps[1] + col)
     return SparseMatrix(values[order], row[order], col[order], shape=(Ps[1], Ps[1]))
@@ -422,7 +431,7 @@ class _CGSolve(torch.autograd.Function):
 
     @staticmethod
     def forward(ctx, values, row, col, shape, b, x0, precond, options, report):
-        A = _csr(values.detach(), row, col, shape)
+        A = precond._system(values, row, col, shape)
         out = _pcg(lambda v: _mv(A, v), b.detach(), precond, x0, **options)
         report.update({key: out[key] for key in ("iterations", "converged", "residual_norms", "tolerance")})
         ctx.save_for_backward(row, col, out["x"])
@@ -464,6 +473,7 @@ class _AuxiliarySpace:
         self.n = shape[0]
         self.dtype, self.device = values.dtype, values.device
         self._A = _csr(values, row, col, shape)
+        self._source = _identity(values, row, col, shape)
         coo = self._A.to_sparse_coo().coalesce()
         l1 = torch.zeros(self.n, dtype=values.dtype, device=values.device)
         l1.index_add_(0, coo.indices()[0], coo.values().abs())
@@ -494,6 +504,13 @@ class _AuxiliarySpace:
 
     def _residual(self, r, x):
         return r - _mv(self._A, x)
+
+    def _system(self, values, row, col, shape):
+        """The CSR matrix of the setup while the matrix is unchanged since (same storage, indices and version
+        counter of the values), else a new one: a solve after an in-place change of the values uses them."""
+        if _identity(values, row, col, shape) == self._source:
+            return self._A
+        return _csr(values.detach(), row, col, shape)
 
     def _smooth(self, r, x=None):
         if self.smoother == "chebyshev":
