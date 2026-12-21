@@ -366,7 +366,7 @@ def test_changes_in_submodules_and_the_accessors():
 # catches: torch.func transforms that fail inside the factorisation with an opaque storage error (or that would
 # return values without the solve) instead of a clear refusal
 @needs_factorization
-@pytest.mark.filterwarnings("ignore:`torch.jit.script` is deprecated:FutureWarning")   # torch's own jvp decompositions
+@pytest.mark.filterwarnings("ignore:`torch.jit.script` is deprecated")   # torch's jvp decompositions (any category)
 def test_torch_func_is_refused():
     law = advection(box(3, False), 2, nu=0.1)
     implicit = ImplicitDiffusion(law)
