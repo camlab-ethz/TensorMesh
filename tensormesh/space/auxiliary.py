@@ -408,8 +408,13 @@ def amg_solver(method: str = "ruge_stuben", *, sweeps: int = 1, **options) -> Ca
     under refinement on unstructured tetrahedral meshes; the second pass,
     which gives every pair of strongly connected fine points a common coarse
     point, keeps them nearly level (``examples/maxwell/README.md`` has the
-    measurements). torch-sla's own cycle of the PyAMG hierarchy smooths with
-    point Jacobi of the fixed weight ``2/3``, which diverges on the levels of
+    measurements). At a jump of a coefficient, classical interpolation can
+    leave one near-null mode of the auxiliary problem almost uncorrected
+    (an eigenvalue of ``B A`` below ``1e-4``); ``interpolation="direct"``
+    corrected it in the measurements there, but took about twice the
+    iterations for ``ADS`` at degree 2, so it is not the default.
+    torch-sla's own cycle of the PyAMG hierarchy smooths with point Jacobi
+    of the fixed weight ``2/3``, which diverges on the levels of
     the auxiliary matrices of degree 3 and 4 (``2/3 · λ_max(D⁻¹ A_l)`` up to
     6), and solves the coarsest level by a least-squares solve in every
     cycle, whose result varies between calls with Intel MKL: neither is a
@@ -616,7 +621,8 @@ def _pcg(matvec, b: torch.Tensor, precond, x0: Optional[torch.Tensor], rtol: flo
 
     ``b = 0`` gives ``x = 0`` (``A`` is nonsingular), whatever ``x0``. The iteration stops early, not converged,
     on a breakdown, which ``breakdown`` describes: a residual that is not finite, ``pᵀ A p <= 0`` (``A`` not
-    positive definite) or ``rᵀ z <= 0`` (the preconditioner not positive definite).
+    positive definite) or ``rᵀ z <= 0`` (the preconditioner not positive definite); ``x`` is then the last iterate
+    before the failed step.
     """
     b_norm = float(torch.linalg.vector_norm(b))
     tol = max(float(atol), float(rtol) * b_norm) if math.isfinite(b_norm) else float(atol)
@@ -632,33 +638,35 @@ def _pcg(matvec, b: torch.Tensor, precond, x0: Optional[torch.Tensor], rtol: flo
     if not converged and breakdown is None:
         z = precond(r)
         rz = torch.dot(r, z)
-        if not float(rz) > 0:
-            breakdown = f"rᵀ z = {float(rz):.3e} for the first residual: the preconditioner is not positive definite"
         p = z.clone()
-        while breakdown is None and iterations < maxiter:
+        while iterations < maxiter:
             q = matvec(p)
             pq = torch.dot(p, q)
-            if not float(pq) > 0:
-                breakdown = (f"pᵀ A p = {float(pq):.3e} in iteration {iterations + 1}: A is not positive definite "
+            alpha = rz / pq
+            x_next = x + alpha * p
+            r_next = r - alpha * q
+            # one transfer to the host per iteration, as for the residual norm alone: rᵀ z of the residual that
+            # made p, pᵀ A p, and the norm of the next residual; a step that fails a check is not taken
+            rz_value, pq_value, norm = torch.stack([rz, pq, torch.linalg.vector_norm(r_next)]).tolist()
+            if not rz_value > 0:
+                where = "for the first residual" if iterations == 0 else f"after iteration {iterations}"
+                breakdown = f"rᵀ z = {rz_value:.3e} {where}: the preconditioner is not positive definite"
+                break
+            if not pq_value > 0:
+                breakdown = (f"pᵀ A p = {pq_value:.3e} in iteration {iterations + 1}: A is not positive definite "
                              "(or the iteration reached the round-off of A)")
                 break
-            alpha = rz / pq
-            x = x + alpha * p
-            r = r - alpha * q
-            iterations += 1
-            norms.append(float(torch.linalg.vector_norm(r)))
-            if not math.isfinite(norms[-1]):
-                breakdown = f"the residual is not finite after iteration {iterations}"
+            if not math.isfinite(norm):
+                breakdown = f"the residual is not finite in iteration {iterations + 1}"
                 break
-            if norms[-1] <= tol:
+            x, r = x_next, r_next
+            iterations += 1
+            norms.append(norm)
+            if norm <= tol:
                 converged = True
                 break
             z = precond(r)
             rz_new = torch.dot(r, z)
-            if not float(rz_new) > 0:
-                breakdown = (f"rᵀ z = {float(rz_new):.3e} after iteration {iterations}: the preconditioner is not "
-                             "positive definite")
-                break
             p = z + (rz_new / rz) * p
             rz = rz_new
     return dict(x=x, iterations=iterations, converged=converged, residual_norms=norms, tolerance=tol,
