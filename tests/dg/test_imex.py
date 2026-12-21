@@ -31,8 +31,6 @@ from tensormesh.mesh import structured_box
 from tensormesh.ode import ARK324L2SA, ARS222, ARS232, SSPRK3
 from tensormesh.space import FunctionSpace
 
-from ..space import _reference as R
-
 DT = torch.float64
 SCHEMES = [ARS222, ARS232, ARK324L2SA]
 #: ImplicitDiffusion factorises with torch_sla.SparseFactorization, new in torch-sla 0.4.2 (the floor is 0.4.0)
@@ -74,8 +72,8 @@ def dense(fn, n, C=1, dtype=DT, device="cpu"):
 
 
 def close(a, b, tol, what=""):
-    err = float((a - b).abs().max())
-    scale = max(float(b.abs().max()), 1e-300)
+    err = float((a - b).detach().abs().max())
+    scale = max(float(b.detach().abs().max()), 1e-300)
     assert err <= tol * scale, f"{what}: max |diff| {err:.3e} relative to {scale:.3e}"
 
 
@@ -283,6 +281,101 @@ def test_errors():
     with pytest.raises(RuntimeError, match="law changed"):
         implicit.solve(0.1, 0.01, u)
 
+
+
+def warm_up_gradient(warm_up, device="cpu", backend="auto"):
+    """d loss / d nu after an ARS232 step of advection-diffusion with time-dependent Dirichlet data, after a step under
+    ``warm_up()`` with the same object (None: no warm-up); and a step under no_grad after it, with the cache."""
+    law = advection(box(3, False), 2, nu=0.2, dirichlet=True).to(device)
+    nu = torch.tensor(0.2, dtype=DT, device=device, requires_grad=True)
+    law.diffusion = nu
+    u0 = law.project(wave(0.2))
+    implicit = ImplicitDiffusion(law, backend=backend)
+    stepper = ARS232(lambda t, v: law.convective_rhs(v, t), implicit)
+    if warm_up is not None:
+        with warm_up():
+            stepper.step(0.0, u0, 0.05)
+    u = stepper.step(0.0, u0, 0.05)
+    (g,) = torch.autograd.grad((u ** 2).sum(), nu)
+    with torch.no_grad():
+        after = stepper.step(0.0, u0, 0.05)
+    return g, u.detach(), after, implicit
+
+
+# catches: a factorisation made without gradients (under no_grad or inference_mode: a warm-up, a probe of the step,
+# a validation run) reused by a differentiated solve at the same step size, which silently drops the derivative in
+# the values of M - h A (35 % off in the diffusion coefficient on 3 x 3 cells); in the other order, a no_grad step
+# with the factorisation that carries gradients that differs, records a graph or adds a second factorisation
+@needs_factorization
+@pytest.mark.parametrize("warm_up", [torch.no_grad, torch.inference_mode])
+def test_factorisations_without_gradients(warm_up):
+    reference, u, after, implicit = warm_up_gradient(None)
+    g, v, _, warmed = warm_up_gradient(warm_up)
+    close(g, reference, 1e-12, f"gradient after a step under {warm_up.__name__}")
+    assert torch.equal(v, u)
+    assert torch.equal(after, u) and after.grad_fn is None, "a no_grad step reuses the factorisation, no graph"
+    assert [carries for _, carries in implicit._factorizations.values()] == [True]
+    assert [carries for _, carries in warmed._factorizations.values()] == [True], "replaced, not added"
+
+
+# catches: an operator that depends on the time accepted and then solved with A(0) at every stage time (boundary data
+# that depend on the time are fine: they are evaluated at the stage time)
+@needs_factorization
+def test_an_operator_that_depends_on_the_time():
+    class Ramp(LinearAdvection):
+        def viscous_flux(self, u, grad_u, x, t):
+            return (0.1 + 0.5 * t) * grad_u
+    law = Ramp.from_space(FunctionSpace(box(3, False), "DG", 2), velocity=[1.0, 0.5], diffusion=0.1, inflow=0.0)
+    with pytest.raises(NotImplementedError, match="depends on the time"):
+        ImplicitDiffusion(law)
+    law = advection(box(3, False), 2, nu=0.1, dirichlet=True)
+    implicit = ImplicitDiffusion(law)
+    r = law.project(lambda x: torch.cos(2 * x[..., 0] + x[..., 1]))
+    U = implicit.solve(0.7, 0.05, r)
+    close(U - 0.05 * law.diffusive_rhs(U, 0.7), r, 1e-12, "time-dependent boundary data")
+
+
+# catches: a parameter in a submodule of a law (a learned coefficient) changed in place without the solve noticing,
+# and accessors of the operator that return it after the law changed, unlike solve
+@needs_factorization
+def test_changes_in_submodules_and_the_accessors():
+    class Learned(LinearAdvection):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            self.coefficient = torch.nn.Linear(1, 1, bias=False).to(DT)
+            with torch.no_grad():
+                self.coefficient.weight.fill_(0.1)
+
+        def viscous_flux(self, u, grad_u, x, t):
+            return self.coefficient.weight[0, 0] * grad_u
+    law = Learned.from_space(FunctionSpace(box(3, False), "DG", 2), velocity=[1.0, 0.5], diffusion=0.1, inflow=0.0)
+    implicit = ImplicitDiffusion(law)
+    r = law.project(lambda x: torch.cos(2 * x[..., 0] + x[..., 1]))
+    U = implicit.solve(0.0, 0.05, r)
+    close(U - 0.05 * law.diffusive_rhs(U, 0.0), r, 1e-12, "stage equation")
+    law.residual(r, 0.3), law.time_step(r)
+    implicit.solve(0.3, 0.05, r), implicit.matrix(0.05), implicit.jacobian, implicit.mass_matrix
+    with torch.no_grad():
+        law.coefficient.weight.fill_(0.5)                         # an optimiser step on the submodule
+    for name, access in (("solve", lambda: implicit.solve(0.0, 0.05, r)), ("matrix", lambda: implicit.matrix(0.05)),
+                         ("jacobian", lambda: implicit.jacobian), ("mass_matrix", lambda: implicit.mass_matrix)):
+        with pytest.raises(RuntimeError, match="law changed"):
+            access()
+
+
+# catches: torch.func transforms that fail inside the factorisation with an opaque storage error (or that would
+# return values without the solve) instead of a clear refusal
+@needs_factorization
+@pytest.mark.filterwarnings("ignore:`torch.jit.script` is deprecated:FutureWarning")   # torch's own jvp decompositions
+def test_torch_func_is_refused():
+    law = advection(box(3, False), 2, nu=0.1)
+    implicit = ImplicitDiffusion(law)
+    r = law.project(lambda x: torch.cos(2 * x[..., 0] + x[..., 1]))
+    for transform in (lambda: torch.func.grad(lambda v: (implicit.solve(0.0, 0.05, v) ** 2).sum())(r),
+                      lambda: torch.func.vmap(lambda v: implicit.solve(0.0, 0.05, v))(torch.stack([r, r])),
+                      lambda: torch.func.jvp(lambda v: implicit.solve(0.0, 0.05, v), (r,), (r,))):
+        with pytest.raises(RuntimeError, match="torch.func"):
+            transform()
 
 
 # catches: a torch-sla without SparseFactorization (older than 0.4.2, which the dependency floor allows) breaking the
@@ -548,3 +641,21 @@ def test_cuda(backend):
     close(u[1].cpu(), ref[1], 1e-11, f"cuda {backend}, batch")
     (g,) = torch.autograd.grad((u ** 2).sum(), v0)
     assert g.device.type == "cuda" and bool(torch.isfinite(g).all())
+
+
+# catches: on CUDA (cuDSS, and SuperLU on the host), a factorisation made under no_grad or inference_mode reused by a
+# differentiated step, which drops the derivative in the values of M - h A (42 % off on 4 x 4 cells)
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="needs a CUDA device")
+@pytest.mark.parametrize("backend", ["auto", "scipy"])
+@pytest.mark.parametrize("warm_up", [torch.no_grad, torch.inference_mode])
+@needs_factorization
+def test_cuda_factorisations_without_gradients(backend, warm_up):
+    reference, u, after, implicit = warm_up_gradient(None, "cuda", backend)
+    g, v, _, warmed = warm_up_gradient(warm_up, "cuda", backend)
+    assert g.device.type == "cuda"
+    close(g.cpu(), reference.cpu(), 1e-12, f"cuda {backend}: gradient after a step under {warm_up.__name__}")
+    close(v.cpu(), u.cpu(), 1e-13, f"cuda {backend}: the step")
+    close(after.cpu(), u.cpu(), 1e-13, f"cuda {backend}: a no_grad step after a differentiated one")
+    assert after.grad_fn is None
+    assert [carries for _, carries in implicit._factorizations.values()] == [True]
+    assert [carries for _, carries in warmed._factorizations.values()] == [True]

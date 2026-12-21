@@ -6,12 +6,14 @@ import torch_sla
 from torch_sla import SparseTensor
 
 from ..sparse import SparseMatrix
-from ..space.evaluate import _version_counter
+from ..space.evaluate import EvaluatorBase, _version_counter
+from .admissibility import _is_functorch
 from .law import ConservationLaw
 
 __all__ = ["ImplicitDiffusion"]
 
 _BACKENDS = ("auto", "cudss", "scipy")
+_SECOND_TIME = 2.0 ** -0.5                                # the second time of the affinity check
 
 
 class ImplicitDiffusion:
@@ -52,7 +54,7 @@ class ImplicitDiffusion:
         boundary data, ``inflow``, may depend on the time), or a subclass
         with such a viscous flux and viscous boundary state. Checked at
         construction: the residual of a random state must match the
-        assembled operator.
+        assembled operator at ``t = 0`` and at ``t = 1/√2``.
     backend : str, optional
         Keyword-only, ``"auto"``, ``"cudss"`` or ``"scipy"``. The
         factorisation on a CUDA law: ``"cudss"``, or
@@ -81,9 +83,10 @@ class ImplicitDiffusion:
         ``cache_size`` that is not a positive integer.
     NotImplementedError
         For a law without viscous terms, with shock capturing (the
-        artificial viscosity depends on the state through its sensor), and
-        with a diffusive residual that is not affine in the state (such as
-        :class:`~tensormesh.dg.CompressibleNavierStokes`; see the notes).
+        artificial viscosity depends on the state through its sensor), with
+        a diffusive residual that is not affine in the state (such as
+        :class:`~tensormesh.dg.CompressibleNavierStokes`; see the notes), and
+        with a diffusive operator that depends on the time.
     ValueError
         For an unknown ``backend``, and ``"cudss"`` with a CPU law.
     ImportError
@@ -98,11 +101,23 @@ class ImplicitDiffusion:
     mesh points): the gradient goes through the residual by automatic
     differentiation and through the solve by the adjoint, one solve with the
     transposed factors (``torch_sla.SparseFactorization``), not by
-    unrolling an iteration. The operator and its factorisations belong to
-    the law as it was at construction: a solve after a change of the law's
-    parameters, buffers, mesh points, penalty, device or precision raises
-    :class:`RuntimeError`; build a new object then (once per evaluation of
-    a loss whose parameters change, for instance).
+    unrolling an iteration. A factorisation made without gradients (under
+    :func:`torch.no_grad` or :func:`torch.inference_mode`) is not reused by
+    a solve that needs the derivative in the values of ``M - h A``; that
+    solve factorises again and keeps the new factorisation instead. The
+    operator and its factorisations belong to the law as it was at
+    construction: :meth:`solve`, :meth:`matrix`, :attr:`jacobian` and
+    :attr:`mass_matrix` raise :class:`RuntimeError` after a change of the
+    parameters or buffers of the law or of its submodules (other than its
+    evaluators), of the mesh points, penalty, device or precision; build a
+    new object then (once per evaluation of a loss whose parameters change,
+    for instance). The assembled values carry the graph of the assembly
+    back to the parameters of the law that require gradients, and one
+    backward pass frees it, as for any tensor computed once from
+    parameters: for a second backward pass through solves of the same
+    object pass ``retain_graph=True`` to the first, or build a new object.
+    :mod:`torch.func` transforms are not supported (the solve raises
+    :class:`RuntimeError`).
 
     *Conservation.* With periodic or no-flux boundaries the integral of
     the solution is conserved to round-off: the columns of ``A`` sum to
@@ -171,10 +186,10 @@ class ImplicitDiffusion:
         self.law = law
         self.backend = backend
         self.cache_size = cache_size
-        self._state = _law_state(law)
-        self._factorizations = OrderedDict()
-        with torch.inference_mode(False):
+        self._factorizations = OrderedDict()             # value of h -> (factorisation, whether it carries gradients)
+        with torch.inference_mode(False):                # normal tensors (with their graph) also under inference mode
             self._assemble()
+        self._state = _law_state(law)                    # after the assembly: with the caches it filled
 
     # ------------------------------------------------------------------ #
     def __call__(self, t, u: torch.Tensor) -> torch.Tensor:
@@ -197,13 +212,17 @@ class ImplicitDiffusion:
         Raises
         ------
         RuntimeError
-            If the law changed since construction (see the class notes).
+            If the law changed since construction (see the class notes), and
+            inside a :mod:`torch.func` transform.
         ValueError
             For a negative or non-finite ``h``.
         """
-        if _law_state(self.law) != self._state:
-            raise RuntimeError("ImplicitDiffusion: the law changed since the operator was assembled (its parameters, "
-                               "buffers, mesh points, penalty, device or precision); build a new ImplicitDiffusion")
+        if any(isinstance(x, torch.Tensor) and _is_functorch(x) for x in (r, h, t)):
+            raise RuntimeError("ImplicitDiffusion.solve cannot run inside a torch.func transform (grad, vmap, jacrev, "
+                               "jvp, ...): the sparse factorisation reads the values of the matrix and of the "
+                               "right-hand side. Use torch.autograd for derivatives (they go through the solve by "
+                               "the adjoint) and leading dimensions of r for batches")
+        self._check_fresh()
         value = float(h.detach()) if isinstance(h, torch.Tensor) else float(h)
         if not value >= 0 or value == float("inf"):
             raise ValueError(f"h must be a finite non-negative number, got {value!r}")
@@ -218,18 +237,25 @@ class ImplicitDiffusion:
         return r + x.reshape(r.shape)
 
     def matrix(self, h) -> SparseMatrix:
-        r"""``M - h A``: :class:`~tensormesh.sparse.SparseMatrix` ``[N, N]``, ``N = n_dofs · C`` (row ``i · C + c``)."""
+        r"""``M - h A``: :class:`~tensormesh.sparse.SparseMatrix` ``[N, N]``, ``N = n_dofs · C`` (row ``i · C + c``).
+
+        Like :meth:`solve`, the matrices raise :class:`RuntimeError` once the
+        law changed since construction.
+        """
+        self._check_fresh()
         return SparseMatrix(self._mass_values - h * self._jacobian_values, self._row, self._col,
                             (self._size, self._size))
 
     @property
     def jacobian(self) -> SparseMatrix:
         r"""``A = ∂R_d/∂u``, the assembled operator: :class:`~tensormesh.sparse.SparseMatrix` ``[N, N]``."""
+        self._check_fresh()
         return SparseMatrix(self._jacobian_values, self._row, self._col, (self._size, self._size))
 
     @property
     def mass_matrix(self) -> SparseMatrix:
         r"""``M``, the block-diagonal mass matrix on the pattern of :attr:`jacobian`."""
+        self._check_fresh()
         return SparseMatrix(self._mass_values, self._row, self._col, (self._size, self._size))
 
     def __repr__(self) -> str:
@@ -237,8 +263,18 @@ class ImplicitDiffusion:
                 f"colours={self.colours}, backend={self.backend!r}, factorizations={len(self._factorizations)})")
 
     # ------------------------------------------------------------------ #
+    def _check_fresh(self) -> None:
+        """:class:`RuntimeError` if the law changed since the operator was assembled."""
+        if _law_state(self.law) != self._state:
+            raise RuntimeError("ImplicitDiffusion: the law changed since the operator was assembled (its parameters, "
+                               "buffers, mesh points, penalty, device or precision); build a new ImplicitDiffusion")
+
     def _factorization(self, h, value: float):
-        """The factorisation of ``M - h A`` and whether it lives on the CPU for a CUDA law."""
+        """The factorisation of ``M - h A`` and whether it lives on the CPU for a CUDA law.
+
+        A factorisation made without gradients (under :func:`torch.no_grad` or :func:`torch.inference_mode`, or
+        before the law had parameters that require them) has constant values: it is not reused by a solve that needs
+        the derivative in the values of ``M - h A``, which gets a new one in its place."""
         law = self.law
         if law.device.type == "cpu":
             backend, host = "scipy", False
@@ -246,18 +282,21 @@ class ImplicitDiffusion:
             backend, host = "scipy", True
         else:
             backend, host = "cudss", False
-        cached = not (isinstance(h, torch.Tensor) and h.requires_grad)
-        if cached and value in self._factorizations:
+        cached = not (isinstance(h, torch.Tensor) and h.requires_grad)   # else new values at every call
+        graded = torch.is_grad_enabled() and (self._mass_values.requires_grad or self._jacobian_values.requires_grad)
+        entry = self._factorizations.get(value) if cached else None
+        if entry is not None and (entry[1] or not graded):
             self._factorizations.move_to_end(value)
-            return self._factorizations[value], host
+            return entry[0], host
         values = self._mass_values - h * self._jacobian_values
         row, col = self._row, self._col
         if host:
             values, row, col = values.cpu(), self._row_cpu, self._col_cpu
         matrix = SparseTensor(values, row, col, (self._size, self._size))
         factorization = _sparse_factorization()(matrix, matrix_type="general", backend=backend)
-        if cached:
-            self._factorizations[value] = factorization
+        if cached:                                       # replaces one without gradients
+            self._factorizations[value] = (factorization, bool(values.requires_grad))
+            self._factorizations.move_to_end(value)
             while len(self._factorizations) > self.cache_size:
                 self._factorizations.popitem(last=False)
         return factorization, host
@@ -305,25 +344,37 @@ class ImplicitDiffusion:
         self._check_affine(g0)
 
     def _check_affine(self, g0: torch.Tensor) -> None:
-        """The residual of a random state against the assembled operator: catches nonlinear diffusive terms."""
+        """The residual of a random state against the assembled operator, at ``t = 0`` and at ``t = 1/√2``: catches
+        nonlinear diffusive terms and an operator that depends on the time."""
         law = self.law
         if self._size == 0:
             return
         generator = torch.Generator().manual_seed(0)
+        jacobian = SparseMatrix(self._jacobian_values.detach(), self._row, self._col, (self._size, self._size))
+        tolerance = torch.finfo(law.dtype).eps ** 0.5
         with torch.no_grad():
             v = (2 * torch.rand(law.n_dofs, law.components, generator=generator, dtype=torch.float64) - 1)
             v = v.to(dtype=law.dtype, device=law.device)
-            exact = law.diffusive_residual(v, 0.0) - g0
-            assembled = (self.jacobian.detach() @ v.reshape(-1)).reshape(v.shape)
-            error = float((exact - assembled).abs().max())
-            scale = float(exact.abs().max()) + float(g0.abs().max())
-        tolerance = torch.finfo(law.dtype).eps ** 0.5
-        if not error <= tolerance * max(scale, torch.finfo(law.dtype).tiny):
-            raise NotImplementedError(
-                f"ImplicitDiffusion: the diffusive residual of {type(law).__name__} is not affine in the state (the "
-                f"assembled operator misses it by {error:.3g} relative to {scale:.3g}); nonlinear diffusive terms "
-                f"(such as those of CompressibleNavierStokes) need a Newton iteration per stage, which is not "
-                f"implemented")
+            assembled = (jacobian @ v.reshape(-1)).reshape(v.shape)
+            for t, g in ((0.0, g0), (_SECOND_TIME, None)):
+                if g is None:
+                    g = law.diffusive_residual(torch.zeros_like(v), t)
+                exact = law.diffusive_residual(v, t) - g
+                error = float((exact - assembled).abs().max())
+                scale = float(exact.abs().max()) + float(g.abs().max())
+                if error <= tolerance * max(scale, torch.finfo(law.dtype).tiny):
+                    continue
+                if t == 0.0:
+                    raise NotImplementedError(
+                        f"ImplicitDiffusion: the diffusive residual of {type(law).__name__} is not affine in the state "
+                        f"(the assembled operator misses it by {error:.3g} relative to {scale:.3g}); nonlinear "
+                        f"diffusive terms (such as those of CompressibleNavierStokes) need a Newton iteration per "
+                        f"stage, which is not implemented")
+                raise NotImplementedError(
+                    f"ImplicitDiffusion: the diffusive operator of {type(law).__name__} depends on the time (at t = "
+                    f"{t:.4g} it differs from the one assembled at t = 0 by {error:.3g} relative to {scale:.3g}); an "
+                    f"operator that changes with the time needs a new assembly and factorisation per stage time, "
+                    f"which is not implemented (boundary data that depend on the time are supported)")
 
 
 def _sparse_factorization():
@@ -363,9 +414,17 @@ def _law_state(law):
             return value
         return ("object", id(value))
 
-    # the law's own tensors (not those of its evaluators, which cache geometry lazily) and the points
+    # the tensors of the law and of its submodules, except its evaluators (which cache geometry lazily; the points
+    # stand for them), and its settings
     items = [law.dtype, law.device, float(law.viscous_penalty), id(law.shock_capturing), identity(law.evaluator.points)]
-    items += [(name, identity(value)) for name, value in law.named_parameters(recurse=False)]
-    items += [(name, identity(value)) for name, value in law.named_buffers(recurse=False)]
+    stack, seen = [("", law)], {id(law)}
+    while stack:
+        prefix, module = stack.pop()
+        items += [(prefix + name, identity(value)) for name, value in module.named_parameters(recurse=False)]
+        items += [(prefix + name, identity(value)) for name, value in module.named_buffers(recurse=False)]
+        for name, child in module.named_children():
+            if not isinstance(child, EvaluatorBase) and id(child) not in seen:   # each module once
+                seen.add(id(child))
+                stack.append((f"{prefix}{name}.", child))
     items += [(name, identity(getattr(law, name, None))) for name in type(law)._CONSTANTS]
     return tuple(items)
