@@ -349,3 +349,33 @@ every stage value of a time step as the stage hook of an integrator of
 
 .. autoexception:: tensormesh.dg.InadmissibleStateError
     :members:
+
+
+Positivity limiter
+------------------
+
+:class:`PositivityLimiter` is the limiter of Zhang, Xia and Shu
+(*Maximum-principle-satisfying and positivity-preserving high order
+discontinuous Galerkin schemes for conservation laws on triangular meshes*,
+J. Sci. Comput. 50 (2012) 29–62) for :class:`CompressibleEuler` on
+triangles, as the stage hook of an integrator of :mod:`tensormesh.ode`. On
+every cell it scales the polynomial towards its mean, which it keeps, until
+the density and the pressure are positive at every point the residual
+evaluates. :meth:`PositivityLimiter.time_step` is the time step under which
+:class:`~tensormesh.ode.SSPRK3` with the Rusanov flux keeps every cell mean
+admissible on straight triangles; a stage value whose cell mean is not
+admissible raises :class:`InadmissibleStateError`, and the caller repeats
+the step with a smaller one.
+
+.. code-block:: python
+
+    limiter = tensormesh.dg.PositivityLimiter(law)
+    stepper = SSPRK3(lambda t, u: law.rhs(u, t), stage_hook=limiter)
+    u = limiter(0.0, law.project(initial_state))         # a limited initial state
+    dt = min(law.time_step(u, t), limiter.time_step(u, t))
+    u = stepper.step(t, u, dt)                            # every stage value limited
+
+.. autoclass:: tensormesh.dg.PositivityLimiter
+    :members:
+    :special-members: __call__
+    :exclude-members: limited_cells
