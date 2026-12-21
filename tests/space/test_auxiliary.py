@@ -181,12 +181,13 @@ def test_pluggable_auxiliary_solver():
 # catches: a multiplicative cycle that sums the corrections of the components in one step instead of taking them in
 # turn (more iterations, the most at coefficient jumps) or that is not a palindrome (not symmetric): the order in which
 # one cycle applies the auxiliary solvers, numbered as they are built (AMS: G, Pi0, Pi1, Pi2; ADS: the three
-# components of its inner AMS, which sums them, then its own Pi0, Pi1, Pi2)
+# components of its inner AMS, then its own Pi0, Pi1, Pi2)
 @pytest.mark.parametrize("cycle", ["multiplicative", "additive"])
 def test_order_of_the_corrections(cycle):
     mesh = structured_box((0, 0, 0), (1, 1, 1), cells=2)
     expected = {("N1curl", "multiplicative"): [0, 1, 2, 3, 2, 1, 0], ("N1curl", "additive"): [0, 1, 2, 3],
-                ("RT", "multiplicative"): [0, 1, 2, 3, 4, 5, 4, 3, 0, 1, 2], ("RT", "additive"): [0, 1, 2, 3, 4, 5]}
+                ("RT", "multiplicative"): [0, 1, 2, 1, 0, 3, 4, 5, 4, 3, 0, 1, 2, 1, 0],
+                ("RT", "additive"): [0, 1, 2, 3, 4, 5]}
     for family, cls in (("N1curl", AMS), ("RT", ADS)):
         space, A = system(mesh, family, 1, 1.0, 1e-2)
         calls, built = [], []

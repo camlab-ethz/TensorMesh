@@ -41,13 +41,15 @@ multiplicative cycle takes the corrections one after another and back
     x += S (r - A x)
 
 It is symmetric, and positive definite when every step reduces the error in
-the energy norm (as the smoothers, exact solves and the V-cycles here do),
-so that its condition number with ``A`` is bounded independently of the
-mesh size and of ``β / α`` (Hiptmair and Xu, 2007), given auxiliary solvers
-that are uniform themselves. Summing the corrections of the components in
-one step instead (hypre's ``"01(3+4+5)10"``) saves ``D - 1`` auxiliary
-solves per cycle, but took 1.2 to 1.9 times as many iterations in our
-measurements, the most at coefficient jumps. ``"additive"`` sums all terms.
+the energy norm (as the smoothers and exact solves do, and V-cycles with a
+convergent smoother), so that its condition number with ``A`` is bounded
+independently of the mesh size and of ``β / α`` (Hiptmair and Xu, 2007),
+given auxiliary solvers that are uniform themselves. Summing the
+corrections of the components in one step instead (hypre's
+``"01(3+4+5)10"``) saves ``D - 1`` auxiliary solves per cycle, but that step
+can enlarge the error (a sum of projections), and it took 1.2 to 1.9 times
+as many iterations in our measurements, the most at coefficient jumps.
+``"additive"`` sums all terms.
 
 *Degree k > 1.* ``G`` comes from the ``"Lagrange"`` space of degree ``k``:
 its range is the whole kernel of the curl in ``"N1curl"`` ``k``, which the
@@ -73,11 +75,10 @@ smoother is a curl plus the interpolant of a smooth field. ``Cᵀ A C`` is
 the matrix of the singular H(curl) form ``(β curl u, curl v)``, which the
 auxiliary solver of ``C`` approximates with an
 :class:`~tensormesh.space.AMS` cycle without gradient correction (its
-gradient matrix ``Gᵀ Cᵀ A C G`` vanishes). The
-outer cycle takes ``C``, ``Π_0``, ``Π_1``, ``Π_2`` one after another and
-back; the inner one sums the corrections of its components in one step,
-which saves solves at about the same iteration count (hypre's ADS cycle 11
-with the AMS cycle 14 inside, as MFEM sets them).
+gradient matrix ``Gᵀ Cᵀ A C G`` vanishes). Both cycles take their
+corrections one after another and back (``C, Π_0, Π_1, Π_2, Π_1, Π_0, C``
+outside, ``Π_0, Π_1, Π_2, Π_1, Π_0`` inside), so that the step of ``C``
+does not enlarge the error either.
 
 *Auxiliary solvers* are pluggable: ``solver`` is ``"amg"``, ``"amgx"``,
 ``"direct"``, ``"auto"`` or a callable that receives an auxiliary matrix
@@ -747,10 +748,10 @@ class ADS(_AuxiliarySpace):
     For the matrix ``A`` of ``(α div u, div v) + (β u, v)`` with ``α > 0``,
     ``β > 0`` in 3-D (see :mod:`tensormesh.space.auxiliary`): the smoother of
     :class:`AMS`, the correction ``C B_C Cᵀ`` with the discrete curl ``C`` and
-    an :class:`AMS` cycle (without gradient correction, its components summed)
-    of ``Cᵀ A C`` as ``B_C``, and the corrections ``Π_c B_c Π_cᵀ`` of the
-    components of the interpolation ``Π`` of vector ``"Lagrange"`` fields of
-    the same degree, in the order ``C, Π_0, Π_1, Π_2, Π_1, Π_0, C``.
+    an :class:`AMS` cycle (without gradient correction) of ``Cᵀ A C`` as
+    ``B_C``, and the corrections ``Π_c B_c Π_cᵀ`` of the components of the
+    interpolation ``Π`` of vector ``"Lagrange"`` fields of the same degree,
+    in the order ``C, Π_0, Π_1, Π_2, Π_1, Π_0, C``.
 
     Parameters
     ----------
@@ -810,9 +811,6 @@ class ADS(_AuxiliarySpace):
         t1 = time.perf_counter()
         self.inner = AMS(A_C, edges, essential=essential, solver=solver, smoother=smoother, sweeps=sweeps,
                          cycle=cycle, vector=vector, gradient=False)
-        if vector == "components":
-            # the inner cycle sums its components in one step: fewer solves for about the same count
-            self.inner._steps = [tuple(self.inner._steps)]
         self.timings["curl"] = time.perf_counter() - t1
         t0 = time.perf_counter()
         transfers = [("C", self.C, lambda: self.inner)]
