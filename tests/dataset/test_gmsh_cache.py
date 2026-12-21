@@ -179,3 +179,22 @@ def test_two_processes_generate_the_same_mesh(tmp_path):
     for points, triangles in outcomes:
         assert torch.equal(torch.from_numpy(points), reference.points)
         assert torch.equal(torch.from_numpy(triangles), reference.cells["triangle"])
+
+
+def _msh_version(path):
+    """The format revision in the ``$MeshFormat`` section of a ``.msh`` file."""
+    with open(path, "rb") as f:
+        assert f.readline().strip() == b"$MeshFormat"
+        return f.readline().split()[0].decode()
+
+
+@pytest.mark.parametrize("generate, cache_name", GENERATORS)
+def test_cache_file_is_msh_4_1(generate, cache_name, tmp_path, monkeypatch):
+    """The cache file is in MSH revision 4.1, which meshio reads. gmsh 5
+    writes revision 4.2 by default, and meshio 5.3.5 fails on such a file."""
+    monkeypatch.chdir(tmp_path)
+
+    mesh = generate()
+
+    assert _msh_version(tmp_path / ".gmsh_cache" / cache_name) == "4.1"
+    assert mesh.n_points > 0

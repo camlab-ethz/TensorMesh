@@ -1,14 +1,35 @@
 name: CUDA tests (simulated H100)
 
 # Optional, non-required check. The hosted runners have no GPU, so the CUDA-only
-# tests in the main CI skip. This workflow runs the test suite with the CUDA build
-# of PyTorch on a simulated NVIDIA H100 with PantheonSim
+# tests in the main CI skip. This workflow runs them with the CUDA build of
+# PyTorch on a simulated NVIDIA H100 with PantheonSim
 # (https://github.com/pantheongpu/pantheonsim). A simulator cannot reproduce
 # hardware-specific behavior or timing, so it complements real-GPU testing and
 # does not replace it.
+#
+# Pull requests run the tests that carry the `cuda` marker (see
+# tests/conftest.py); the main CI already runs the others on the CPU. A manual
+# run with the `full_suite` input runs every test on the simulated GPU.
 
+# The simulator comes prebuilt from its release (see the setup step). If that
+# ever falls back to a build from source, about 12 to 17 minutes, the build is
+# cached. A run on a pull request saves that cache under the pull request's own
+# ref, where no other pull request can read it; the runs on pushes to main save
+# it under main, which every branch and pull request can restore.
 on:
+  push:
+    branches: [main]
+    paths:
+      - "tensormesh/**"
+      - "tests/**"
+      - "pyproject.toml"
+      - ".github/workflows/gpu-sim.yml"
   workflow_dispatch:
+    inputs:
+      full_suite:
+        description: "Run the whole test suite, not only the tests marked cuda"
+        type: boolean
+        default: false
   pull_request:
     paths:
       - "tensormesh/**"
@@ -41,8 +62,15 @@ jobs:
 
       # The toolkit's nvcc is used by PyTorch's JIT-compiled reduction kernels
       # (torch.prod on CUDA tensors).
+      #
+      # This is the simulator's own action at a release tag, not the
+      # setup-pantheonsim wrapper: a release carries the simulator prebuilt for
+      # ubuntu-24.04 with CUDA 13.0, which the action downloads and checks
+      # (sha256 and build provenance) in place of building it. No release of the
+      # wrapper pins such a simulator commit yet (v0.1.10 does not); go back to
+      # the wrapper once one does.
       - name: Set up the simulated GPU and CUDA toolkit
-        uses: pantheongpu/setup-pantheonsim@ca87fe3143b29166822b923d6050945c5179408c # v0.1.5
+        uses: pantheongpu/pantheonsim@4a6a9e506e3beceee2a76166680a41e812589184 # v0.2.3
         with:
           gpu: nvidia/h100
           cuda-toolkit: "13.0"
@@ -62,7 +90,10 @@ jobs:
 
       # --preload makes the simulator's CUDA libraries win over the ones inside
       # the PyTorch wheel. Without it torch.cuda fails to initialize.
-      - name: Run test suite on the simulated GPU
+      - name: Run the CUDA tests on the simulated GPU
+        env:
+          FULL_SUITE: ${{ inputs.full_suite }}
         run: |
-          vgpu run --preload python -m pytest tests/ -v -rs
+          if [ "$FULL_SUITE" = "true" ]; then select=(); else select=(-m cuda); fi
+          vgpu run --preload python -m pytest tests/ "${select[@]}" -v -rs
         # The multi-rank NCCL tests skip because the simulated machine has one GPU.
