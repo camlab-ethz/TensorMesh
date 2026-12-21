@@ -538,7 +538,11 @@ class PositivityLimiter:
 
     def _report(self, mean, rho_bar, p_bar, tables, t, stage) -> AdmissibilityReport:
         """The report of the worst cell mean: not finite first (the first cell, then batch entry), else the smallest
-        density, else the smallest pressure."""
+        density, else the smallest pressure (read without gradients)."""
+        with torch.no_grad():
+            return self._worst_mean(mean, rho_bar, p_bar, tables, t, stage)
+
+    def _worst_mean(self, mean, rho_bar, p_bar, tables, t, stage) -> AdmissibilityReport:
         E, C = mean.shape[-2], mean.shape[-1]
         batch_shape = tuple(mean.shape[:-2])
         minima = {"density": float(_minimum(rho_bar)), "pressure": float(_minimum(p_bar))}

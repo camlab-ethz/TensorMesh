@@ -21,6 +21,7 @@
 import importlib.util
 import math
 import os
+import warnings
 
 import meshio
 import numpy as np
@@ -324,6 +325,13 @@ def test_inadmissible_mean_rejected():
     report = pytest.raises(InadmissibleStateError, limiter, 0.0, bad).value.report
     assert (report.quantity, report.index, report.batch) == ("finite", 9, (1,))
     assert limiter.calls == 0
+    # a state and a time in a graph: the report reads them without gradients (no warning)
+    t = torch.tensor(0.3, dtype=DT, requires_grad=True)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        bad = _with_mean(law, u, 5, 0, -0.5).requires_grad_(True)
+        report = pytest.raises(InadmissibleStateError, limiter, t, 2.0 * bad).value.report
+    assert (report.where, report.index, report.time) == ("cell mean", 5, 0.3)
 
 
 # ======================================================================================
