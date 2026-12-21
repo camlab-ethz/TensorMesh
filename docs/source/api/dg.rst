@@ -305,3 +305,30 @@ scheme of :mod:`tensormesh.ode`, as in the quick start:
 ``SSPRK3(lambda t, u: law.rhs(u, t)).step(t, u, law.time_step(u, t))``.
 
 .. automethod:: tensormesh.dg.ConservationLaw.time_step
+
+
+Admissibility
+-------------
+
+A law declares the quantities that must stay positive,
+:meth:`ConservationLaw.admissibility` (the density and the pressure of
+:class:`CompressibleEuler` and :class:`CompressibleNavierStokes`).
+:meth:`ConservationLaw.check_admissible` evaluates them at every point the
+residual evaluates (the cell quadrature points, both sides of every facet
+and the exterior states) and raises :class:`InadmissibleStateError` with an
+:class:`AdmissibilityReport` of the worst point.
+:meth:`ConservationLaw.time_step` of such a law checks its state first
+(``check=False`` turns this off), and :class:`AdmissibilityCheck` checks
+every stage value of a time step as the stage hook of an integrator of
+:mod:`tensormesh.ode` (``stage_hook=``, :class:`tensormesh.ode.Stage`).
+
+.. autoclass:: tensormesh.dg.AdmissibilityCheck
+    :members: reset
+    :special-members: __call__
+
+.. autoclass:: tensormesh.dg.AdmissibilityReport
+    :members:
+    :exclude-members: quantity, value, where, index, cell, side, group, point, x, batch, time, stage, minima
+
+.. autoexception:: tensormesh.dg.InadmissibleStateError
+    :members:

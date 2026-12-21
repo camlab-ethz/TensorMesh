@@ -42,10 +42,10 @@ class ExplicitRungeKutta:
         how a stage value replaced by a stage hook enters the later stages
         (see the notes); without it a replaced value enters only the slope
         evaluated at it.
-    stage_hook : callable or sequence of callables, optional
+    stage_hook : Callable or sequence of Callable, optional
         Keyword-only. ``hook(t, u, stage)``, called with every stage value
         and with the new state (see :meth:`stage` and
-        :mod:`tensormesh.ode.stages`); a sequence is applied in order.
+        :class:`~tensormesh.ode.Stage`); a sequence is applied in order.
         Assignable as the attribute :attr:`stage_hook`.
 
     Attributes
@@ -173,7 +173,7 @@ class ExplicitRungeKutta:
             state on its device.
         u : torch.Tensor
             The stage value (the new state when ``stage.final``).
-        stage : tensormesh.ode.stages.Stage
+        stage : tensormesh.ode.Stage
             Its index, the number of stages, the start and size of the step.
 
         Returns
