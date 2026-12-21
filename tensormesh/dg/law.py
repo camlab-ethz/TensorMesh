@@ -2976,8 +2976,9 @@ class ConservationLaw(nn.Module):
         both sides of every interior facet, the interior side of every
         boundary facet, the exterior state ``boundary_state`` of a law whose
         boundary flux is the default one, and the viscous exterior state of a
-        law that overrides ``viscous_boundary_state`` (those of a law with a
-        physical viscous flux). There the state must be finite and every
+        law with a physical viscous flux (``viscous_boundary_state``, by
+        default ``boundary_state``, also for a law that overrides the
+        boundary flux; checked once when it is the exterior state). There the state must be finite and every
         quantity of :meth:`admissibility` positive. Without gradients (the
         state and its graph are untouched); the values are read to the host
         once.
@@ -3053,7 +3054,10 @@ class ConservationLaw(nn.Module):
                 out.append(("interior facet", side, None, self._on_side(tr, ut, side), tr.x, tr.facets,
                             tr.cells(side)))
         exterior = self._overrides("boundary_state") and not self._overrides("boundary_flux")
-        viscous = self._has_physical_viscous() and self._overrides("viscous_boundary_state")
+        # the viscous terms see viscous_boundary_state, by default boundary_state: listed unless it is the exterior
+        # state above (a law that overrides boundary_flux still gives its viscous terms the default)
+        viscous = self._has_physical_viscous() and (self._overrides("viscous_boundary_state")
+                                                    or (not exterior and self._overrides("boundary_state")))
         for name, trb in zip(self._boundary_names, self._boundary_traces):
             if not trb.facets.shape[0]:
                 continue

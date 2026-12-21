@@ -404,6 +404,32 @@ def test_laws_without_quantities_and_custom_quantities():
         Shaped.from_space(V, [0.6, -0.3], inflow=1.3).check_admissible(u)
 
 
+class _OutflowDepth(_PositiveAdvection):
+    """A positive quantity with an outflow flux on the boundary (no exterior state for the flux), whose diffusion sees
+    boundary_state all the same: the default viscous boundary state (the Dirichlet data)."""
+
+    def boundary_flux(self, name, u, n, x, t):
+        return (self.flux(u, x, t) * n[..., None, :]).sum(-1)
+
+
+# catches: the viscous exterior state of a law that overrides boundary_flux and boundary_state but not
+# viscous_boundary_state left unchecked (its viscous terms see boundary_state), or boundary_state checked for a law
+# that does not use it (no diffusion)
+def test_the_default_viscous_exterior_state_of_a_law_with_its_own_boundary_flux():
+    V = FunctionSpace(R.fixture("tri"), "DG", 1)
+    law = _OutflowDepth.from_space(V, [0.6, -0.3], inflow=-1.0, diffusion=0.1)
+    u = law.project(lambda x: 1.0 + 0.5 * torch.sin(3 * x[..., 0]))
+    with pytest.raises(InadmissibleStateError) as caught:
+        law.check_admissible(u)
+    report = caught.value.report
+    assert (report.quantity, report.where, report.value) == ("depth", "viscous exterior state", -1.0)
+    with pytest.raises(InadmissibleStateError):
+        law.time_step(u)
+    inviscid = _OutflowDepth.from_space(V, [0.6, -0.3], inflow=-1.0)
+    assert 0.4 < inviscid.check_admissible(u)["depth"] < 0.6
+    assert law.has_viscous and not inviscid.has_viscous
+
+
 # ======================================================================================
 # the stage hook
 # ======================================================================================
