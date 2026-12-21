@@ -636,10 +636,11 @@ def nodal_interpolation(source, target, *, essential=None, dtype: Optional[torch
         ``components = D``; ``Π[:, c::D]`` is the interpolation of the
         component ``c``. The entries depend on the geometry (the tangents and
         normals of the entities) and are differentiable in ``mesh.points``;
-        an entry that vanishes on the reference cell is left out, so the
-        pattern does not depend on the geometry (entries that vanish for one
-        geometry, such as those of an edge parallel to an axis, are kept as
-        zeros).
+        an entry that vanishes for every geometry of the cells is left out
+        (on a mesh of order 1, where the cells are affine, also those that
+        vanish by the orthogonality of the moments), so the pattern does not
+        depend on the geometry (entries that vanish for one geometry, such as
+        those of an edge parallel to an axis, are kept as zeros).
 
     Raises
     ------
@@ -700,6 +701,9 @@ def nodal_interpolation(source, target, *, essential=None, dtype: Optional[torch
     cell_dofs = source.cell_dofs.to(device)
     components = torch.arange(dim, device=device)
     eye = torch.eye(dim, dtype=work, device=pdevice)
+    # "N1curl" and "RT" live on simplices: a mesh of order 1 maps each cell affinely, its pull-backs do not depend
+    # on the quadrature point
+    affine = source.mesh_order == 1
     rows, cols, values = [], [], []
     dual = target._dual()
     for d in range(dim + 1):
@@ -713,7 +717,9 @@ def nodal_interpolation(source, target, *, essential=None, dtype: Optional[torch
             with torch.inference_mode(False):
                 phi, _ = tabulate_family(source, xi)                                   # [Q, nb]
                 scalar = torch.einsum("iqs,qj->ijqs", w.to(phi.dtype), phi)           # [k, nb, Q, S]
-                size = scalar.abs().sum(dim=(2, 3))
+                # an entry is Σ_q Σ_s scalar · (the pull-back at q): on an affine cell it vanishes with Σ_q scalar
+                # for every geometry, on a curved one only with scalar at every q
+                size = scalar.sum(dim=2).abs().sum(dim=-1) if affine else scalar.abs().sum(dim=(2, 3))
                 i, j = torch.nonzero(size > ZERO_TOLERANCE * size.max(), as_tuple=True)
                 scalar = scalar[i, j]                                                  # [p, Q, S]
             _, grads = geometry_tables(cell, source.mesh_order, xi)

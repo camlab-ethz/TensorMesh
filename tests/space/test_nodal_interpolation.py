@@ -6,7 +6,7 @@ import pytest
 import torch
 
 from tensormesh.mesh import structured_box
-from tensormesh.space import FunctionSpace, discrete_curl, discrete_gradient, nodal_interpolation
+from tensormesh.space import FunctionSpace, discrete_curl, discrete_gradient, discrete_rot, nodal_interpolation
 
 from . import _reference as R
 
@@ -82,7 +82,8 @@ def test_lowest_order_entries(name):
 
 # catches: a Π that is inconsistent with the derivatives, which the auxiliary-space decomposition relies on:
 # gradients of the vector "Lagrange" space go to G times the scalar interpolant (Π I grad φ = G I φ for φ of
-# degree <= k on affine cells), and in 3-D curls go to C times the "N1curl" interpolant (Π I curl w = C I w)
+# degree <= k on affine cells), in 3-D curls go to C times the "N1curl" interpolant (Π I curl w = C I w), and in
+# 2-D rotated gradients into "RT" go to R times the scalar interpolant (Π I rot φ = R I φ, rot φ = (∂_y φ, -∂_x φ))
 @pytest.mark.parametrize("k", [1, 2, 3])
 @pytest.mark.parametrize("name", ["ho-tri", "ho-tet", "gen-tet"])
 def test_gradients_and_curls(name, k):
@@ -104,6 +105,13 @@ def test_gradients_and_curls(name, k):
 
         C = discrete_curl(W, Q)
         assert relative(nodal_interpolation(V, Q) @ nodal(V, curl_w, D), C @ W.interpolate(w)) < 1e-11
+    else:
+        def rot_phi(x):
+            g = phi.grad(x)
+            return torch.stack([g[:, 1], -g[:, 0]], dim=-1)
+
+        R_ = discrete_rot(V, Q)
+        assert relative(nodal_interpolation(V, Q) @ nodal(V, rot_phi, D), R_ @ V.interpolate(phi)) < 1e-12
 
 
 # catches: a restriction that is not the slice of the full matrix (rows of the free target DOFs, the D columns of
@@ -155,6 +163,13 @@ def test_dtype_layout_pattern_and_autograd():
     b = nodal_interpolation(FunctionSpace(moved, "Lagrange", 1), FunctionSpace(moved, "N1curl", 1))
     assert torch.equal(a.row_indices, b.row_indices) and torch.equal(a.col_indices, b.col_indices)
     assert int((a.values == 0).sum()) > 0
+    # on affine cells (a mesh of order 1) no entry is a zero of the moments alone: at k >= 2 a generic mesh has
+    # no zero among the stored entries; on curved cells the pattern is that of every quadrature point
+    generic = R.fixture("gen-tet")
+    for family in ("N1curl", "RT"):
+        for k in (2, 3):
+            P = nodal_interpolation(FunctionSpace(generic, "Lagrange", k), FunctionSpace(generic, family, k))
+            assert bool((P.values.abs() > 1e-12 * P.values.abs().max()).all()), (family, k)
     # differentiable in the points
     mesh.points.requires_grad_(True)
     Pi = nodal_interpolation(FunctionSpace(mesh, "Lagrange", 1), FunctionSpace(mesh, "RT", 1))
