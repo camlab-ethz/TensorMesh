@@ -1080,19 +1080,21 @@ memory of the first pass. Smoothed aggregation (PyAMG's
 iterations at \(h = 0.1\), 0.05 and 0.025 (106 at the β-jump) for AMS at
 \(k = 1\), and 15 and 24 at \(h = 0.1\) and 0.05 for ADS.
 
-The AMG cycle on the CPU is TensorMesh's own, on the hierarchy that PyAMG
-builds. torch-sla's cycle of that hierarchy smooths with point Jacobi of the
-weight \(2/3\), which does not reduce the error where
-\(\lambda_{\max}(D^{-1} A_\ell) > 3\), as on levels of the auxiliary
-matrices at \(k = 3\) and 4 (\(\frac{2}{3} \lambda_{\max}\) up to 6):
-there it was not positive definite (\(r^\top B r < 0\) for some \(r\) at
-\(k = 4\)). It also solves the coarsest level by a least-squares solve in
-every application, whose result varied between calls with Intel MKL (two
-applications of AMS to one vector differed by up to \(9 \cdot 10^2\) in
-entries of up to \(4 \cdot 10^8\)). An l1-Jacobi sweep has
-\(\lambda(D_{\ell_1}^{-1} A_\ell) \subset (0, 1]\) for every symmetric
-positive definite \(A_\ell\), so the cycle here is a fixed symmetric
-positive definite map at every degree.
+The AMG cycles of `amg_solver` and `amgx_solver` delegate to `torch_sla.amg`
+(torch-sla 0.5.0 and later): on the CPU (`backend="pyamg"`), PyAMG builds the
+hierarchy and torch-sla runs a symmetric V-cycle with l1-Jacobi smoothing
+(default weight \(4/3\), convergent in energy norm for every symmetric
+positive definite matrix at every polynomial degree) and a coarsest-level
+inverse computed once at setup (with a scaled eigendecomposition
+pseudo-inverse for singular coarsest matrices such as pure Neumann
+conditions). On the GPU (`backend="amgx"`), `amgx_solver` uses
+`torch_sla.multigrid.AMGX_CONFIG` and does not keep hierarchies in
+`SOLVER_CACHE`; calling `free()` (or using a `with` block) on `AMS` or `ADS`
+releases the auxiliary hierarchies and factorizations immediately. The CPU
+and GPU tables above were measured with torch-sla 0.4.2; with torch-sla
+0.5.0's default l1-Jacobi weight \(4/3\) (against \(1\) before), CPU
+iteration counts on the meshes up to \(h = 0.1\) are equal or 1 to 22
+iterations lower.
 
 ### Spectrum and residuals
 
@@ -1241,16 +1243,15 @@ this system in 288 s within 18.6 GiB, where SuperLU does not finish in 1,800
 s.
 
 At \(k \ge 2\) on the larger meshes, most of the setup of AMS is the
-Galerkin products of the auxiliary matrices: 1.8 of 2.8 s at 1,763,012 DOFs
-(\(k = 2\)) and 2.3 of 3.0 s at 644,118 DOFs (\(k = 3\)). They take the
-columns of the map in blocks of a bounded number of intermediate products
-(cuSPARSE holds them all at once) and split a block that runs out of memory
-or of cuSPARSE's resources. AmgX sets up its four hierarchies in 0.1 to
-0.4 s. With exact auxiliary solves, the factorizations of the auxiliary
-problems take most of the setup instead. PyTorch hands its cached blocks
-back before AmgX and cuDSS allocate their own memory, and between the blocks
-of the Galerkin products. The solve reuses the matrix in compressed rows
-that the setup built.
+Galerkin products of the auxiliary matrices (`torch_sla.galerkin_product`):
+1.8 of 2.8 s at 1,763,012 DOFs (\(k = 2\)) and 2.3 of 3.0 s at 644,118 DOFs
+(\(k = 3\)). On a GPU, `torch_sla.galerkin_product` takes the rows of
+\(P^\top\) in blocks of a bounded number of intermediate products (cuSPARSE
+holds them all at once) and splits a block that runs out of memory or of
+cuSPARSE's resources. AmgX sets up its four hierarchies in 0.1 to 0.4 s.
+With exact auxiliary solves, the factorizations of the auxiliary problems
+take most of the setup instead. PyTorch hands its cached blocks back before
+AmgX and cuDSS allocate their own memory.
 
 **CPU against the direct solve.** SciPy's SuperLU (torch-sla's
 factorization on the CPU) takes 21.8 s and 786 MiB for `"N1curl"` 1 at
@@ -1285,7 +1286,9 @@ against 0.37 s for Jacobi at 317,111 DOFs on the GPU).
 
 ## What is differentiable
 
-`AMS.solve` and `ADS.solve` are differentiable with respect to the
+`AMS.solve` and `ADS.solve` delegate to `torch_sla.solve(...,
+backend="pytorch", method="cg", preconditioner=self)` and are differentiable
+(including second derivatives via `create_graph=True`) with respect to the
 right-hand side and the values of the matrix given to the constructor: the
 backward pass solves \(A \lambda = \partial L / \partial x\) with the same
 preconditioned conjugate gradients (\(A\) is symmetric) and returns
@@ -1294,20 +1297,19 @@ preconditioned conjugate gradients (\(A\) is symmetric) and returns
 values depend on through the assembly (the coefficients \(\alpha\) and
 \(\beta\), the mesh points). The adjoint solve runs for \(\partial L /
 \partial x\) scaled to norm 1, to the relative tolerance `rtol` of the
-forward solve (`atol` only where `rtol` is 0), and scales \(\lambda\) back,
-so the gradients do not depend on the scale of the loss: an absolute
-tolerance would stop the iteration before its first step, and return zero
-gradients, once \(\|\partial L / \partial x\|_2 \le\) `atol`. They are as
-accurate as the two solves. An adjoint solve that does not converge in
-`maxiter` iterations warns, as the forward solve does, and the report of
-`return_info=True` gains `adjoint_iterations`, `adjoint_converged` and
-`adjoint_breakdown` after the backward pass.
+forward solve (`atol` only where `rtol` is 0, passed via `adjoint_rtol`),
+and scales \(\lambda\) back, so the gradients do not depend on the scale of
+the loss: an absolute tolerance would stop the iteration before its first
+step, and return zero gradients, once \(\|\partial L / \partial x\|_2 \le\)
+`atol`. They are as accurate as the two solves. An adjoint solve that does
+not converge in `maxiter` iterations warns, as the forward solve does, and
+the report of `return_info=True` gains `adjoint_iterations`,
+`adjoint_converged` and `adjoint_breakdown` after the backward pass.
 Not differentiable: the preconditioner, a fixed linear map built without a
-graph (it changes how fast the iteration converges, not the solution), the
-iteration counts, and second derivatives (the backward pass is not itself
-differentiable). After an in-place change of the values (an optimizer step)
-`solve` uses the new values with the old preconditioner; build a new one
-when the values have changed much.
+graph (it changes how fast the iteration converges, not the solution), and
+the iteration counts. After an in-place change of the values (an optimizer
+step) `solve` uses the new values with the old preconditioner; build a new
+one when the values have changed much.
 
 ## Degrees above one
 

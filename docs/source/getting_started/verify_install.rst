@@ -104,7 +104,7 @@ PyTorch build), you should see something close to:
    ========================================
    tensormesh : 0.3.0
    torch      : 2.10.0+cu128
-   torch-sla  : 0.4.0
+   torch-sla  : 0.5.0
    cuda       : 12.8
 
    [CPU ] Poisson 2D ... OK   L2 error = 1.185e-02   0.05 s
@@ -194,7 +194,7 @@ isn't installed in the active Python environment. Re-check
 :doc:`installation`.
 
 **``ModuleNotFoundError: No module named 'torch_sla'``** — install it
-with ``pip install "torch-sla>=0.4.0"``. torch-sla is a hard,
+with ``pip install "torch-sla>=0.5.0"``. torch-sla is a hard,
 import-time dependency: :mod:`tensormesh.sparse` refuses to import
 without it, and every sparse-solver backend is provided through it.
 
