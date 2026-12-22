@@ -190,8 +190,8 @@ def test_solve_second_derivatives(family, cls):
     assert relative(h_v, (gv_p - gv_m) / (2 * eps)) < 1e-6
 
 
-# catches: an AMS or ADS preconditioner whose free() or context manager leaves auxiliary hierarchies or
-# factorizations alive, is not idempotent, or silently runs after free()
+# catches: an AMS or ADS preconditioner whose free() or context manager leaves owned auxiliary hierarchies or
+# factorizations alive (including direct_solver factorizations), is not idempotent, or silently runs after free()
 @pytest.mark.parametrize("solver", ["direct", pytest.param("amg", marks=needs_pyamg)])
 @pytest.mark.parametrize("family, cls", [("N1curl", AMS), ("RT", ADS)])
 def test_free_and_context_manager(family, cls, solver):
@@ -199,20 +199,137 @@ def test_free_and_context_manager(family, cls, solver):
     space, A = system(mesh, family, 1, 1.0, 1.0)
     with cls(A, space, essential=True, solver=solver) as B:
         assert not B.freed
-        children = [s for _, _, s in B._corrections.values()]
+        children = [s for name, (_, _, s) in B._corrections.items() if name != "C"]
         inner_children = [s for _, _, s in B.inner._corrections.values()] if getattr(B, "inner", None) else []
+        assert children
+        for child in children + inner_children:
+            assert hasattr(child, "freed") and not child.freed
         assert B(rhs(A.shape[0])).shape == (A.shape[0],)
     assert B.freed
     B.free()  # idempotent
     for child in children + inner_children:
-        if hasattr(child, "freed"):
-            assert child.freed
+        assert child.freed
     if getattr(B, "inner", None) is not None:
         assert B.inner.freed
     with pytest.raises(RuntimeError, match="was freed"):
         B(rhs(A.shape[0]))
     with pytest.raises(RuntimeError, match="was freed"):
         B.solve(rhs(A.shape[0]))
+
+
+# catches: AMS.free() / ADS.free() calling .free() on a caller-owned or shared solver returned by a custom
+# solver= callable (destroying caller state)
+@pytest.mark.parametrize("family, cls", [("N1curl", AMS), ("RT", ADS)])
+def test_free_does_not_release_caller_owned_solvers(family, cls):
+    mesh = structured_box((0, 0, 0), (1, 1, 1), cells=2)
+    space, A = system(mesh, family, 1, 1.0, 1.0)
+    created = []
+
+    class CallerSolver:
+        def __init__(self, fac):
+            self.fac = fac
+            self.free_calls = 0
+
+        def __call__(self, r):
+            return self.fac.solve(r)
+
+        def free(self):
+            self.free_calls += 1
+            self.fac.free()
+
+    def user_factory(M):
+        s = CallerSolver(M.factorize(matrix_type="spd"))
+        created.append(s)
+        return s
+
+    with cls(A, space, essential=True, solver=user_factory) as B:
+        assert B(rhs(A.shape[0])).shape == (A.shape[0],)
+    assert B.freed
+    if getattr(B, "inner", None) is not None:
+        assert B.inner.freed
+    assert created
+    assert all(s.free_calls == 0 and not s.fac.freed for s in created)
+    # Caller's factorizations are still usable and can be freed by the caller afterwards
+    for s in created:
+        assert s(torch.ones(s.fac.shape[0], dtype=DT)).shape == (s.fac.shape[0],)
+        s.free()
+
+
+# catches: an enclosing torch_sla.SolverConfig leaking into AMS.solve / ADS.solve (e.g. mixed_precision=True
+# crashing, check_residual raising SolveAccuracyError, verbose printing, or tolerance/backend overrides changing
+# forward or backward solves)
+@pytest.mark.parametrize("family, cls", [("N1curl", AMS), ("RT", ADS)])
+def test_solve_isolated_from_solver_config(family, cls, capsys):
+    import torch_sla
+
+    mesh = structured_box((0, 0, 0), (1, 1, 1), cells=2)
+    space, A = system(mesh, family, 1, 1.0, 0.5)
+    b = rhs(A.shape[0])
+    w = rhs(A.shape[0], 3)
+    v_b = rhs(A.shape[0], 4)
+
+    def run_once(rtol=1e-12):
+        vals = A.values.detach().clone().requires_grad_(True)
+        bp = b.detach().clone().requires_grad_(True)
+        B = cls(SparseMatrix(vals, A.row_indices, A.col_indices, shape=A.shape), space, essential=True,
+                solver="direct")
+        x, info = B.solve(bp, rtol=rtol, return_info=True)
+        loss = 0.5 * (w * x).sum() ** 2 + (x * x).sum()
+        g_b, g_v = torch.autograd.grad(loss, (bp, vals), create_graph=True)
+        h_b, h_v = torch.autograd.grad((g_b * v_b).sum(), (bp, vals))
+        return x.detach(), dict(info), g_b.detach(), g_v.detach(), h_b.detach(), h_v.detach()
+
+    ref_x, ref_info, ref_gb, ref_gv, ref_hb, ref_hv = run_once()
+    ref_loose_x, ref_loose_info, *_ = run_once(rtol=1e-2)
+    capsys.readouterr()
+
+    # Exercise every public field of torch_sla.SolverConfig
+    scopes = [
+        torch_sla.SolverConfig(
+            backend="scipy", method="bicgstab", preconditioner="none",
+            atol=1e-1, rtol=1e-1, maxiter=1, restart=5,
+            x0=torch.ones_like(b), matrix_type="spd", mixed_precision=True,
+            return_info=False, verbose=True,
+            cudss_options=torch_sla.CudssOptions(ir_n_steps=1),
+            check_residual=1e-15, on_failure="raise", adjoint_rtol=1e-1,
+        ),
+        torch_sla.SolverConfig(return_info=True, verbose=True, check_residual=1e-15, on_failure="raise"),
+    ]
+    for scope in scopes:
+        with scope:
+            x, info, gb, gv, hb, hv = run_once()
+            assert torch.allclose(x, ref_x, rtol=1e-12, atol=1e-12)
+            assert info["iterations"] == ref_info["iterations"] and info["converged"]
+            assert info["adjoint_iterations"] == ref_info["adjoint_iterations"] and info["adjoint_converged"]
+            assert relative(gb, ref_gb) < 1e-12 and relative(gv, ref_gv) < 1e-12
+            assert relative(hb, ref_hb) < 1e-10 and relative(hv, ref_hv) < 1e-10
+            # Loose rtol must not trigger SolverConfig's check_residual=1e-15
+            lx, linfo, *_ = run_once(rtol=1e-2)
+            assert torch.allclose(lx, ref_loose_x, rtol=1e-12, atol=1e-12)
+            assert linfo["iterations"] == ref_loose_info["iterations"]
+            # return_info=False must stay single-tensor even inside SolverConfig(return_info=True)
+            B0 = cls(A, space, essential=True, solver="direct")
+            assert isinstance(B0.solve(b, rtol=1e-8), torch.Tensor)
+    assert capsys.readouterr().out == ""
+
+
+# catches: importing tensormesh.space.auxiliary with torch-sla < 0.5.0 failing with an obscure
+# ModuleNotFoundError instead of a clear ImportError naming torch-sla >= 0.5.0 and the installed version
+def test_old_torch_sla_raises_clear_import_error(monkeypatch):
+    import sys
+    import torch_sla
+    from tensormesh.space import auxiliary
+
+    monkeypatch.setattr(torch_sla, "__version__", "0.4.2")
+    monkeypatch.setitem(sys.modules, "torch_sla.multigrid", None)
+    with pytest.raises(ImportError, match=r"torch-sla >= 0\.5\.0.*torch_sla\.multigrid.*0\.4\.2"):
+        auxiliary._load_amgx_config()
+
+    monkeypatch.undo()
+    monkeypatch.setattr(torch_sla, "__version__", "0.4.2")
+    monkeypatch.delattr(torch_sla, "galerkin_product")
+    with pytest.raises(ImportError, match=r"torch-sla >= 0\.5\.0.*galerkin_product.*0\.4\.2"):
+        auxiliary._load_amgx_config()
 
 
 # catches: a pluggable auxiliary solver that is not called with the auxiliary matrices, or whose result is not used
@@ -372,6 +489,33 @@ def test_ams_pure_neumann_beta_jump_converges(cells, max_coarse):
     if cells == 3:
         B_dense = full_basis(ams, A.shape[0])
         check_symmetric_positive_definite(B_dense, A.to_dense(), symmetry=1e-9, tolerance=1e-7)
+
+
+# catches: ADS under pure Neumann conditions with a large jump in β breaking down in CG (on dev 555d83f it broke
+# down in 2 iterations with rᵀ z = -1.89); torch_sla.amg may warn on the double-Galerkin inner Π_c coarsest matrix,
+# but in float64 the null-space mode is annihilated by C Π_c so ADS stays SPD and converges at every depth
+@needs_pyamg
+@pytest.mark.parametrize("cells, max_coarse", [(3, 64), (3, 16), (4, 64), (4, 16)])
+def test_ads_pure_neumann_beta_jump_converges(cells, max_coarse):
+    mesh = structured_box((0, 0, 0), (1, 1, 1), cells=cells)
+    Q = FunctionSpace(mesh, "RT", 1)
+    centroids = mesh.points[mesh.elements()].mean(dim=1)
+    n = mesh.entities.n_cell
+    alpha = torch.ones(n, dtype=DT)
+    beta = torch.where(centroids[:, 0] < 0.5, torch.full((n,), 1e3, dtype=DT), torch.full((n,), 1e-3, dtype=DT))
+    A = DivDivMass.from_spaces({"u": Q})(element_data={"alpha": alpha, "beta": beta})
+    solver = "auto" if max_coarse == 64 else amg_solver(max_coarse=max_coarse)
+    with warnings.catch_warnings():
+        warnings.filterwarnings("ignore", message="the coarsest matrix of the AMG hierarchy is indefinite")
+        ads = ADS(A, Q, solver=solver)
+    b = rhs(A.shape[0])
+    x, info = ads.solve(b, rtol=1e-8, maxiter=500, return_info=True)
+    true_rel = float((A @ x - b).norm() / b.norm())
+    assert info["converged"] and info["breakdown"] is None, info
+    assert info["iterations"] <= 30 and true_rel < 1e-7, (info["iterations"], true_rel)
+    if cells == 3:
+        B_dense = full_basis(ads, A.shape[0])
+        check_symmetric_positive_definite(B_dense, A.to_dense(), symmetry=1e-7, tolerance=1e-5)
 
 
 # catches: AmgX cycles (on the GPU) that are not symmetric positive definite maps for the auxiliary matrices of high
@@ -689,6 +833,10 @@ def test_block_vector_and_single_precision(family, cls):
         cls(A, space, essential=True, solver="amgx", vector="block")
     single = SparseMatrix(A.values.float(), A.row_indices, A.col_indices, shape=tuple(A.shape))
     B = cls(single, space, essential=True, solver="direct")
-    x, info = B.solve(rhs(A.shape[0]).float(), rtol=1e-4, return_info=True)
+    with warnings.catch_warnings():
+        warnings.filterwarnings("error", message="Using float64 is recommended", category=UserWarning)
+        b32 = rhs(A.shape[0]).float().requires_grad_(True)
+        x, info = B.solve(b32, rtol=1e-4, return_info=True)
+        x.sum().backward()
     assert x.dtype == torch.float32 and B(rhs(A.shape[0])).dtype == torch.float32
     assert info["converged"] and info["iterations"] <= 20, info["iterations"]

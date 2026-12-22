@@ -106,9 +106,10 @@ and run on the GPU via ``torch_sla.amg`` (``backend="amgx"``; needs
 installed, and ``"direct"`` otherwise. With exact auxiliary solves the
 iteration counts stay nearly level under refinement and in ``β``; with
 V-cycles they grow as fast as those of the V-cycles on the auxiliary
-problems do (``examples/maxwell/README.md`` has the measurements). Call
-:meth:`~tensormesh.space.AMS.free` (or use a ``with`` block) to release the
-auxiliary hierarchies and factorizations immediately.
+problems do (``examples/maxwell/README.md`` has the measurements). Call :meth:`~tensormesh.space.AMS.free` (or use a ``with`` block) to release
+the auxiliary hierarchies and factorizations owned by the preconditioner
+immediately (solvers returned by a caller-supplied ``solver=`` callable are
+not freed).
 
 *Use in a Krylov solve.* The preconditioners are callables ``r ↦ z``
 (``[n]`` vectors) and can be passed directly to ``torch_sla.solve``.
@@ -128,11 +129,10 @@ import math
 import time
 import types
 import warnings
-from typing import Callable, Dict, Optional, Union
+from typing import Callable, Optional, Union
 
 import torch
 import torch_sla
-from torch_sla.multigrid import AMGX_CONFIG
 
 from ..sparse import SparseMatrix
 from .derham import discrete_curl, discrete_gradient, nodal_interpolation
@@ -140,6 +140,30 @@ from .families import N1curlFamily, RTFamily
 from .space import FunctionSpace
 
 __all__ = ["AMS", "ADS", "amg_solver", "amgx_solver", "direct_solver"]
+
+
+def _load_amgx_config():
+    """Import ``torch_sla.multigrid.AMGX_CONFIG`` and verify torch-sla >= 0.5.0 public APIs."""
+    cause = None
+    try:
+        from torch_sla.multigrid import AMGX_CONFIG as config
+    except ImportError as exc:
+        missing = "torch_sla.multigrid"
+        cause = exc
+    else:
+        missing = next((name for name in ("amg", "galerkin_product", "solve")
+                        if not hasattr(torch_sla, name)), None)
+        if missing is None:
+            return config
+    version = getattr(torch_sla, "__version__", "unknown")
+    raise ImportError(
+        f"tensormesh.space.auxiliary (AMS, ADS) requires torch-sla >= 0.5.0 "
+        f"(missing {missing}); found torch-sla {version}. "
+        f'Upgrade with: pip install "torch-sla>=0.5.0"'
+    ) from cause
+
+
+AMGX_CONFIG = _load_amgx_config()
 
 
 # ---------------------------------------------------------------------------
@@ -289,6 +313,7 @@ def amg_solver(method: str = "ruge_stuben", *, sweeps: int = 1, **options) -> Ca
         return torch_sla.amg(A, backend="pyamg", method=method, sweeps=sweeps, **options)
 
     build.options = dict(options, method=method, sweeps=sweeps)
+    build._tensormesh_owned = True
     return build
 
 
@@ -345,7 +370,25 @@ def amgx_solver(config: Union[None, dict, str] = None) -> Callable:
         return torch_sla.amg(A, backend="amgx", config=text)
 
     build.config = text
+    build._tensormesh_owned = True
     return build
+
+
+class _FactorizedApply:
+    """Callable wrapper around a ``torch_sla.SparseFactorization`` exposing ``free()`` and ``freed``."""
+
+    def __init__(self, factors):
+        self._factors = factors
+
+    def __call__(self, r: torch.Tensor) -> torch.Tensor:
+        return self._factors.solve(r)
+
+    @property
+    def freed(self) -> bool:
+        return bool(self._factors.freed)
+
+    def free(self) -> None:
+        self._factors.free()
 
 
 def direct_solver(A: SparseMatrix) -> Callable:
@@ -359,23 +402,15 @@ def direct_solver(A: SparseMatrix) -> Callable:
     """
     values, row, col, shape = _parts(A)
     matrix = SparseMatrix(values, row, col, shape=shape)
-    if hasattr(matrix, "factorize"):
-        try:
-            factors = matrix.factorize(matrix_type="spd")
-        except Exception as error:          # only a backend that is not there falls back, with a warning
-            if not _unavailable(error):
-                raise
-            warnings.warn(f"the sparse factorization of torch-sla is not available for this matrix ({error}); "
-                          "SciPy's SuperLU factors it on the CPU instead")
-        else:
-            def apply(r: torch.Tensor) -> torch.Tensor:
-                return factors.solve(r)
-
-            apply.free = factors.free
-            return apply
-    elif values.device.type != "cpu":
-        warnings.warn("this torch-sla has no SparseTensor.factorize: SciPy's SuperLU factors the auxiliary matrix "
-                      "on the CPU, and every solve moves the vectors there and back")
+    try:
+        factors = matrix.factorize(matrix_type="spd")
+    except Exception as error:          # only a backend that is not there falls back, with a warning
+        if not _unavailable(error):
+            raise
+        warnings.warn(f"the sparse factorization of torch-sla is not available for this matrix ({error}); "
+                      "SciPy's SuperLU factors it on the CPU instead")
+    else:
+        return _FactorizedApply(factors)
     import numpy as np
     from scipy.sparse.linalg import splu
 
@@ -386,6 +421,9 @@ def direct_solver(A: SparseMatrix) -> Callable:
         return torch.from_numpy(z).to(dtype=r.dtype, device=r.device)
 
     return apply
+
+
+direct_solver._tensormesh_owned = True
 
 
 def _unavailable(error: BaseException) -> bool:
@@ -537,28 +575,44 @@ class _AuxiliarySpace:
         if self.device.type == "cuda" and isinstance(solver, str) and solver in ("amgx", "direct"):
             # AmgX and cuDSS allocate outside PyTorch: release the blocks the sparse products left in its cache
             torch.cuda.empty_cache()
-        # transfers: a list of (name, P, factory or prebuilt solver) for the corrections
+        # transfers: a list of (name, P, build, owned) for the corrections
         self._corrections = {}
-        for name, P, build in transfers:
+        self._owned_solvers = []
+        for name, P, build, owned in transfers:
             t0 = time.perf_counter()
             Pv, Pr, Pc, Ps = _parts(P)
             P_csr, Pt_csr = _csr(Pv, Pr, Pc, Ps), _csr(Pv, Pc, Pr, (Ps[1], Ps[0]))
             solve = build()
             self._corrections[name] = (P_csr, Pt_csr, solve)
+            if owned:
+                self._owned_solvers.append(solve)
             self.timings[name] = time.perf_counter() - t0
 
     @property
     def freed(self) -> bool:
-        """Whether :meth:`free` has released the auxiliary solvers and cached matrices."""
+        """Whether :meth:`free` has released the owned auxiliary solvers and cached solver matrices."""
         return self._freed
 
     def free(self) -> None:
-        """Release all auxiliary hierarchies, factorizations and cached sparse matrices (idempotent)."""
+        """Release owned auxiliary hierarchies/factorizations and cached CSR solver state (idempotent).
+
+        Frees only the auxiliary solvers constructed by this preconditioner
+        (built-in ``"amg"``, ``"amgx"``, ``"direct"``, the
+        :func:`~tensormesh.space.auxiliary.amg_solver` /
+        :func:`~tensormesh.space.auxiliary.amgx_solver` /
+        :func:`~tensormesh.space.auxiliary.direct_solver` factories, and
+        ``ADS.inner``). Solvers returned by a caller-supplied ``solver=``
+        callable are not freed (references to them are simply dropped). The
+        cached CSR copy of ``A`` and the smoother diagonal are released; the
+        transfer matrices (``G``, ``Pi``, ``C``) and the reference to ``A``
+        stay on the instance until the preconditioner object is dropped.
+        """
         if self._freed:
             return
-        for _, _, solve in self._corrections.values():
+        for solve in self._owned_solvers:
             if hasattr(solve, "free"):
                 solve.free()
+        self._owned_solvers.clear()
         self._corrections.clear()
         self._A = None
         self._dinv = None
@@ -703,18 +757,30 @@ class _AuxiliarySpace:
                            tolerance=float(tolerances["atol"]), breakdown=None)
         x0_t = None if x0 is None else x0.to(dtype=values.dtype, device=values.device)
         adj_rtol = tolerances["rtol"] if tolerances["rtol"] > 0 else tolerances["atol"]
-        out = torch_sla.solve(
-            A, b_t,
-            backend="pytorch",
-            method="cg",
-            preconditioner=self,
-            rtol=tolerances["rtol"],
-            atol=tolerances["atol"],
-            maxiter=maxiter,
-            x0=x0_t,
-            adjoint_rtol=adj_rtol,
-            return_info=return_info,
-        )
+        # Pin every SolverConfig-scoped option so enclosing torch_sla.SolverConfig scopes
+        # cannot alter or break this solve, and silence torch-sla's generic float32 advisory.
+        with warnings.catch_warnings():
+            if values.dtype == torch.float32:
+                warnings.filterwarnings("ignore", message="Using float64 is recommended", category=UserWarning)
+            out = torch_sla.solve(
+                A, b_t,
+                backend="pytorch",
+                method="cg",
+                preconditioner=self,
+                atol=tolerances["atol"],
+                rtol=tolerances["rtol"],
+                maxiter=maxiter,
+                restart=30,
+                x0=x0_t,
+                matrix_type=None,
+                mixed_precision=False,
+                return_info=return_info,
+                verbose=False,
+                cudss_options=None,
+                check_residual=None,
+                on_failure="raise",
+                adjoint_rtol=adj_rtol,
+            )
         if not return_info:
             return out
         x, sla_info = out
@@ -779,8 +845,11 @@ class AMS(_AuxiliarySpace):
         another (see the module notes). ``"block"``: one solver for the vector
         matrix ``Πᵀ A Π`` (node-major), ``"direct"`` or a callable only
         (``"auto"`` is ``"direct"``): it takes fewer iterations with exact
-        solves, but needs a systems AMG to scale, which torch-sla does not
-        provide.
+        solves; torch-sla's systems AMG (smoothed aggregation with a constant
+        near-null space) roughly doubled the iteration counts in our
+        measurements compared with ``"components"`` and Ruge–Stüben AMG, so
+        ``"components"`` stays the default and ``"amg"`` / ``"amgx"`` are
+        refused here.
     gradient : bool, optional
         Correct in the gradient space (default). ``False`` leaves it out, for
         the singular matrix of ``(β curl u, curl v)`` whose gradient matrix
@@ -851,11 +920,12 @@ class AMS(_AuxiliarySpace):
         else:
             causes = {"Pi": "A is not symmetric positive semidefinite, or its values are of the order of their "
                             "round-off (inside ADS: β = 0, or β / α below the precision of the dtype)"}
+        owned = bool(getattr(factory, "_tensormesh_owned", False))
         transfers, order = [], []
         for name, P, build in maps:
             if shape[0] and P.shape[1]:                     # an empty space needs no correction
                 Q = _auxiliary_matrix(P, matrix, f"{_label(name)}ᵀ A {_label(name)}", causes[name[:2]])
-                transfers.append((name, P, _bind(build, Q)))
+                transfers.append((name, P, _bind(build, Q), owned))
                 order.append(name)
         self.timings["galerkin"] = time.perf_counter() - t0
         self._setup(A, transfers, solver, smoother, sweeps, cycle)
@@ -901,6 +971,18 @@ class ADS(_AuxiliarySpace):
         matrix).
     timings : dict
         As for :class:`AMS`, with ``"curl"`` for the inner cycle.
+
+    Notes
+    -----
+    Under pure Neumann conditions (``essential=None``) with a large jump in
+    ``β``, the inner auxiliary matrices ``Π_cᵀ (Cᵀ A C) Π_c`` are formed by
+    two outer Galerkin products and can carry a tiny negative round-off
+    eigenvalue on their null space beyond the single-matrix round-off floor
+    that ``torch_sla.amg`` estimates: ``torch_sla.amg`` then emits a warning
+    about an indefinite coarsest level. In ``float64`` that null-space mode
+    is annihilated by ``C Π_c`` so ``ADS`` stays symmetric positive definite
+    and converges cleanly; in ``float32``, jumps near ``1e6`` reach
+    single-precision round-off and can lose definiteness.
     """
 
     def __init__(self, A, space, *, essential=None, solver="auto", smoother: str = "chebyshev",
@@ -943,10 +1025,11 @@ class ADS(_AuxiliarySpace):
             self.inner = AMS(A_C, edges, essential=essential, solver=solver, smoother=smoother, sweeps=sweeps,
                              cycle=cycle, vector=vector, gradient=False)
             self.timings["curl"] = time.perf_counter() - t1
-            transfers.append(("C", self.C, lambda: self.inner))
+            transfers.append(("C", self.C, lambda: self.inner, True))
             order.append("C")
         t0 = time.perf_counter()
         dim = space.dim
+        owned = bool(getattr(factory, "_tensormesh_owned", False))
         if vector == "components":
             maps = [(f"Pi{c}", _columns(self.Pi, c, dim), factory) for c in range(dim)]
         else:
@@ -955,7 +1038,7 @@ class ADS(_AuxiliarySpace):
             if shape[0] and P.shape[1]:
                 Q = _auxiliary_matrix(P, matrix, f"{_label(name)}ᵀ A {_label(name)}",
                                       "A is not symmetric positive definite")
-                transfers.append((name, P, _bind(build, Q)))
+                transfers.append((name, P, _bind(build, Q), owned))
                 order.append(name)
         self.timings["galerkin"] += time.perf_counter() - t0
         self._setup(A, transfers, solver, smoother, sweeps, cycle)

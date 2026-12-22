@@ -33,7 +33,7 @@ from tensormesh.space import FunctionSpace
 
 DT = torch.float64
 SCHEMES = [ARS222, ARS232, ARK324L2SA]
-#: ImplicitDiffusion factorises with torch_sla.SparseFactorization, new in torch-sla 0.4.2 (the floor is 0.4.0)
+#: ImplicitDiffusion factorises with torch_sla.SparseFactorization (added in torch-sla 0.4.2; floor is >= 0.5.0)
 needs_factorization = pytest.mark.skipif(not hasattr(torch_sla, "SparseFactorization"),
                                          reason="ImplicitDiffusion needs torch-sla 0.4.2 or later")
 A_VELOCITY = torch.tensor([1.0, 0.5], dtype=DT)
@@ -378,7 +378,7 @@ def test_torch_func_is_refused():
             transform()
 
 
-# catches: a torch-sla without SparseFactorization (older than 0.4.2, which the dependency floor allows) breaking the
+# catches: a torch-sla without SparseFactorization (older than 0.4.2) breaking the
 # import of tensormesh.dg or failing late, instead of a clear error at construction
 def test_a_torch_sla_without_factorizations(monkeypatch):
     law, u = scalar(0.1, False)

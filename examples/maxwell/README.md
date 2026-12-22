@@ -1243,15 +1243,18 @@ this system in 288 s within 18.6 GiB, where SuperLU does not finish in 1,800
 s.
 
 At \(k \ge 2\) on the larger meshes, most of the setup of AMS is the
-Galerkin products of the auxiliary matrices (`torch_sla.galerkin_product`):
-1.8 of 2.8 s at 1,763,012 DOFs (\(k = 2\)) and 2.3 of 3.0 s at 644,118 DOFs
-(\(k = 3\)). On a GPU, `torch_sla.galerkin_product` takes the rows of
-\(P^\top\) in blocks of a bounded number of intermediate products (cuSPARSE
-holds them all at once) and splits a block that runs out of memory or of
-cuSPARSE's resources. AmgX sets up its four hierarchies in 0.1 to 0.4 s.
-With exact auxiliary solves, the factorizations of the auxiliary problems
-take most of the setup instead. PyTorch hands its cached blocks back before
-AmgX and cuDSS allocate their own memory.
+Galerkin products of the auxiliary matrices: in the torch-sla 0.4.2
+measurements above, 1.8 of 2.8 s at 1,763,012 DOFs (\(k = 2\)) and 2.3 of
+3.0 s at 644,118 DOFs (\(k = 3\)). TensorMesh now delegates these products
+to `torch_sla.galerkin_product`, which on a GPU coalesces operands once,
+takes rows of \(P^\top\) in blocks of a bounded number of intermediate
+products (cuSPARSE holds them all at once), and splits any block that runs
+out of memory or cuSPARSE resources (GPU timings with
+`torch_sla.galerkin_product` have not yet been re-measured). AmgX sets up
+its four hierarchies in 0.1 to 0.4 s. With exact auxiliary solves, the
+factorizations of the auxiliary problems take most of the setup instead.
+PyTorch hands its cached blocks back before AmgX and cuDSS allocate their
+own memory.
 
 **CPU against the direct solve.** SciPy's SuperLU (torch-sla's
 factorization on the CPU) takes 21.8 s and 786 MiB for `"N1curl"` 1 at
@@ -1262,13 +1265,13 @@ for `"RT"` 2 at 319,560 DOFs 608 s and 7.3 GiB against 25.2 s and 1.9 GiB.
 Only on the smallest of these meshes, for `"RT"` 2 at 39,141 DOFs, is it as
 fast as ADS. AMS and ADS also solve on the CPU what does not fit on the GPU:
 `"N1curl"` 2 at 1,763,012 DOFs in 199 s within 9.6 GiB, and `"RT"` 2 at
-2,556,456 DOFs in 288 s within 18.6 GiB. Most of their setup is PyAMG's
-hierarchies and the Galerkin products, which the CPU takes whole. Taken in
-blocks, as on the GPU, every block sorted \(A\) and \(P^\top\) again: for
-`"N1curl"` 3 at 644,118 DOFs the products took 85 s instead of 30 s, and the
-setup 112 s instead of 58 s, in one process. With
-exact auxiliary solves SuperLU's factorizations of the auxiliary problems
-take most of the setup (87 of 90 s at 317,111 DOFs for `"N1curl"` 1).
+2,556,456 DOFs in 288 s within 18.6 GiB. Most of their setup is PyAMG's hierarchies and the Galerkin products, which
+the CPU takes whole (`torch_sla.galerkin_product` is 1.2 to 1.7× faster on
+the CPU than the previous implementation up to \(h = 0.1\); the 0.4.2 CPU
+tables above reflect the previous blocked-on-GPU / whole-on-CPU product).
+With exact auxiliary solves SuperLU's factorizations of the auxiliary
+problems take most of the setup (87 of 90 s at 317,111 DOFs for
+`"N1curl"` 1 in the 0.4.2 runs).
 
 **Against Jacobi.** At \(k = 1\) and \(\beta = 1\), one solve with Jacobi
 takes about as long as one with AMS or ADS, setup included (GPU: 0.39
