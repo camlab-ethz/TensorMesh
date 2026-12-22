@@ -792,7 +792,7 @@ def test_empty_matrix():
         B = cls(empty, FunctionSpace(tet, family, 1), essential=True)
         assert B(torch.zeros(0, dtype=DT)).shape == (0,)
         x, info = B.solve(torch.zeros(0, dtype=DT), return_info=True)
-        assert x.shape == (0,) and info["converged"]
+        assert x.shape == (0,) and info["converged"] and info["true_residual"] == 0.0
 
 
 # catches: a direct solver that swallows every error of torch-sla's factorization (a singular matrix, lack of
@@ -840,3 +840,108 @@ def test_block_vector_and_single_precision(family, cls):
         x.sum().backward()
     assert x.dtype == torch.float32 and B(rhs(A.shape[0])).dtype == torch.float32
     assert info["converged"] and info["iterations"] <= 20, info["iterations"]
+
+
+# catches: regressions in single-precision AMG setup/cycle on problems genuinely inside float32 precision
+# (both AMS and ADS, degrees 2 and 3, essential and pure Neumann, moderate coefficient jumps)
+@needs_pyamg
+@pytest.mark.parametrize(
+    "family, cls, degree, cells, essential, jump_kind, max_iters, max_true_rel",
+    [
+        ("N1curl", AMS, 2, 3, True, "alpha", 20, 2e-2),
+        ("N1curl", AMS, 2, 3, None, "beta", 15, 2e-2),
+        ("N1curl", AMS, 3, 2, True, "alpha", 22, 3e-2),
+        ("RT", ADS, 2, 3, True, "alpha", 22, 2e-2),
+        ("RT", ADS, 2, 3, None, "beta", 15, 2e-2),
+    ],
+)
+def test_float32_amg_converges_to_true_residual(family, cls, degree, cells, essential, jump_kind, max_iters,
+                                                max_true_rel):
+    mesh = structured_box((0, 0, 0), (1, 1, 1), cells=cells)
+    space = FunctionSpace(mesh, family, degree)
+    centroids = mesh.points[mesh.elements()].mean(dim=1)
+    n = mesh.entities.n_cell
+    alpha = torch.ones(n, dtype=DT)
+    beta = torch.ones(n, dtype=DT)
+    if jump_kind == "alpha":
+        alpha = torch.where(centroids[:, 0] < 0.5, torch.full((n,), 1e2, dtype=DT), alpha)
+    else:
+        beta = torch.where(centroids[:, 0] < 0.5, beta, torch.full((n,), 1e-2, dtype=DT))
+    form = CurlCurlMass if family == "N1curl" else DivDivMass
+    K64 = form.from_spaces({"u": space})(element_data={"alpha": alpha, "beta": beta})
+    if essential:
+        A64, _ = Condenser(space.boundary_dofs())(K64, torch.zeros(space.n_dofs, dtype=DT))
+    else:
+        A64 = K64
+    A32 = SparseMatrix(A64.values.float(), A64.row_indices, A64.col_indices, shape=tuple(A64.shape))
+    b32 = rhs(A32.shape[0]).float()
+    with warnings.catch_warnings():
+        warnings.filterwarnings("error", message="Using float64 is recommended", category=UserWarning)
+        warnings.filterwarnings("error", message="true residual", category=UserWarning)
+        B = cls(A32, space, essential=essential, solver="amg")
+        x, info = B.solve(b32, rtol=1e-4, maxiter=200, return_info=True)
+        B.free()
+    direct_res = float((A32 @ x - b32).norm())
+    true_rel = info["true_residual"] / float(b32.norm())
+    assert info["converged"] and info["breakdown"] is None, info
+    assert info["iterations"] <= max_iters, info["iterations"]
+    assert info["true_residual"] == pytest.approx(direct_res, rel=1e-5, abs=1e-7)
+    assert true_rel < max_true_rel, (true_rel, info["iterations"])
+
+
+# catches: true_residual omitted from return_info, normal float64 solves warning spuriously, or a solve
+# reporting convergence while its true residual drifted far above tolerance staying silent
+@pytest.mark.parametrize("family, cls", [("N1curl", AMS), ("RT", ADS)])
+def test_true_residual_reported_and_drift_warns(family, cls):
+    mesh = structured_box((0, 0, 0), (1, 1, 1), cells=3)
+    space, A = system(mesh, family, 2, 1.0, 1e-2)
+    b = rhs(A.shape[0])
+    B64 = cls(A, space, essential=True, solver="direct")
+    with warnings.catch_warnings():
+        warnings.filterwarnings("error", message="true residual", category=UserWarning)
+        x64, info64 = B64.solve(b, rtol=1e-8, return_info=True)
+    direct64 = float((A @ x64 - b).norm())
+    assert info64["converged"]
+    assert info64["true_residual"] == pytest.approx(direct64, rel=1e-12, abs=1e-14)
+    assert info64["true_residual"] <= 2.0 * info64["tolerance"]
+    B64.free()
+
+    # In float32 with rtol=1e-7, recursive residual hits 1e-7 while true_rel stays ~1e-2 (> 1000x tol)
+    A32 = SparseMatrix(A.values.float(), A.row_indices, A.col_indices, shape=tuple(A.shape))
+    b32 = b.float()
+    B32 = cls(A32, space, essential=True, solver="direct")
+    with pytest.warns(UserWarning, match=r"true residual.*exceeds 1000x the tolerance"):
+        x32, info32 = B32.solve(b32, rtol=1e-7, maxiter=200, return_info=True)
+    direct32 = float((A32 @ x32 - b32).norm())
+    assert info32["converged"]
+    assert info32["true_residual"] == pytest.approx(direct32, rel=1e-5, abs=1e-7)
+    assert info32["true_residual"] > 1000.0 * info32["tolerance"]
+    # return_info=False does not compute an extra residual product or emit the drift warning
+    with warnings.catch_warnings():
+        warnings.filterwarnings("error", message="true residual", category=UserWarning)
+        B32.solve(b32, rtol=1e-7, maxiter=200, return_info=False)
+    B32.free()
+
+
+# catches: a float32 AMG solve past single-precision dynamic range reporting convergence with O(1) true
+# relative residual without warning when return_info=True
+@needs_pyamg
+def test_float32_amg_residual_drift_warns():
+    mesh = structured_box((0, 0, 0), (1, 1, 1), cells=3)
+    space = FunctionSpace(mesh, "N1curl", 2)
+    centroids = mesh.points[mesh.elements()].mean(dim=1)
+    n = mesh.entities.n_cell
+    alpha = torch.where(centroids[:, 0] < 0.5, torch.full((n,), 1e4, dtype=DT), torch.ones(n, dtype=DT))
+    beta = torch.ones(n, dtype=DT)
+    K64 = CurlCurlMass.from_spaces({"u": space})(element_data={"alpha": alpha, "beta": beta})
+    A64, _ = Condenser(space.boundary_dofs())(K64, torch.zeros(space.n_dofs, dtype=DT))
+    A32 = SparseMatrix(A64.values.float(), A64.row_indices, A64.col_indices, shape=tuple(A64.shape))
+    b32 = rhs(A32.shape[0]).float()
+    with warnings.catch_warnings():
+        warnings.filterwarnings("ignore", message="the auxiliary matrix .* is no larger than the round-off")
+        B = AMS(A32, space, essential=True, solver="amg")
+    with pytest.warns(UserWarning, match=r"true residual.*exceeds 1000x the tolerance"):
+        x, info = B.solve(b32, rtol=1e-4, maxiter=200, return_info=True)
+    B.free()
+    assert info["converged"]
+    assert info["true_residual"] / float(b32.norm()) > 0.1

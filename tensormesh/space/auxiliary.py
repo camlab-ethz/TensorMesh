@@ -466,6 +466,11 @@ def _solver_factory(solver):
 # ---------------------------------------------------------------------------
 # solve report bridge (dict view over torch_sla.SolveInfo)
 # ---------------------------------------------------------------------------
+# Warn when return_info=True reports convergence yet the true residual exceeds
+# this multiple of the requested tolerance (recursive-residual drift).
+_TRUE_RESIDUAL_WARN_FACTOR = 1000.0
+
+
 class _SolveReport(dict):
     """Report dict returned by :meth:`AMS.solve` / :meth:`ADS.solve` when ``return_info=True``.
 
@@ -479,6 +484,7 @@ class _SolveReport(dict):
             iterations=sla_info.iter_count,
             converged=sla_info.converged,
             residual_norms=sla_info.residual_norms,
+            true_residual=float(sla_info.residual),
             tolerance=tolerance,
             breakdown=sla_info.breakdown,
         )
@@ -707,11 +713,15 @@ class _AuxiliarySpace:
             Default ``max(100, n)``.
         return_info : bool
             Also return a dict with ``iterations``, ``converged``,
-            ``residual_norms`` (``[iterations + 1]``), ``tolerance`` and
-            ``breakdown`` (``None``, or why the iteration stopped early: a
-            residual that is not finite, ``p^H A p <= 0`` or ``r^H z <= 0``);
-            a backward pass adds ``adjoint_iterations``,
-            ``adjoint_converged`` and ``adjoint_breakdown``.
+            ``residual_norms`` (``[iterations + 1]``, the recursively updated
+            residual), ``true_residual`` (``||b - A x||_2``, computed directly
+            after the solve), ``tolerance`` and ``breakdown`` (``None``, or
+            why the iteration stopped early: a residual that is not finite,
+            ``p^H A p <= 0`` or ``r^H z <= 0``); a backward pass adds
+            ``adjoint_iterations``, ``adjoint_converged`` and
+            ``adjoint_breakdown``. When ``converged`` is ``True`` but
+            ``true_residual`` exceeds ``1000 * tolerance`` (or is not finite),
+            a ``UserWarning`` is emitted to flag recursive-residual drift.
 
         Returns
         -------
@@ -754,7 +764,7 @@ class _AuxiliarySpace:
             if not return_info:
                 return x
             return x, dict(iterations=0, converged=True, residual_norms=[0.0],
-                           tolerance=float(tolerances["atol"]), breakdown=None)
+                           true_residual=0.0, tolerance=float(tolerances["atol"]), breakdown=None)
         x0_t = None if x0 is None else x0.to(dtype=values.dtype, device=values.device)
         adj_rtol = tolerances["rtol"] if tolerances["rtol"] > 0 else tolerances["atol"]
         # Pin every SolverConfig-scoped option so enclosing torch_sla.SolverConfig scopes
@@ -786,6 +796,20 @@ class _AuxiliarySpace:
         x, sla_info = out
         b_norm = float(torch.linalg.vector_norm(b_t.detach()))
         tol = max(tolerances["atol"], tolerances["rtol"] * b_norm) if math.isfinite(b_norm) else tolerances["atol"]
+        true_res = float(sla_info.residual)
+        if sla_info.converged and (not math.isfinite(true_res) or true_res > _TRUE_RESIDUAL_WARN_FACTOR * tol):
+            rec = sla_info.residual_norms[-1] if sla_info.residual_norms else float("nan")
+            rel = f" (true relative residual {true_res / b_norm:.2e})" if b_norm > 0 else ""
+            hint = ("consider float64 or a looser tolerance" if values.dtype == torch.float32
+                    else "consider a looser tolerance or rescaling the system")
+            warnings.warn(
+                f"{type(self).__name__}.solve reported convergence (recursive residual {rec:.2e} < "
+                f"tolerance {tol:.2e}), but the true residual ||b - A x||_2 = {true_res:.2e}{rel} exceeds "
+                f"{int(_TRUE_RESIDUAL_WARN_FACTOR)}x the tolerance; the recursive residual drifted due to "
+                f"{values.dtype} round-off ({hint})",
+                UserWarning,
+                stacklevel=2,
+            )
         return x, _SolveReport(sla_info, tol)
 
     def _check_matrix(self, A, space, family, name):
@@ -867,6 +891,23 @@ class AMS(_AuxiliarySpace):
         Seconds spent in the setup: ``"maps"`` (``G`` and ``Π``),
         ``"galerkin"`` (the auxiliary matrices) and one entry per correction
         (``"G"``, ``"Pi"`` or ``"Pi0"``, ``"Pi1"``, ...) for its solver.
+
+    Notes
+    -----
+    *Single precision (``float32``).* On smooth problems (``β = 1``) and
+    moderate coefficient jumps (up to ``1e2`` at degrees 1–3, or ``1e3`` at
+    degree 1 and coarse degree 2), ``AMS`` with ``solver="amg"`` resolves
+    ``float32`` systems cleanly at ``rtol=1e-4`` (true relative residual
+    ``1e-4`` to ``8e-2``). At larger contrasts or higher degrees — e.g. an
+    ``α`` or ``β`` jump of ``1e3`` on ``"N1curl"`` degree 3 at ``h = 0.2`` or
+    degree 2 at ``h = 0.1``, or ``1e4`` at degree 1, ``h = 0.1`` — the
+    stiffness matrix exceeds single-precision dynamic range, the Galerkin
+    product ``Gᵀ A G`` emits its round-off warning (with up to ~10%
+    non-symmetric round-off), and PCG's recursively updated residual can reach
+    ``rtol`` while the true relative residual ``||b - A x||_2 / ||b||_2``
+    drifts to ``0.3``–``6.4``. Use ``float64`` for large coefficient jumps or
+    high degrees, and pass ``return_info=True`` to inspect
+    ``info["true_residual"]``.
 
     Examples
     --------
@@ -974,15 +1015,28 @@ class ADS(_AuxiliarySpace):
 
     Notes
     -----
-    Under pure Neumann conditions (``essential=None``) with a large jump in
-    ``β``, the inner auxiliary matrices ``Π_cᵀ (Cᵀ A C) Π_c`` are formed by
-    two outer Galerkin products and can carry a tiny negative round-off
-    eigenvalue on their null space beyond the single-matrix round-off floor
-    that ``torch_sla.amg`` estimates: ``torch_sla.amg`` then emits a warning
-    about an indefinite coarsest level. In ``float64`` that null-space mode
-    is annihilated by ``C Π_c`` so ``ADS`` stays symmetric positive definite
-    and converges cleanly; in ``float32``, jumps near ``1e6`` reach
-    single-precision round-off and can lose definiteness.
+    *Pure Neumann ``β`` jumps.* Under pure Neumann conditions
+    (``essential=None``) with a large jump in ``β``, the inner auxiliary
+    matrices ``Π_cᵀ (Cᵀ A C) Π_c`` are formed by two outer Galerkin products
+    and can carry a tiny negative round-off eigenvalue on their null space
+    beyond the single-matrix round-off floor that ``torch_sla.amg`` estimates:
+    ``torch_sla.amg`` then emits a warning about an indefinite coarsest level.
+    In ``float64`` that null-space mode is annihilated by ``C Π_c`` so ``ADS``
+    stays symmetric positive definite and converges cleanly; in ``float32``,
+    jumps near ``1e6`` reach single-precision round-off and can lose
+    definiteness.
+
+    *Single precision (``float32``).* On smooth problems (``β = 1``) and
+    moderate coefficient jumps (up to ``1e2`` at degrees 1–2, or ``1e3`` at
+    degree 1 and coarse degree 2), ``ADS`` with ``solver="amg"`` resolves
+    ``float32`` systems cleanly at ``rtol=1e-4`` (true relative residual
+    ``3e-4`` to ``8e-2``). At larger contrasts on finer meshes — e.g. an ``α``
+    or ``β`` jump of ``1e3`` on ``"RT"`` degree 2 at ``h = 0.1``, or ``1e4``
+    at degree 1, ``h = 0.1`` or degree 2, ``h = 0.2`` — ``Cᵀ A C`` reaches
+    single-precision round-off and PCG breaks down or drifts to true relative
+    residuals ``>= 1.0``. Use ``float64`` for large coefficient jumps or high
+    degrees, and pass ``return_info=True`` to inspect
+    ``info["true_residual"]``.
     """
 
     def __init__(self, A, space, *, essential=None, solver="auto", smoother: str = "chebyshev",
