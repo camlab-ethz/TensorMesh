@@ -923,25 +923,19 @@ def test_true_residual_reported_and_drift_warns(family, cls):
     B32.free()
 
 
-# catches: a float32 AMG solve past single-precision dynamic range reporting convergence with O(1) true
-# relative residual without warning when return_info=True
+# catches: a float32 AMG solve whose recursive residual hits a tight tolerance while the true residual stalls
+# orders of magnitude above it reporting convergence silently when return_info=True
 @needs_pyamg
-def test_float32_amg_residual_drift_warns():
+@pytest.mark.parametrize("family, cls", [("N1curl", AMS), ("RT", ADS)])
+def test_float32_amg_residual_drift_warns(family, cls):
     mesh = structured_box((0, 0, 0), (1, 1, 1), cells=3)
-    space = FunctionSpace(mesh, "N1curl", 2)
-    centroids = mesh.points[mesh.elements()].mean(dim=1)
-    n = mesh.entities.n_cell
-    alpha = torch.where(centroids[:, 0] < 0.5, torch.full((n,), 1e4, dtype=DT), torch.ones(n, dtype=DT))
-    beta = torch.ones(n, dtype=DT)
-    K64 = CurlCurlMass.from_spaces({"u": space})(element_data={"alpha": alpha, "beta": beta})
-    A64, _ = Condenser(space.boundary_dofs())(K64, torch.zeros(space.n_dofs, dtype=DT))
-    A32 = SparseMatrix(A64.values.float(), A64.row_indices, A64.col_indices, shape=tuple(A64.shape))
+    space, A = system(mesh, family, 2, 1.0, 1e-2)
+    A32 = SparseMatrix(A.values.float(), A.row_indices, A.col_indices, shape=tuple(A.shape))
     b32 = rhs(A32.shape[0]).float()
-    with warnings.catch_warnings():
-        warnings.filterwarnings("ignore", message="the auxiliary matrix .* is no larger than the round-off")
-        B = AMS(A32, space, essential=True, solver="amg")
+    B = cls(A32, space, essential=True, solver="amg")
     with pytest.warns(UserWarning, match=r"true residual.*exceeds 1000x the tolerance"):
-        x, info = B.solve(b32, rtol=1e-4, maxiter=200, return_info=True)
+        x, info = B.solve(b32, rtol=1e-7, maxiter=200, return_info=True)
     B.free()
-    assert info["converged"]
-    assert info["true_residual"] / float(b32.norm()) > 0.1
+    assert info["converged"] and info["breakdown"] is None
+    assert info["true_residual"] == pytest.approx(float((A32 @ x - b32).norm()), rel=1e-5, abs=1e-7)
+    assert info["true_residual"] > 1000.0 * info["tolerance"]
