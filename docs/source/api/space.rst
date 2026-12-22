@@ -123,11 +123,11 @@ factorization or a callable.
 .. currentmodule:: tensormesh.space
 
 .. autoclass:: tensormesh.space.AMS
-    :members: solve
+    :members: solve, free, freed
     :inherited-members:
 
 .. autoclass:: tensormesh.space.ADS
-    :members: solve
+    :members: solve, free, freed
     :inherited-members:
 
 .. autofunction:: tensormesh.space.auxiliary.amg_solver

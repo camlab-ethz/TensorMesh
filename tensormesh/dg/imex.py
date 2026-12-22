@@ -91,8 +91,8 @@ class ImplicitDiffusion:
         For an unknown ``backend``, and ``"cudss"`` with a CPU law.
     ImportError
         For a torch-sla older than 0.4.2, which has no
-        ``torch_sla.SparseFactorization`` (the rest of :mod:`tensormesh.dg`
-        works with torch-sla 0.4.0).
+        ``torch_sla.SparseFactorization`` (TensorMesh requires
+        ``torch-sla >= 0.5.0``).
 
     Notes
     -----

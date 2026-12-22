@@ -49,10 +49,16 @@ jobs:
         # resolves torch from PyPI's CPU index instead of pulling the
         # multi-GB CUDA build. torch-sla's base install is CPU-compatible;
         # the GPU backends ([cupy] / [cudss]) are not exercised in CI.
+        # Python 3.12 also installs [pyamg] so the PyAMG auxiliary-space
+        # tests run in CI while 3.10/3.11 exercise the no-PyAMG fallback.
         run: |
           python -m pip install --upgrade pip
           pip install torch --index-url https://download.pytorch.org/whl/cpu
-          pip install -e ".[test]"
+          if [ "${{ matrix.python-version }}" = "3.12" ]; then
+            pip install -e ".[pyamg,test]"
+          else
+            pip install -e ".[test]"
+          fi
 
       - name: Run test suite
         # CPU + float64 by convention; the CUDA-only tests carry
