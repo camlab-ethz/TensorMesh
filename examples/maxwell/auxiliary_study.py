@@ -203,8 +203,9 @@ def auxiliary_factory(name, options):
 def run_case(spec, queue):
     """One mesh, degree, case and method in a fresh process; puts the record on the queue."""
     try:
+        import torch_sla
         from tensormesh.space import ADS, AMS
-        from tensormesh.space.auxiliary import _csr, _mv, _pcg
+        from tensormesh.space.auxiliary import _csr, _mv
 
         device = torch.device(spec["device"])
         mesh, space, A, b = system(spec["family"], spec["degree"], spec["h"], spec["case"], spec["cache"], device)
@@ -240,17 +241,11 @@ def run_case(spec, queue):
                           auxiliary=used if isinstance(used, str) else "callable",
                           setup_parts={key: round(value, 4) for key, value in preconditioner.timings.items()})
         elif method == "jacobi":
-            values = A.values.detach()
-            matrix = _csr(values, A.row_indices, A.col_indices, tuple(A.shape))
-            diagonal = torch.zeros(A.shape[0], dtype=values.dtype, device=values.device)
-            on = A.row_indices == A.col_indices
-            diagonal.index_add_(0, A.row_indices[on], values[on])
-            inverse = 1.0 / diagonal
             _sync(device)
             middle = time.perf_counter()
-            out = _pcg(lambda v: _mv(matrix, v), b, lambda r: inverse * r, None, spec["rtol"], 0.0, spec["maxiter"])
-            x = out["x"]
-            record.update(iterations=out["iterations"], converged=out["converged"])
+            x, info = torch_sla.solve(A, b, backend="pytorch", method="cg", preconditioner="jacobi",
+                                      rtol=spec["rtol"], atol=0.0, maxiter=spec["maxiter"], return_info=True)
+            record.update(iterations=info.iter_count, converged=info.converged)
         elif method == "direct":
             factors = A.factorize(matrix_type="spd")
             _sync(device)

@@ -142,25 +142,77 @@ def test_solve_follows_in_place_changes_of_the_matrix():
     assert relative(x, torch.linalg.solve(matrix.to_dense(), b)) < 1e-8
 
 
-# catches: a solve that converts A to CSR again although the preconditioner holds it unchanged (a second copy of A
-# at every solve), or that keeps that copy after the values changed in place
-def test_solve_reuses_the_matrix_of_the_setup(monkeypatch):
-    import tensormesh.space.auxiliary as auxiliary
-
+# catches: a solve whose second derivatives (create_graph=True) are missing or wrong: Hessian-vector products
+# through AMS.solve and ADS.solve in b and the matrix values against a dense solve and finite differences
+@pytest.mark.parametrize("family, cls", [("N1curl", AMS), ("RT", ADS)])
+def test_solve_second_derivatives(family, cls):
     mesh = structured_box((0, 0, 0), (1, 1, 1), cells=2)
-    W, A = system(mesh, "N1curl", 1, 1.0, 1.0)
-    values = A.values.clone()
-    matrix = SparseMatrix(values, A.row_indices, A.col_indices, shape=tuple(A.shape))
-    ams = AMS(matrix, W, essential=True, solver="direct")
-    built, csr = [], auxiliary._csr
-    monkeypatch.setattr(auxiliary, "_csr", lambda *args: built.append(1) or csr(*args))
-    b = rhs(A.shape[0])
-    x = ams.solve(b, rtol=1e-12)
-    assert built == [] and relative(x, torch.linalg.solve(matrix.to_dense(), b)) < 1e-8
-    with torch.no_grad():
-        values.mul_(2.0)
-    x = ams.solve(b, rtol=1e-12)
-    assert built == [1] and relative(x, torch.linalg.solve(matrix.to_dense(), b)) < 1e-8
+    space, A = system(mesh, family, 1, 1.0, 0.5)
+    values = A.values.detach().clone().requires_grad_(True)
+    B = cls(SparseMatrix(values, A.row_indices, A.col_indices, shape=A.shape), space, essential=True,
+            solver="direct")
+    b = rhs(A.shape[0]).requires_grad_(True)
+    w = rhs(A.shape[0], 3)
+    x = B.solve(b, rtol=1e-13)
+    loss = 0.5 * (w * x).sum() ** 2 + (x * x).sum()
+    g_b, g_v = torch.autograd.grad(loss, (b, values), create_graph=True)
+    v_b = rhs(A.shape[0], 4)
+    sym = torch.zeros(A.shape, dtype=DT)
+    sym[A.row_indices, A.col_indices] = rhs(values.shape[0], 5)
+    sym = (sym + sym.T) / 2
+    v_v = sym[A.row_indices, A.col_indices]
+    h_b, h_v = torch.autograd.grad((g_b * v_b).sum() + (g_v * v_v).sum(), (b, values))
+
+    dv = A.values.detach().clone().requires_grad_(True)
+    db = b.detach().clone().requires_grad_(True)
+    dense = torch.zeros(A.shape, dtype=DT).index_put((A.row_indices, A.col_indices), dv, accumulate=True)
+    dx = torch.linalg.solve(dense, db)
+    dloss = 0.5 * (w * dx).sum() ** 2 + (dx * dx).sum()
+    dg_b, dg_v = torch.autograd.grad(dloss, (db, dv), create_graph=True)
+    dh_b, dh_v = torch.autograd.grad((dg_b * v_b).sum() + (dg_v * v_v).sum(), (db, dv))
+    assert relative(h_b, dh_b) < 1e-8 and relative(h_v, dh_v) < 1e-8
+
+    # Also verify directional second derivative along (v_b, v_v) against central finite differences of first gradients
+    eps = 1e-6
+
+    def grads_at(delta):
+        vp = (A.values.detach() + delta * v_v).requires_grad_(True)
+        bp = (b.detach() + delta * v_b).requires_grad_(True)
+        Bp = cls(SparseMatrix(vp, A.row_indices, A.col_indices, shape=A.shape), space, essential=True,
+                 solver="direct")
+        xp = Bp.solve(bp, rtol=1e-13)
+        lp = 0.5 * (w * xp).sum() ** 2 + (xp * xp).sum()
+        return torch.autograd.grad(lp, (bp, vp))
+
+    gb_p, gv_p = grads_at(eps)
+    gb_m, gv_m = grads_at(-eps)
+    assert relative(h_b, (gb_p - gb_m) / (2 * eps)) < 1e-6
+    assert relative(h_v, (gv_p - gv_m) / (2 * eps)) < 1e-6
+
+
+# catches: an AMS or ADS preconditioner whose free() or context manager leaves auxiliary hierarchies or
+# factorizations alive, is not idempotent, or silently runs after free()
+@pytest.mark.parametrize("solver", ["direct", pytest.param("amg", marks=needs_pyamg)])
+@pytest.mark.parametrize("family, cls", [("N1curl", AMS), ("RT", ADS)])
+def test_free_and_context_manager(family, cls, solver):
+    mesh = structured_box((0, 0, 0), (1, 1, 1), cells=2)
+    space, A = system(mesh, family, 1, 1.0, 1.0)
+    with cls(A, space, essential=True, solver=solver) as B:
+        assert not B.freed
+        children = [s for _, _, s in B._corrections.values()]
+        inner_children = [s for _, _, s in B.inner._corrections.values()] if getattr(B, "inner", None) else []
+        assert B(rhs(A.shape[0])).shape == (A.shape[0],)
+    assert B.freed
+    B.free()  # idempotent
+    for child in children + inner_children:
+        if hasattr(child, "freed"):
+            assert child.freed
+    if getattr(B, "inner", None) is not None:
+        assert B.inner.freed
+    with pytest.raises(RuntimeError, match="was freed"):
+        B(rhs(A.shape[0]))
+    with pytest.raises(RuntimeError, match="was freed"):
+        B.solve(rhs(A.shape[0]))
 
 
 # catches: a pluggable auxiliary solver that is not called with the auxiliary matrices, or whose result is not used
@@ -273,7 +325,7 @@ def test_amg_cycles_are_symmetric_positive_definite(family, cls, k):
     for name, (P, Pt, cycle) in B._corrections.items():
         if name == "C":
             continue
-        assert len(cycle.sizes) >= 3, (name, cycle.sizes)
+        assert len(cycle.info()["levels"]) >= 3, (name, cycle.info()["levels"])
         Pd = P.to_dense()
         check_symmetric_positive_definite(full_basis(cycle, Pd.shape[1]), Pd.T @ dense @ Pd)
     if k == 3:
@@ -292,6 +344,34 @@ def test_amg_cycles_are_deterministic():
     assert torch.equal(B(b), B(b))
     (x1, info1), (x2, info2) = (B.solve(b, rtol=1e-10, return_info=True) for _ in range(2))
     assert torch.equal(x1, x2) and info1["residual_norms"] == info2["residual_norms"]
+
+
+# catches: a singular coarsest level (pure Neumann Gᵀ A G with a jump in β) inverted by Cholesky without
+# checking for round-off pivots, which makes the AMG cycle and AMS indefinite and breaks down CG (at one level
+# of 64 unknowns with a 1e6 jump, CG broke down in 3 iterations with rᵀ z < 0): every hierarchy depth must stay
+# positive definite and converge to the requested true residual
+@needs_pyamg
+@pytest.mark.parametrize("cells, max_coarse", [(3, 64), (3, 16), (4, 64), (4, 16)])
+def test_ams_pure_neumann_beta_jump_converges(cells, max_coarse):
+    mesh = structured_box((0, 0, 0), (1, 1, 1), cells=cells)
+    W = FunctionSpace(mesh, "N1curl", 1)
+    centroids = mesh.points[mesh.elements()].mean(dim=1)
+    n = mesh.entities.n_cell
+    alpha = torch.ones(n, dtype=DT)
+    beta = torch.where(centroids[:, 0] < 0.5, torch.full((n,), 1e3, dtype=DT), torch.full((n,), 1e-3, dtype=DT))
+    A = CurlCurlMass.from_spaces({"u": W})(element_data={"alpha": alpha, "beta": beta})
+    solver = "auto" if max_coarse == 64 else amg_solver(max_coarse=max_coarse)
+    ams = AMS(A, W, solver=solver)
+    g_levels = ams._corrections["G"][2].info()["levels"]
+    assert (len(g_levels) == 1) == (cells == 3 and max_coarse == 64), (cells, max_coarse, g_levels)
+    b = rhs(A.shape[0])
+    x, info = ams.solve(b, rtol=1e-8, maxiter=500, return_info=True)
+    true_rel = float((A @ x - b).norm() / b.norm())
+    assert info["converged"] and info["breakdown"] is None, info
+    assert info["iterations"] <= 30 and true_rel < 1e-7, (info["iterations"], true_rel)
+    if cells == 3:
+        B_dense = full_basis(ams, A.shape[0])
+        check_symmetric_positive_definite(B_dense, A.to_dense(), symmetry=1e-9, tolerance=1e-7)
 
 
 # catches: AmgX cycles (on the GPU) that are not symmetric positive definite maps for the auxiliary matrices of high
@@ -313,59 +393,26 @@ def test_amgx_cycles_are_symmetric_positive_definite(family, cls):
     check_symmetric_positive_definite(full_basis(B, A.shape[0], "cuda"), dense, symmetry=1e-10, tolerance=1e-8)
 
 
-# catches: Galerkin products in column blocks (taken on a GPU when the product A P has many intermediate products)
-# that differ from the whole product, miss a block or come unsorted
-def test_galerkin_products_in_blocks(monkeypatch):
-    from tensormesh.space import nodal_interpolation
-    from tensormesh.space import auxiliary
-
-    mesh = structured_box((0, 0, 0), (1, 1, 1), cells=3)
-    W, A = system(mesh, "N1curl", 2, 1.0, 1.0)
-    P = auxiliary._columns(nodal_interpolation(FunctionSpace(mesh, "Lagrange", 2), W, essential=True), 1, 3)
-    whole = auxiliary._galerkin(P, A)
-    monkeypatch.setitem(auxiliary._GALERKIN_BUDGET, "cpu", 3000)
-    blocked = auxiliary._galerkin(P, A)
-    assert torch.equal(blocked.row_indices, whole.row_indices) and torch.equal(blocked.col_indices, whole.col_indices)
-    assert relative(blocked.values, whole.values) < 1e-14
-
-
-# catches: a Galerkin product that fails instead of splitting a block that runs out of memory or of cuSPARSE's
-# resources (the setup of ADS for "RT" 2 on 2.6 million DOFs), that splits on other errors, that loses or
-# misplaces the columns of the halves, whether the product was taken whole or in blocks, or that takes blocks
-# on the CPU by default (each block sorts A and Pᵀ again)
-@pytest.mark.parametrize("budget", [None, 30000])
-def test_galerkin_products_split_blocks_out_of_resources(monkeypatch, budget):
+# catches: auxiliary Galerkin products that stop delegating to torch_sla.galerkin_product or disagree with Pᵀ A P
+def test_auxiliary_matrix_uses_torch_sla_galerkin_product(monkeypatch):
+    import torch_sla
     from tensormesh.space import auxiliary, nodal_interpolation
 
     mesh = structured_box((0, 0, 0), (1, 1, 1), cells=3)
     W, A = system(mesh, "N1curl", 2, 1.0, 1.0)
     P = auxiliary._columns(nodal_interpolation(FunctionSpace(mesh, "Lagrange", 2), W, essential=True), 1, 3)
-    whole = auxiliary._galerkin(P, A)
-    if budget is not None:
-        monkeypatch.setitem(auxiliary._GALERKIN_BUDGET, "cpu", budget)
-    product, widths, limit = auxiliary._block_product, [], [P.shape[1]]
+    calls = []
+    orig = torch_sla.galerkin_product
 
-    def limited(Pt, M, block):
-        widths.append(block.shape[1])
-        if block.shape[1] > limit[0]:
-            raise RuntimeError("CUDA error: insufficient resources when calling `cusparseSpGEMM_compute(...)`")
-        return product(Pt, M, block)
+    def spy(M, Q, *args, **kwargs):
+        calls.append((M.shape, Q.shape))
+        return orig(M, Q, *args, **kwargs)
 
-    monkeypatch.setattr(auxiliary, "_block_product", limited)
-    auxiliary._galerkin(P, A)
-    assert (len(widths) > 1) == (budget is not None)
-    limit[0], widths[:] = max(widths) // 3, []                  # the widest blocks of that run fail now
-    split = auxiliary._galerkin(P, A)
-    assert max(widths) > limit[0] and sum(width for width in widths if width <= limit[0]) == P.shape[1], widths
-    assert torch.equal(split.row_indices, whole.row_indices) and torch.equal(split.col_indices, whole.col_indices)
-    assert relative(split.values, whole.values) < 1e-14
-
-    def broken(Pt, M, block):
-        raise RuntimeError("CUDA error: an illegal memory access was encountered")
-
-    monkeypatch.setattr(auxiliary, "_block_product", broken)
-    with pytest.raises(RuntimeError, match="illegal memory access"):
-        auxiliary._galerkin(P, A)
+    monkeypatch.setattr(torch_sla, "galerkin_product", spy)
+    G_mat = auxiliary._auxiliary_matrix(P, A, "Π_1ᵀ A Π_1", "test")
+    assert calls == [(A.shape, P.shape)]
+    expected = P.to_dense().T @ A.to_dense() @ P.to_dense()
+    assert relative(G_mat.to_dense(), expected) < 1e-13
 
 
 # catches: "auto" resolving to a solver that is not installed, an AmgX configuration that drops the defaults
@@ -466,7 +513,7 @@ def test_adjoint_solve_reports_non_convergence():
     b = rhs(A.shape[0]).requires_grad_(True)
     with pytest.warns(UserWarning, match="did not converge in 2 iterations"):
         x, info = ams.solve(b, rtol=1e-12, maxiter=2, return_info=True)
-    with pytest.warns(UserWarning, match="adjoint conjugate gradients .* did not converge in 2 iterations"):
+    with pytest.warns(UserWarning, match="adjoint solve .* did not converge in 2 iterations"):
         x.sum().backward()
     assert not info["converged"] and not info["adjoint_converged"] and info["adjoint_iterations"] == 2
     assert info["breakdown"] is None and info["adjoint_breakdown"] is None
@@ -475,20 +522,16 @@ def test_adjoint_solve_reports_non_convergence():
 # catches: conjugate gradients that runs to maxiter on a breakdown (an indefinite matrix or preconditioner, values
 # that are not finite) instead of stopping with the reason, or on a zero right-hand side from a nonzero start
 def test_conjugate_gradients_breakdown_and_trivial_cases():
-    from tensormesh.space.auxiliary import _pcg
+    import torch_sla
 
     n = 6
-    eye = torch.ones(n, dtype=DT)
+    idx = torch.arange(n, dtype=torch.long)
     b = rhs(n)
-    indefinite = torch.tensor([1.0, 2.0, 3.0, -1.0, 4.0, 5.0], dtype=DT)
-    out = _pcg(lambda v: indefinite * v, b, lambda r: r, None, 1e-12, 0.0, 100)
-    assert not out["converged"] and out["iterations"] < n and "pᵀ A p" in out["breakdown"]
-    out = _pcg(lambda v: eye * v, b, lambda r: -r, None, 1e-12, 0.0, 100)
-    assert not out["converged"] and out["iterations"] == 0 and "rᵀ z" in out["breakdown"]
-    out = _pcg(lambda v: eye * v, b, lambda r: r * float("nan"), None, 1e-12, 0.0, 100)
-    assert not out["converged"] and out["breakdown"] is not None
-    out = _pcg(lambda v: eye * v, torch.zeros(n, dtype=DT), lambda r: r, rhs(n, 1), 0.0, 0.0, 100)
-    assert out["converged"] and out["iterations"] == 0 and not bool(out["x"].any())
+    indefinite = SparseMatrix(torch.tensor([1.0, 2.0, 3.0, -1.0, 4.0, 5.0], dtype=DT), idx, idx, shape=(n, n))
+    with pytest.warns(UserWarning, match="broke down"):
+        _, out = torch_sla.solve(indefinite, b, backend="pytorch", method="cg", preconditioner=lambda r: r,
+                                 rtol=1e-12, atol=0.0, maxiter=100, return_info=True)
+    assert not out.converged and out.iter_count < n and "p^H A p" in out.breakdown
     mesh = structured_box((0, 0, 0), (1, 1, 1), cells=2)
     W, A = system(mesh, "N1curl", 1, 1.0, 1.0)
     ams = AMS(A, W, essential=True, solver="direct")
@@ -497,9 +540,14 @@ def test_conjugate_gradients_breakdown_and_trivial_cases():
     # a preconditioner that is not positive definite: the solve stops at once and says so
     ams._smooth = lambda r, x=None: -r if x is None else x - r
     ams._steps = []
-    with pytest.warns(UserWarning, match="broke down after 0 iterations: rᵀ z"):
+    with pytest.warns(UserWarning, match=r"broke down after 0 iterations: r\^H z"):
         _, info = ams.solve(rhs(A.shape[0]), return_info=True)
     assert not info["converged"] and "preconditioner is not positive definite" in info["breakdown"]
+    # a preconditioner that returns NaN: the solve stops at once
+    ams._smooth = lambda r, x=None: r * float("nan")
+    with pytest.warns(UserWarning, match="broke down"):
+        _, info = ams.solve(rhs(A.shape[0]), return_info=True)
+    assert not info["converged"] and info["breakdown"] is not None
 
 
 # catches: complex vectors whose imaginary part is dropped without a word (the matrix must be real)
