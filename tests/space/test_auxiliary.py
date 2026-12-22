@@ -459,7 +459,12 @@ def test_amg_cycles_are_deterministic():
     assert B.auxiliary_solver == "amg"
     b = rhs(A.shape[0])
     assert torch.equal(B(b), B(b))
-    (x1, info1), (x2, info2) = (B.solve(b, rtol=1e-10, return_info=True) for _ in range(2))
+    # beta=1e-6 has a float64 true-residual floor of ~1.4e-7 (> 1000 * 1e-10), so rtol=1e-10
+    # legitimately triggers the drift warning on both deterministic solves
+    with pytest.warns(UserWarning, match="true residual"):
+        x1, info1 = B.solve(b, rtol=1e-10, return_info=True)
+    with pytest.warns(UserWarning, match="true residual"):
+        x2, info2 = B.solve(b, rtol=1e-10, return_info=True)
     assert torch.equal(x1, x2) and info1["residual_norms"] == info2["residual_norms"]
 
 
@@ -916,15 +921,98 @@ def test_true_residual_reported_and_drift_warns(family, cls):
     assert info32["converged"]
     assert info32["true_residual"] == pytest.approx(direct32, rel=1e-5, abs=1e-7)
     assert info32["true_residual"] > 1000.0 * info32["tolerance"]
-    # return_info=False does not compute an extra residual product or emit the drift warning
+    # float32 also runs the drift check when return_info=False, leaving primal and gradients bitwise identical
+    A32_a = SparseMatrix(A.values.float().clone().requires_grad_(True), A.row_indices, A.col_indices,
+                         shape=tuple(A.shape))
+    A32_b = SparseMatrix(A.values.float().clone().requires_grad_(True), A.row_indices, A.col_indices,
+                         shape=tuple(A.shape))
+    b32_a = b32.clone().requires_grad_(True)
+    b32_b = b32.clone().requires_grad_(True)
+    B32_a = cls(A32_a, space, essential=True, solver="direct")
+    B32_b = cls(A32_b, space, essential=True, solver="direct")
+    with pytest.warns(UserWarning, match=r"true residual.*exceeds 1000x the tolerance"):
+        x_noinfo = B32_a.solve(b32_a, rtol=1e-7, maxiter=200, return_info=False)
+    with pytest.warns(UserWarning, match=r"true residual.*exceeds 1000x the tolerance"):
+        x_info, _ = B32_b.solve(b32_b, rtol=1e-7, maxiter=200, return_info=True)
+    assert isinstance(x_noinfo, torch.Tensor) and torch.equal(x_noinfo, x_info)
+    gb_a, gv_a = torch.autograd.grad((x_noinfo ** 2).sum(), (b32_a, A32_a.values))
+    gb_b, gv_b = torch.autograd.grad((x_info ** 2).sum(), (b32_b, A32_b.values))
+    assert torch.equal(gb_a, gb_b) and torch.equal(gv_a, gv_b)
+    # Non-converged float32 solve with return_info=False warns about maxiter, NOT false drift
+    with warnings.catch_warnings(record=True) as ws:
+        warnings.simplefilter("always")
+        B32.solve(b32, rtol=1e-7, maxiter=1, return_info=False)
+    assert any("did not converge" in str(w.message) for w in ws)
+    assert not any("true residual" in str(w.message) for w in ws)
+    B32.free(); B32_a.free(); B32_b.free()
+
+    # float64 stays silent (no extra SpMV) when return_info=False even on a tight-rtol ill-conditioned solve
+    space64, A_ill = system(mesh, family, 2, 1.0, 1e-6)
+    b_ill = rhs(A_ill.shape[0])
+    B_ill = cls(A_ill, space64, essential=True, solver="direct")
     with warnings.catch_warnings():
         warnings.filterwarnings("error", message="true residual", category=UserWarning)
-        B32.solve(b32, rtol=1e-7, maxiter=200, return_info=False)
-    B32.free()
+        x_ill = B_ill.solve(b_ill, rtol=1e-10, return_info=False)
+    assert isinstance(x_ill, torch.Tensor)
+    B_ill.free()
+
+
+# catches: loose rtol / dominating atol letting > 10% true relative error pass silently, non-finite
+# true_residual printing 'exceeds 1000x', and poorly defined tol == 0 behaviour
+def test_drift_warning_ceiling_nonfinite_and_zero_tol():
+    import torch_sla
+
+    # 1. Loose rtol=1e-3 and dominating atol on float32 (true_rel ~ 0.21-0.33 < 1000 * tol, yet > 10% of ||b||)
+    mesh = structured_box((0, 0, 0), (1, 1, 1), cells=3)
+    for family, cls in (("N1curl", AMS), ("RT", ADS)):
+        space, A = system(mesh, family, 2, 1.0, 3e-4)
+        A32 = SparseMatrix(A.values.float(), A.row_indices, A.col_indices, shape=tuple(A.shape))
+        b32 = rhs(A32.shape[0]).float()
+        bnorm = float(b32.norm())
+        with warnings.catch_warnings():
+            warnings.filterwarnings("ignore", message="the auxiliary matrix .* is no larger than the round-off")
+            B = cls(A32, space, essential=True, solver="direct")
+        with pytest.warns(UserWarning, match=r"true residual.*exceeds 10% of \|\|b\|\|_2"):
+            x, info = B.solve(b32, rtol=1e-3, maxiter=200, return_info=True)
+        assert info["converged"] and 0.1 < info["true_residual"] / bnorm < 1.0
+        # Also triggers when return_info=False (float32 always checks) and when atol dominates
+        with pytest.warns(UserWarning, match=r"true residual.*exceeds 10% of \|\|b\|\|_2"):
+            B.solve(b32, rtol=0.0, atol=1e-3 * bnorm, maxiter=200, return_info=False)
+        # Explicit very loose tolerance (rtol=0.4) where true_rel (~0.2-0.3) meets tol stays silent
+        with warnings.catch_warnings():
+            warnings.filterwarnings("error", message="true residual", category=UserWarning)
+            _, info_loose = B.solve(b32, rtol=0.4, maxiter=200, return_info=True)
+        assert info_loose["converged"]
+        B.free()
+
+    from tensormesh.space.auxiliary import _warn_if_residual_drifted
+
+    # 2. Non-finite true_residual prints 'is not finite' (not 'exceeds 1000x')
+    for bad in (float("nan"), float("inf")):
+        fake = torch_sla.SolveInfo(iter_count=3, residual=bad, converged=True, residual_norms=[1.0, 1e-9])
+        with pytest.warns(UserWarning, match=r"is not finite") as record:
+            _warn_if_residual_drifted("AMS", fake, b_norm=10.0, tol=1e-7, dtype=torch.float32)
+        assert "exceeds" not in str(record[0].message)
+
+    # 3. tol == 0 semantics: zero RHS stays silent at 0, warns if nonzero; nonzero RHS allows round-off floor
+    ok_zero = torch_sla.SolveInfo(iter_count=0, residual=0.0, converged=True, residual_norms=[0.0])
+    with warnings.catch_warnings():
+        warnings.filterwarnings("error", message="true residual", category=UserWarning)
+        _warn_if_residual_drifted("AMS", ok_zero, b_norm=0.0, tol=0.0, dtype=torch.float64)
+        # Tiny CSR-vs-COO round-off (5 * eps * b_norm) at tol=0 stays silent
+        eps64 = float(torch.finfo(torch.float64).eps)
+        tiny = torch_sla.SolveInfo(iter_count=1, residual=5.0 * eps64 * 10.0, converged=True, residual_norms=[10.0, 0.0])
+        _warn_if_residual_drifted("AMS", tiny, b_norm=10.0, tol=0.0, dtype=torch.float64)
+    bad_zero = torch_sla.SolveInfo(iter_count=1, residual=1e-3, converged=True, residual_norms=[0.0, 0.0])
+    with pytest.warns(UserWarning, match=r"is nonzero at tolerance 0"):
+        _warn_if_residual_drifted("AMS", bad_zero, b_norm=0.0, tol=0.0, dtype=torch.float64)
+    drifted_zero = torch_sla.SolveInfo(iter_count=5, residual=1e-2, converged=True, residual_norms=[10.0, 0.0])
+    with pytest.warns(UserWarning, match=r"zero-tolerance round-off floor"):
+        _warn_if_residual_drifted("AMS", drifted_zero, b_norm=10.0, tol=0.0, dtype=torch.float64)
 
 
 # catches: a float32 AMG solve whose recursive residual hits a tight tolerance while the true residual stalls
-# orders of magnitude above it reporting convergence silently when return_info=True
+# orders of magnitude above it reporting convergence silently (both with and without return_info)
 @needs_pyamg
 @pytest.mark.parametrize("family, cls", [("N1curl", AMS), ("RT", ADS)])
 def test_float32_amg_residual_drift_warns(family, cls):
@@ -935,7 +1023,10 @@ def test_float32_amg_residual_drift_warns(family, cls):
     B = cls(A32, space, essential=True, solver="amg")
     with pytest.warns(UserWarning, match=r"true residual.*exceeds 1000x the tolerance"):
         x, info = B.solve(b32, rtol=1e-7, maxiter=200, return_info=True)
+    with pytest.warns(UserWarning, match=r"true residual.*exceeds 1000x the tolerance"):
+        x_noinfo = B.solve(b32, rtol=1e-7, maxiter=200, return_info=False)
     B.free()
+    assert torch.equal(x, x_noinfo)
     assert info["converged"] and info["breakdown"] is None
     assert info["true_residual"] == pytest.approx(float((A32 @ x - b32).norm()), rel=1e-5, abs=1e-7)
     assert info["true_residual"] > 1000.0 * info["tolerance"]

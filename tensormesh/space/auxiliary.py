@@ -466,9 +466,56 @@ def _solver_factory(solver):
 # ---------------------------------------------------------------------------
 # solve report bridge (dict view over torch_sla.SolveInfo)
 # ---------------------------------------------------------------------------
-# Warn when return_info=True reports convergence yet the true residual exceeds
-# this multiple of the requested tolerance (recursive-residual drift).
+# Warn when a solve reports convergence yet the true residual ||b - A x||_2
+# exceeds min(1000 * tol, max(0.1 * ||b||_2, 2 * tol)) (or 1000 * eps * ||b||_2
+# when tol == 0, or > 0 when tol == ||b||_2 == 0), or is not finite.
 _TRUE_RESIDUAL_WARN_FACTOR = 1000.0
+_TRUE_RESIDUAL_REL_CEILING = 0.1
+
+
+def _true_residual_limit(tol: float, b_norm: float, dtype: torch.dtype):
+    """Return ``(limit, reason)`` above which a converged solve's true residual warns."""
+    if tol == 0.0:
+        if b_norm > 0.0:
+            limit = _TRUE_RESIDUAL_WARN_FACTOR * float(torch.finfo(dtype).eps) * b_norm
+            return limit, f"exceeds the zero-tolerance round-off floor ({limit:.2e})"
+        return 0.0, "is nonzero at tolerance 0"
+    scaled = _TRUE_RESIDUAL_WARN_FACTOR * tol
+    if b_norm > 0.0:
+        ceiling = max(_TRUE_RESIDUAL_REL_CEILING * b_norm, 2.0 * tol)
+        if ceiling < scaled:
+            if ceiling == _TRUE_RESIDUAL_REL_CEILING * b_norm:
+                return ceiling, f"exceeds {100 * _TRUE_RESIDUAL_REL_CEILING:g}% of ||b||_2 ({ceiling:.2e})"
+            return ceiling, f"exceeds 2x the tolerance ({ceiling:.2e})"
+    return scaled, f"exceeds {int(_TRUE_RESIDUAL_WARN_FACTOR)}x the tolerance"
+
+
+def _warn_if_residual_drifted(cls_name: str, sla_info, b_norm: float, tol: float, dtype: torch.dtype) -> None:
+    if not sla_info.converged:
+        return
+    true_res = float(sla_info.residual)
+    rec = sla_info.residual_norms[-1] if sla_info.residual_norms else float("nan")
+    hint = ("consider float64 or a looser tolerance" if dtype == torch.float32
+            else "consider a looser tolerance or rescaling the system")
+    if not math.isfinite(true_res):
+        warnings.warn(
+            f"{cls_name}.solve reported convergence (recursive residual {rec:.2e} < "
+            f"tolerance {tol:.2e}), but the true residual ||b - A x||_2 = {true_res} is not finite; "
+            f"the recursive residual drifted due to {dtype} round-off ({hint})",
+            UserWarning,
+            stacklevel=3,
+        )
+        return
+    limit, reason = _true_residual_limit(tol, b_norm, dtype)
+    if true_res > limit:
+        rel = f" (true relative residual {true_res / b_norm:.2e})" if b_norm > 0.0 else ""
+        warnings.warn(
+            f"{cls_name}.solve reported convergence (recursive residual {rec:.2e} < "
+            f"tolerance {tol:.2e}), but the true residual ||b - A x||_2 = {true_res:.2e}{rel} {reason}; "
+            f"the recursive residual drifted due to {dtype} round-off ({hint})",
+            UserWarning,
+            stacklevel=3,
+        )
 
 
 class _SolveReport(dict):
@@ -719,9 +766,30 @@ class _AuxiliarySpace:
             why the iteration stopped early: a residual that is not finite,
             ``p^H A p <= 0`` or ``r^H z <= 0``); a backward pass adds
             ``adjoint_iterations``, ``adjoint_converged`` and
-            ``adjoint_breakdown``. When ``converged`` is ``True`` but
-            ``true_residual`` exceeds ``1000 * tolerance`` (or is not finite),
-            a ``UserWarning`` is emitted to flag recursive-residual drift.
+            ``adjoint_breakdown``.
+
+        Notes
+        -----
+        *Recursive vs true residual.* PCG's stopping test checks the
+        recursively updated residual ``r_k = r_{k-1} - α_k A p_k``, whereas
+        the direct residual ``||b - A x||_2`` cannot fall below the
+        finite-precision floor ``O(eps * ||A|| * ||x||_2)``. Even a
+        well-converged ``float64`` solve on an ill-conditioned system can
+        therefore finish with ``true_residual`` a few hundred times
+        ``tolerance`` — e.g. ``376x``–``452x`` at ``rtol=1e-8`` on
+        ``"N1curl"`` degree 4 with ``β = 1e-6`` or a ``1e6`` jump
+        (``true_rel = 3.8e-6``–``4.5e-6``), and ``1373x`` at ``rtol=1e-10``
+        on ``"N1curl"`` degree 2 with ``β = 1e-6`` (``||x|| ≈ 1.65e8``,
+        ``true_rel = 1.37e-7``, tighter than direct LU's ``2.95e-7``). When
+        a solve reports ``converged=True`` yet ``true_residual`` is not
+        finite or exceeds ``min(1000 * tol, max(0.1 * ||b||_2, 2 * tol))``
+        (for ``tol == 0``: ``1000 * eps * ||b||_2``, or ``0`` when
+        ``||b||_2 == 0``), a ``UserWarning`` is emitted. This check runs
+        whenever ``return_info=True`` (at no extra cost) and always for
+        ``float32`` solves (including ``return_info=False``); ``float64``
+        solves with ``return_info=False`` run no extra product. When the
+        warning fires, switch to ``float64`` (for ``float32`` inputs),
+        loosen ``rtol`` above ``O(eps * cond(A))``, or rescale the system.
 
         Returns
         -------
@@ -767,6 +835,9 @@ class _AuxiliarySpace:
                            true_residual=0.0, tolerance=float(tolerances["atol"]), breakdown=None)
         x0_t = None if x0 is None else x0.to(dtype=values.dtype, device=values.device)
         adj_rtol = tolerances["rtol"] if tolerances["rtol"] > 0 else tolerances["atol"]
+        # Always verify true_residual on float32 solves (even without return_info) so drifted
+        # single-precision solves never pass silently; keep float64 opt-in via return_info=True.
+        need_info = return_info or (values.dtype == torch.float32)
         # Pin every SolverConfig-scoped option so enclosing torch_sla.SolverConfig scopes
         # cannot alter or break this solve, and silence torch-sla's generic float32 advisory.
         with warnings.catch_warnings():
@@ -784,32 +855,21 @@ class _AuxiliarySpace:
                 x0=x0_t,
                 matrix_type=None,
                 mixed_precision=False,
-                return_info=return_info,
+                return_info=need_info,
                 verbose=False,
                 cudss_options=None,
                 check_residual=None,
                 on_failure="raise",
                 adjoint_rtol=adj_rtol,
             )
-        if not return_info:
+        if not need_info:
             return out
         x, sla_info = out
         b_norm = float(torch.linalg.vector_norm(b_t.detach()))
         tol = max(tolerances["atol"], tolerances["rtol"] * b_norm) if math.isfinite(b_norm) else tolerances["atol"]
-        true_res = float(sla_info.residual)
-        if sla_info.converged and (not math.isfinite(true_res) or true_res > _TRUE_RESIDUAL_WARN_FACTOR * tol):
-            rec = sla_info.residual_norms[-1] if sla_info.residual_norms else float("nan")
-            rel = f" (true relative residual {true_res / b_norm:.2e})" if b_norm > 0 else ""
-            hint = ("consider float64 or a looser tolerance" if values.dtype == torch.float32
-                    else "consider a looser tolerance or rescaling the system")
-            warnings.warn(
-                f"{type(self).__name__}.solve reported convergence (recursive residual {rec:.2e} < "
-                f"tolerance {tol:.2e}), but the true residual ||b - A x||_2 = {true_res:.2e}{rel} exceeds "
-                f"{int(_TRUE_RESIDUAL_WARN_FACTOR)}x the tolerance; the recursive residual drifted due to "
-                f"{values.dtype} round-off ({hint})",
-                UserWarning,
-                stacklevel=2,
-            )
+        _warn_if_residual_drifted(type(self).__name__, sla_info, b_norm, tol, values.dtype)
+        if not return_info:
+            return x
         return x, _SolveReport(sla_info, tol)
 
     def _check_matrix(self, A, space, family, name):
@@ -894,6 +954,18 @@ class AMS(_AuxiliarySpace):
 
     Notes
     -----
+    *Double precision (``float64``) residual floor.* PCG stops on its
+    recursively updated residual, while the direct residual ``||b - A x||_2``
+    cannot drop below ``O(eps * ||A|| * ||x||_2)``. On ill-conditioned
+    ``float64`` systems a well-converged solve can therefore have
+    ``true_residual`` a few hundred times ``tolerance`` — e.g. ``376x``–``452x``
+    at ``rtol=1e-8`` on ``"N1curl"`` degree 4 with ``β = 1e-6`` or a ``1e6``
+    jump (``true_rel = 3.8e-6``–``4.5e-6``), and ``1373x`` at ``rtol=1e-10``
+    on degree 2 with ``β = 1e-6`` (``true_rel = 1.37e-7`` vs ``2.95e-7`` for
+    direct LU). Use a tolerance above ``O(eps * cond(A))`` (such as the
+    default ``rtol=1e-8``), rescale the system, or inspect
+    ``info["true_residual"]``.
+
     *Single precision (``float32``).* On smooth problems (``β = 1``) and
     moderate coefficient jumps (up to ``1e2`` at degrees 1–3, or ``1e3`` at
     degree 1 and coarse degree 2), ``AMS`` with ``solver="amg"`` resolves
@@ -905,9 +977,9 @@ class AMS(_AuxiliarySpace):
     product ``Gᵀ A G`` emits its round-off warning (with up to ~10%
     non-symmetric round-off), and PCG's recursively updated residual can reach
     ``rtol`` while the true relative residual ``||b - A x||_2 / ||b||_2``
-    drifts to ``0.3``–``6.4``. Use ``float64`` for large coefficient jumps or
-    high degrees, and pass ``return_info=True`` to inspect
-    ``info["true_residual"]``.
+    drifts to ``0.3``–``6.4``. ``AMS.solve`` checks ``||b - A x||_2`` on
+    every ``float32`` solve (even without ``return_info=True``) and warns on
+    large drift; use ``float64`` for large coefficient jumps or high degrees.
 
     Examples
     --------
@@ -1026,6 +1098,14 @@ class ADS(_AuxiliarySpace):
     jumps near ``1e6`` reach single-precision round-off and can lose
     definiteness.
 
+    *Double precision (``float64``) residual floor.* As in :class:`AMS`, PCG
+    stops on its recurrence residual while ``||b - A x||_2`` is floored by
+    ``O(eps * ||A|| * ||x||_2)``: on ``"RT"`` degree 2 with ``1e6`` jumps in
+    ``float64``, ``true_residual`` reaches ``19x``–``64x`` ``tolerance`` at
+    ``rtol=1e-8`` (``true_rel = 1.9e-7``–``6.4e-7``) and ``2.1e5x`` at
+    ``rtol=1e-12``. Keep ``rtol`` above ``O(eps * cond(A))``, rescale the
+    system, or inspect ``info["true_residual"]``.
+
     *Single precision (``float32``).* On smooth problems (``β = 1``) and
     moderate coefficient jumps (up to ``1e2`` at degrees 1–2, or ``1e3`` at
     degree 1 and coarse degree 2), ``ADS`` with ``solver="amg"`` resolves
@@ -1034,9 +1114,9 @@ class ADS(_AuxiliarySpace):
     or ``β`` jump of ``1e3`` on ``"RT"`` degree 2 at ``h = 0.1``, or ``1e4``
     at degree 1, ``h = 0.1`` or degree 2, ``h = 0.2`` — ``Cᵀ A C`` reaches
     single-precision round-off and PCG breaks down or drifts to true relative
-    residuals ``>= 1.0``. Use ``float64`` for large coefficient jumps or high
-    degrees, and pass ``return_info=True`` to inspect
-    ``info["true_residual"]``.
+    residuals ``>= 1.0``. ``ADS.solve`` checks ``||b - A x||_2`` on every
+    ``float32`` solve (even without ``return_info=True``) and warns on large
+    drift; use ``float64`` for large coefficient jumps or high degrees.
     """
 
     def __init__(self, A, space, *, essential=None, solver="auto", smoother: str = "chebyshev",
