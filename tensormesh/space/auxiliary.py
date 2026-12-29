@@ -159,7 +159,7 @@ def _load_amgx_config():
     raise ImportError(
         f"tensormesh.space.auxiliary (AMS, ADS) requires torch-sla >= 0.5.0 "
         f"(missing {missing}); found torch-sla {version}. "
-        f'Upgrade with: pip install "torch-sla>=0.5.0"'
+        f'Upgrade with: pip install "torch-sla>=0.5.2"'
     ) from cause
 
 
