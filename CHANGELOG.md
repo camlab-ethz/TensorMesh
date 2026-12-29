@@ -45,6 +45,7 @@ upgrading.
 
 ### Changed
 
+- **Breaking:** torch-sla ≥ 0.5.2 is required (was ≥ 0.5.0 on `dev`, ≥ 0.4.0 in 0.3.0), also by the `cudss`, `pyamg` and `gpu` extras and by `requirements.txt`, picking up fixes in 0.5.1 (sign of `det()` for real matrices; first derivatives of complex sparse products) and 0.5.2 (avoiding per-call CSR rebuilds in CG, which `AMS`/`ADS` solves hit). ([#141])
 - `AMS.solve` and `ADS.solve` in `tensormesh.space` (experimental) now always check the direct residual `||b - A x||_2` on `float32` solves (including when `return_info=False`, emitting a `UserWarning` on large recursive-residual drift at the cost of one post-solve matrix-vector product; `float64` solves with `return_info=False` stay zero-overhead), cap the drift-warning threshold at `min(1000 * tol, max(0.1 * ||b||_2, 2 * tol))` (with explicit handling for `tol == 0` and non-finite residuals), and document the `float64` recurrence-vs-true residual floor in `solve`, `AMS` and `ADS`. ([#140])
 - `AMS.solve` and `ADS.solve` in `tensormesh.space` (experimental) now include `true_residual` (`||b - A x||_2`, computed directly by `torch_sla.solve` at no extra cost) in the dict returned when `return_info=True`, and emit a `UserWarning` when a solve reports convergence yet `true_residual` exceeds `1000 * tolerance` (or is not finite), catching recursive-residual drift in ill-conditioned `float32` solves. Existing return values and `info` keys are unchanged, and `AMS` / `ADS` docstrings now document `float32` resolution limits. ([#139])
 - **Breaking:** torch-sla ≥ 0.5.0 is required (was ≥ 0.4.0), also by the `cudss`, `pyamg` and `gpu` extras and by `requirements.txt`. ([#138])
@@ -261,3 +262,4 @@ First public release, as `tensormesh-fem` on PyPI (import name `tensormesh`).
 [#138]: https://github.com/camlab-ethz/TensorMesh/pull/138
 [#139]: https://github.com/camlab-ethz/TensorMesh/pull/139
 [#140]: https://github.com/camlab-ethz/TensorMesh/pull/140
+[#141]: https://github.com/camlab-ethz/TensorMesh/pull/141

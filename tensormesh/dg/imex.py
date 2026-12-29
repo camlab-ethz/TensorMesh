@@ -92,7 +92,7 @@ class ImplicitDiffusion:
     ImportError
         For a torch-sla older than 0.4.2, which has no
         ``torch_sla.SparseFactorization`` (TensorMesh requires
-        ``torch-sla >= 0.5.0``).
+        ``torch-sla >= 0.5.2``).
 
     Notes
     -----

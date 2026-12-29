@@ -2,7 +2,7 @@ tqdm
 numpy
 scipy
 torch>=2.0.0
-torch-sla>=0.5.0
+torch-sla>=0.5.2
 meshio
 matplotlib
 toml

@@ -33,7 +33,7 @@ from tensormesh.space import FunctionSpace
 
 DT = torch.float64
 SCHEMES = [ARS222, ARS232, ARK324L2SA]
-#: ImplicitDiffusion factorises with torch_sla.SparseFactorization (added in torch-sla 0.4.2; floor is >= 0.5.0)
+#: ImplicitDiffusion factorises with torch_sla.SparseFactorization (added in torch-sla 0.4.2; floor is >= 0.5.2)
 needs_factorization = pytest.mark.skipif(not hasattr(torch_sla, "SparseFactorization"),
                                          reason="ImplicitDiffusion needs torch-sla 0.4.2 or later")
 A_VELOCITY = torch.tensor([1.0, 0.5], dtype=DT)

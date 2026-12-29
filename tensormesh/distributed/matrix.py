@@ -57,7 +57,7 @@ try:
 except ImportError as e:
     raise ImportError(
         "torch-sla with DSparseTensor support is required.\n"
-        "Install with: pip install torch-sla>=0.5.0"
+        "Install with: pip install torch-sla>=0.5.2"
     ) from e
 
 try:
