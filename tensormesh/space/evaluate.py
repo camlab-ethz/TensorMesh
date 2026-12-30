@@ -15,6 +15,7 @@ table row, in both directions.
 **Experimental:** the interface may still change.
 """
 import numbers
+import weakref
 from typing import Dict, List, Optional, Sequence, Tuple
 
 import torch
@@ -43,7 +44,7 @@ def _drop_after_load(module, incompatible_keys):
         if not points.is_contiguous():
             with torch.inference_mode(points.is_inference()):
                 points = module._buffers["points"] = points.contiguous()
-        module._points_version = _version_counter(points)
+        module._record_points()
 
 
 class EvaluatorBase(nn.Module):
@@ -60,13 +61,18 @@ class EvaluatorBase(nn.Module):
       tables cached on the space; :meth:`_working` derives copies of them in
       the current dtype and on the current device, never buffers.
     * Geometry is cached with :meth:`_store` and read back through
-      :meth:`_is_cached`. Nothing is cached while the points require grad
+      :meth:`_is_cached`, for the points tensor it was computed from: the
+      cache records that tensor (by weak reference) and its version counter,
+      and is served only for the same tensor, not modified in place since.
+      Nothing is cached while the points require grad
       with grad mode on (every call then builds its own graph, the rule of
       :class:`~tensormesh.Transformation`, #68), nor for points whose
       in-place modifications cannot be tracked (inference tensors); under
       :func:`torch.inference_mode` the cache is read but not written. The cache
       is dropped by :meth:`update_points` with other points, after an
-      in-place modification of the points, and by every cast or move of the
+      in-place modification of the points, when the points buffer is replaced
+      by another tensor in another way (an assignment to ``points``,
+      :func:`torch.func.functional_call`), and by every cast or move of the
       module (``.float()``, ``.double()``, ``.to(...)``, ``.cuda()``, …),
       which also drops the working tables: derived state is recomputed from
       the cast points, never converted. ``load_state_dict`` drops the cache
@@ -82,6 +88,9 @@ class EvaluatorBase(nn.Module):
     """
 
     _GEOMETRY_BUFFERS: Tuple[str, ...] = ()
+    #: the points tensor the cached geometry belongs to, by weak reference (``None``: nothing recorded; a class
+    #: default, so that an evaluator pickled without it loads)
+    _points_ref: Optional[weakref.ref] = None
 
     def __init__(self, space, quadrature_order: int):
         super().__init__()
@@ -137,9 +146,9 @@ class EvaluatorBase(nn.Module):
                 points = points.to(held.device)
             points = points.contiguous()
         version = _version_counter(points)
-        unchanged = (version is not None and points is held and version == self._points_version)
+        unchanged = (version is not None and points is held and self._owns_cache())
         self.register_buffer("points", points)
-        self._points_version = version
+        self._record_points()
         if not unchanged:
             self._drop_geometry()
 
@@ -178,7 +187,7 @@ class EvaluatorBase(nn.Module):
         if points is not None and not points.is_contiguous():
             with torch.inference_mode(points.is_inference()):
                 self._buffers["points"] = points.contiguous()
-        self._points_version = _version_counter(self.points) if points is not None else None
+        self._record_points()
         return module
 
     def __getstate__(self):
@@ -192,6 +201,7 @@ class EvaluatorBase(nn.Module):
                                           if name not in self._GEOMETRY_BUFFERS)
         state["_work"] = {}
         state["_points_version"] = None
+        state["_points_ref"] = None                              # weak references do not pickle
         return state
 
     # ------------------------------------------------------------------ #
@@ -208,13 +218,30 @@ class EvaluatorBase(nn.Module):
             return False
         return _version_counter(self.points) is not None
 
+    def _owns_cache(self) -> bool:
+        """Whether the cached geometry belongs to the points buffer: the tensor recorded, not modified in place since.
+
+        Another tensor in the buffer (put there by ``torch.func.functional_call``
+        or an assignment, whose version counter can equal the recorded one)
+        does not own it.
+        """
+        points = self._buffers.get("points")
+        ref = self._points_ref
+        return (points is not None and ref is not None and ref() is points
+                and _version_counter(points) == self._points_version)
+
+    def _record_points(self) -> None:
+        """Record the points buffer (by weak reference) and its version counter: the geometry cached next is theirs."""
+        points = self._buffers.get("points")
+        self._points_ref = None if points is None else weakref.ref(points)
+        self._points_version = None if points is None else _version_counter(points)
+
     def _is_cached(self, name: str) -> bool:
         if name not in self._buffers or not self._caching():
             return False
-        version = _version_counter(self.points)
-        if version != self._points_version:                     # modified in place since
+        if not self._owns_cache():                     # other points, or modified in place since
             self._drop_geometry()
-            self._points_version = version
+            self._record_points()
             return False
         return True
 
@@ -226,10 +253,9 @@ class EvaluatorBase(nn.Module):
         """
         if not self._caching() or torch.is_inference_mode_enabled():
             return
-        version = _version_counter(self.points)
-        if version != self._points_version:
+        if not self._owns_cache():
             self._drop_geometry()
-            self._points_version = version
+            self._record_points()
         self.register_buffer(name, value, persistent=False)
 
     def _working(self) -> Dict[str, torch.Tensor]:

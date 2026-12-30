@@ -620,6 +620,49 @@ def test_non_contiguous_mesh_points_give_a_contiguous_copy_without_alias(kind, n
               torch.randn(V.n_dofs, generator=gen, dtype=DT), "after in-place changes of the copy")
 
 
+class _Run(torch.nn.Module):
+    """A module holding an evaluator whose forward runs a function: what torch.func.functional_call calls."""
+
+    def __init__(self, obj):
+        super().__init__()
+        self.obj = obj
+
+    def forward(self, fn):
+        return fn()
+
+
+# catches: cached geometry served for another tensor in the points buffer whose version counter
+# equals the recorded one (a cache keyed on the version counter alone) -- torch.func.functional_call
+# swaps the buffer for other points, a new tensor at the version of the points held, and back:
+# inside the call the geometry cached before must not be served, and after it the geometry computed
+# inside the call must not be served for the points held again (also when nothing was cached
+# before the call). Checked for both evaluators.
+@pytest.mark.parametrize("cached_before", [True, False])
+@pytest.mark.parametrize("kind", ["trace", "cell"])
+@pytest.mark.parametrize("name, family", [("small-tri6c", "N1curl"), ("small-tet10c", "RT"), ("small-tet", "Lagrange")])
+def test_a_points_buffer_swapped_by_functional_call_gets_its_own_geometry(cached_before, kind, name, family):
+    if kind == "trace":
+        R.require_trace()
+    mesh, V = fresh_space(name, family, 1)
+    facets = shuffled(mesh.entities.interior_facets, seed=440)
+    gen = torch.Generator().manual_seed(441)
+    u = torch.randn(V.n_dofs, generator=gen, dtype=DT)
+    obj = build(kind, V, facets)
+    held = R.points_buffer(obj, mesh)
+    other = held.detach() + 0.01 * torch.randn(held.shape, generator=gen, dtype=DT)
+    with torch.no_grad():
+        while other._version < held._version:
+            other.add_(0.0)
+    assert other._version == held._version, "control: the swapped tensor has the version of the points held"
+    what = "cached before the call" if cached_before else "nothing cached before the call"
+    if cached_before:
+        touch_any(kind, obj, V, u)
+    torch.func.functional_call(_Run(obj), {"obj.points": other}, (
+        lambda: check_any(kind, obj, V, mesh, family, 1, facets, u, "inside functional_call, %s" % what),))
+    assert R.points_buffer(obj, mesh) is held, "control: functional_call puts the points held back"
+    check_any(kind, obj, V, mesh, family, 1, facets, u, "after functional_call, %s" % what)
+
+
 # ======================================================================================
 # partial basis requests, the sharing rule
 # ======================================================================================
