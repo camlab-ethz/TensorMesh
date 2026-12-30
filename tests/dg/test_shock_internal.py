@@ -18,8 +18,8 @@
   ``lifted_gradient`` computes no context; ``time_step`` with ``ν + ε̃``. A call in another autograd mode (a context
   that computes under no_grad or inference_mode, ``time_step`` inside a residual) keeps the gradients of the call.
 * ``ArtificialViscosity`` as a module (parameter rules, read-only sensor, sweeps, ``state_dict``, ``assign=True``,
-  copies, sharing, casts, inference mode) and the law's attribute (validation, failed assignments, ``p = 0``, a law
-  without a wave speed, an empty mesh).
+  copies, sharing, casts, inference mode) and the law's attribute (validation, failed assignments, ``p = 0``, the
+  warning for a cell rule below ``2p``, a law without a wave speed, an empty mesh).
 * Derivatives against central differences (strength at zero, threshold offset, width, points) and finite second
   derivatives at a gas at rest and at a zero advection velocity.
 * Precision: a float32 velocity parameter on a float64 law (``τ`` of float32); a named indicator that returns
@@ -866,6 +866,51 @@ def test_law_attribute():
     for method in ("sensor", "viscosity"):
         with pytest.raises(ValueError, match="no shock capturing"):
             getattr(law, method)(u)
+
+
+def _shock_warnings(caught):
+    return [w for w in caught if issubclass(w.category, UserWarning) and "sensor of shock capturing" in str(w.message)]
+
+
+# catches: shock capturing set without a warning on a law whose cell rule (the rule of the sensor) is not exact for
+# degree 2p, so that the modal coefficients of the indicator are not exact: at p = 1 with quadrature_order = 1 the top
+# modes vanish at the centroid and the sensor does not see a jump in the cells; at p = 2 with quadrature_order = 1 a
+# linear state, whose top modes are zero, gets viscosity in every cell. Built with such an order (also 2p - 1) and
+# assigned to such a law, at the caller's line; the default and orders >= 2p do not warn
+def test_a_cell_rule_below_2p_warns():
+    V1 = FunctionSpace(_mesh(2, n=4, seed=23), "DG", 1)
+    V2 = FunctionSpace(V1.mesh, "DG", 2)
+    a = [0.6, -0.3]
+
+    def advection(V, order, av=True):
+        return LinearAdvection.from_space(V, a, inflow=1.0, quadrature_order=order,
+                                          shock_capturing=ArtificialViscosity(sensor=0) if av else None)
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        exact = [advection(V1, None), advection(V1, 2), advection(V2, None), advection(V2, 4), advection(V2, 5)]
+        plain = advection(V1, 1, av=False)                              # no shock capturing: nothing to warn about
+    assert not _shock_warnings(caught), [str(w.message) for w in caught]
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        low1 = advection(V1, 1)
+        plain.shock_capturing = ArtificialViscosity(sensor=0)
+        low2 = [advection(V2, order) for order in (1, 2, 3)]
+    found = _shock_warnings(caught)
+    assert len(found) == 5, [str(w.message) for w in caught]
+    assert [w.filename for w in found] == [__file__] * 5                                  # the caller's line
+    for w, p, order in zip(found, (1, 1, 2, 2, 2), (1, 1, 1, 2, 3)):
+        assert "2p = %d" % (2 * p) in str(w.message) and "quadrature_order = %d" % order in str(w.message)
+    assert plain.shock_capturing is not None                                              # a warning, not a refusal
+    # what the warning is about (controls)
+    jump = exact[0].project(lambda x: (1.0 + (x[..., 0] > 0.47).to(x.dtype))[..., None])
+    r_min = math.log10(shock_module.sensor_constants(DT)[1])
+    assert float(exact[0].sensor(jump).max()) > -2.0, "control: the exact sensor sees the jump"
+    _close(low1.sensor(jump), torch.full((V1.mesh.entities.n_cell,), r_min), 1e-12)        # blind to it
+    assert float(low1.viscosity(jump).abs().max()) == 0.0 < float(exact[0].viscosity(jump).max())
+    linear = exact[2].project(lambda x: (1.0 + 0.5 * x[..., 0] + 0.3 * x[..., 1])[..., None])
+    _close(exact[2].sensor(linear), torch.full((V2.mesh.entities.n_cell,), r_min), 1e-12)   # no top modes
+    assert float(exact[2].viscosity(linear).abs().max()) == 0.0
+    assert bool((low2[0].viscosity(linear) > 0).all()), "control: the one-point rule puts viscosity everywhere"
 
 
 class _NoSpeed(ConservationLaw):
