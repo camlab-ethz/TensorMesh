@@ -3,7 +3,7 @@ from collections import OrderedDict
 
 import torch
 import torch_sla
-from torch_sla import SparseTensor
+from torch_sla import SparseFactorization, SparseTensor
 
 from ..sparse import SparseMatrix
 from ..space.evaluate import EvaluatorBase, _version_counter
@@ -89,10 +89,6 @@ class ImplicitDiffusion:
         with a diffusive operator that depends on the time.
     ValueError
         For an unknown ``backend``, and ``"cudss"`` with a CPU law.
-    ImportError
-        For a torch-sla older than 0.4.2, which has no
-        ``torch_sla.SparseFactorization`` (TensorMesh requires
-        ``torch-sla >= 0.5.2``).
 
     Notes
     -----
@@ -182,7 +178,6 @@ class ImplicitDiffusion:
                                       "implicit solve is not implemented")
         if backend == "cudss" and law.device.type != "cuda":
             raise ValueError(f"backend='cudss' needs a law on CUDA, got one on {law.device}")
-        _sparse_factorization()
         self.law = law
         self.backend = backend
         self.cache_size = cache_size
@@ -293,7 +288,7 @@ class ImplicitDiffusion:
         if host:
             values, row, col = values.cpu(), self._row_cpu, self._col_cpu
         matrix = SparseTensor(values, row, col, (self._size, self._size))
-        factorization = _sparse_factorization()(matrix, matrix_type="general", backend=backend)
+        factorization = SparseFactorization(matrix, matrix_type="general", backend=backend)
         if cached:                                       # replaces one without gradients
             self._factorizations[value] = (factorization, bool(values.requires_grad))
             self._factorizations.move_to_end(value)
@@ -375,15 +370,6 @@ class ImplicitDiffusion:
                     f"{t:.4g} it differs from the one assembled at t = 0 by {error:.3g} relative to {scale:.3g}); an "
                     f"operator that changes with the time needs a new assembly and factorisation per stage time, "
                     f"which is not implemented (boundary data that depend on the time are supported)")
-
-
-def _sparse_factorization():
-    """``torch_sla.SparseFactorization`` (torch-sla 0.4.2 and later), or :class:`ImportError`."""
-    factorization = getattr(torch_sla, "SparseFactorization", None)
-    if factorization is None:
-        raise ImportError(f"ImplicitDiffusion needs torch-sla 0.4.2 or later (torch_sla.SparseFactorization); found "
-                          f"torch-sla {getattr(torch_sla, '__version__', 'of an unknown version')}")
-    return factorization
 
 
 def _distance_two_colouring(closed):

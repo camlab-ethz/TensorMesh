@@ -22,7 +22,6 @@ import meshio
 import numpy as np
 import pytest
 import torch
-import torch_sla
 
 from tensormesh import Mesh
 from tensormesh.dg import (AdmissibilityCheck, ArtificialViscosity, CompressibleEuler, CompressibleNavierStokes,
@@ -33,9 +32,6 @@ from tensormesh.space import FunctionSpace
 
 DT = torch.float64
 SCHEMES = [ARS222, ARS232, ARK324L2SA]
-#: ImplicitDiffusion factorises with torch_sla.SparseFactorization (added in torch-sla 0.4.2; floor is >= 0.5.2)
-needs_factorization = pytest.mark.skipif(not hasattr(torch_sla, "SparseFactorization"),
-                                         reason="ImplicitDiffusion needs torch-sla 0.4.2 or later")
 A_VELOCITY = torch.tensor([1.0, 0.5], dtype=DT)
 K_WAVE = 2 * math.pi * torch.tensor([1.0, 1.0], dtype=DT)
 
@@ -198,7 +194,6 @@ def test_convective_time_step():
 # the wrong block layout (rows and columns of the components), a mass matrix off its blocks
 @pytest.mark.parametrize("name, degree", [("periodic", 1), ("periodic", 3), ("dirichlet", 2), ("tri6c", 2),
                                           ("tet", 2), ("hand3c", 1)])
-@needs_factorization
 def test_assembled_operator(name, degree):
     if name == "periodic":
         law = advection(box(5, True), degree)
@@ -220,7 +215,6 @@ def test_assembled_operator(name, degree):
 
 # catches: a solve that does not solve the stage equation (the boundary data at the wrong time, h applied twice),
 # batches mixed up, h = 0 not returning r, a factorisation per call instead of per step size, a cache that grows
-@needs_factorization
 def test_solve_and_factorisations():
     law = advection(box(4, False), 2, dirichlet=True)
     implicit = ImplicitDiffusion(law, cache_size=2)
@@ -243,7 +237,6 @@ def test_solve_and_factorisations():
 
 # catches: laws whose diffusive terms are not linear accepted (a wrong operator, a wrong solve), a stale operator used
 # after the law changed, wrong arguments accepted
-@needs_factorization
 def test_errors():
     law, _ = scalar(None, True)
     with pytest.raises(NotImplementedError, match="no viscous terms"):
@@ -306,7 +299,6 @@ def warm_up_gradient(warm_up, device="cpu", backend="auto"):
 # a validation run) reused by a differentiated solve at the same step size, which silently drops the derivative in
 # the values of M - h A (35 % off in the diffusion coefficient on 3 x 3 cells); in the other order, a no_grad step
 # with the factorisation that carries gradients that differs, records a graph or adds a second factorisation
-@needs_factorization
 @pytest.mark.parametrize("warm_up", [torch.no_grad, torch.inference_mode])
 def test_factorisations_without_gradients(warm_up):
     reference, u, after, implicit = warm_up_gradient(None)
@@ -320,7 +312,6 @@ def test_factorisations_without_gradients(warm_up):
 
 # catches: an operator that depends on the time accepted and then solved with A(0) at every stage time (boundary data
 # that depend on the time are fine: they are evaluated at the stage time)
-@needs_factorization
 def test_an_operator_that_depends_on_the_time():
     class Ramp(LinearAdvection):
         def viscous_flux(self, u, grad_u, x, t):
@@ -337,7 +328,6 @@ def test_an_operator_that_depends_on_the_time():
 
 # catches: a parameter in a submodule of a law (a learned coefficient) changed in place without the solve noticing,
 # and accessors of the operator that return it after the law changed, unlike solve
-@needs_factorization
 def test_changes_in_submodules_and_the_accessors():
     class Learned(LinearAdvection):
         def __init__(self, *args, **kwargs):
@@ -365,7 +355,6 @@ def test_changes_in_submodules_and_the_accessors():
 
 # catches: torch.func transforms that fail inside the factorisation with an opaque storage error (or that would
 # return values without the solve) instead of a clear refusal
-@needs_factorization
 @pytest.mark.filterwarnings("ignore:`torch.jit.script` is deprecated")   # torch's jvp decompositions (any category)
 def test_torch_func_is_refused():
     law = advection(box(3, False), 2, nu=0.1)
@@ -378,15 +367,6 @@ def test_torch_func_is_refused():
             transform()
 
 
-# catches: a torch-sla without SparseFactorization (older than 0.4.2) breaking the
-# import of tensormesh.dg or failing late, instead of a clear error at construction
-def test_a_torch_sla_without_factorizations(monkeypatch):
-    law, u = scalar(0.1, False)
-    monkeypatch.delattr(torch_sla, "SparseFactorization", raising=False)
-    with pytest.raises(ImportError, match="0.4.2"):
-        ImplicitDiffusion(law)
-    assert float(law.convective_time_step(u)) > 0 and law.diffusive_rhs(u).shape == u.shape
-
 # ======================================================================================
 # IMEX steps
 # ======================================================================================
@@ -396,7 +376,6 @@ def test_a_torch_sla_without_factorizations(monkeypatch):
 # hold; for steps 4 to 16 times above it ARS222 keeps 2.0, ARS232 reaches 1.75 to 1.94 and ARK324L2SA 2.61 to 2.77
 # (the stage order: order reduction in the stiff regime, also without boundaries)
 @pytest.mark.parametrize("scheme", SCHEMES)
-@needs_factorization
 def test_temporal_orders(scheme):
     nu = 0.05
     law = advection(box(4, True), 2, nu=nu)
@@ -424,7 +403,6 @@ def test_temporal_orders(scheme):
 # catches: a solve or a split that does not conserve: the integral of the state on a periodic mesh moves beyond the
 # round-off of the direct solve
 @pytest.mark.parametrize("scheme", SCHEMES)
-@needs_factorization
 def test_conservation(scheme):
     law = advection(box(6, True), 3, nu=0.02)
     implicit = ImplicitDiffusion(law)
@@ -439,7 +417,6 @@ def test_conservation(scheme):
 # catches: an implicit treatment that is not stable at steps far above the explicit diffusive limit (the explicit
 # scheme blows up there), or that is stable but inaccurate (the error against the exact wave grows)
 @pytest.mark.parametrize("scheme", [ARS232, ARK324L2SA])
-@needs_factorization
 def test_steps_far_above_the_diffusive_limit(scheme):
     nu = 0.05
     law = advection(box(8, True), 3, nu=nu)
@@ -462,7 +439,6 @@ def test_steps_far_above_the_diffusive_limit(scheme):
 # catches: derivatives that do not go through the solves (the adjoint), through the operator's dependence on the
 # diffusion, through the boundary data at the stage times, or through the step size
 @pytest.mark.parametrize("scheme", [ARS232, ARK324L2SA])
-@needs_factorization
 def test_derivatives_against_finite_differences(scheme):
     mesh = box(3, False)
     V = FunctionSpace(mesh, "DG", 2)
@@ -488,7 +464,6 @@ def test_derivatives_against_finite_differences(scheme):
 
 
 # catches: a float32 law whose factorisation or solve falls back to float64 (dtype errors) or loses the step
-@needs_factorization
 def test_float32():
     law = advection(box(4, True), 2).to(torch.float32)
     implicit = ImplicitDiffusion(law)
@@ -596,7 +571,6 @@ def step_radius(law, stepper, dt):
 # real part 2.6e4) a step of time_step amplifies (by about 94: the growth of the semi-discrete system and more) and a
 # step of 100 time_step damps (0.19): the L-stable scheme hides the unstable mode rather than curing it. The
 # distortion warning of the law stays.
-@needs_factorization
 def test_distorted_cells():
     with pytest.warns(RuntimeWarning, match="distort"):
         law_a = LinearAdvection.from_space(FunctionSpace(one_cell(lambda r, s: (r + 0.85 * r * (1 - r - s), s)),
@@ -626,7 +600,6 @@ def test_distorted_cells():
 # ======================================================================================
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="needs a CUDA device")
 @pytest.mark.parametrize("backend", ["auto", "scipy"])
-@needs_factorization
 def test_cuda(backend):
     law = advection(box(4, False), 2, dirichlet=True)
     u0 = law.project(wave(0.05))
@@ -648,7 +621,6 @@ def test_cuda(backend):
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="needs a CUDA device")
 @pytest.mark.parametrize("backend", ["auto", "scipy"])
 @pytest.mark.parametrize("warm_up", [torch.no_grad, torch.inference_mode])
-@needs_factorization
 def test_cuda_factorisations_without_gradients(backend, warm_up):
     reference, u, after, implicit = warm_up_gradient(None, "cuda", backend)
     g, v, _, warmed = warm_up_gradient(warm_up, "cuda", backend)

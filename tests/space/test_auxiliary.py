@@ -313,25 +313,6 @@ def test_solve_isolated_from_solver_config(family, cls, capsys):
     assert capsys.readouterr().out == ""
 
 
-# catches: importing tensormesh.space.auxiliary with torch-sla < 0.5.0 failing with an obscure
-# ModuleNotFoundError instead of a clear ImportError naming torch-sla >= 0.5.0 and the installed version
-def test_old_torch_sla_raises_clear_import_error(monkeypatch):
-    import sys
-    import torch_sla
-    from tensormesh.space import auxiliary
-
-    monkeypatch.setattr(torch_sla, "__version__", "0.4.2")
-    monkeypatch.setitem(sys.modules, "torch_sla.multigrid", None)
-    with pytest.raises(ImportError, match=r"torch-sla >= 0\.5\.0.*torch_sla\.multigrid.*0\.4\.2"):
-        auxiliary._load_amgx_config()
-
-    monkeypatch.undo()
-    monkeypatch.setattr(torch_sla, "__version__", "0.4.2")
-    monkeypatch.delattr(torch_sla, "galerkin_product")
-    with pytest.raises(ImportError, match=r"torch-sla >= 0\.5\.0.*galerkin_product.*0\.4\.2"):
-        auxiliary._load_amgx_config()
-
-
 # catches: a pluggable auxiliary solver that is not called with the auxiliary matrices, or whose result is not used
 def test_pluggable_auxiliary_solver():
     mesh = structured_box((0, 0, 0), (1, 1, 1), cells=2)

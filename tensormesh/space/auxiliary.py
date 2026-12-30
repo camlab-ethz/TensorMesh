@@ -133,6 +133,7 @@ from typing import Callable, Optional, Union
 
 import torch
 import torch_sla
+from torch_sla.multigrid import AMGX_CONFIG
 
 from ..sparse import SparseMatrix
 from .derham import discrete_curl, discrete_gradient, nodal_interpolation
@@ -140,30 +141,6 @@ from .families import N1curlFamily, RTFamily
 from .space import FunctionSpace
 
 __all__ = ["AMS", "ADS", "amg_solver", "amgx_solver", "direct_solver"]
-
-
-def _load_amgx_config():
-    """Import ``torch_sla.multigrid.AMGX_CONFIG`` and verify torch-sla >= 0.5.0 public APIs."""
-    cause = None
-    try:
-        from torch_sla.multigrid import AMGX_CONFIG as config
-    except ImportError as exc:
-        missing = "torch_sla.multigrid"
-        cause = exc
-    else:
-        missing = next((name for name in ("amg", "galerkin_product", "solve")
-                        if not hasattr(torch_sla, name)), None)
-        if missing is None:
-            return config
-    version = getattr(torch_sla, "__version__", "unknown")
-    raise ImportError(
-        f"tensormesh.space.auxiliary (AMS, ADS) requires torch-sla >= 0.5.0 "
-        f"(missing {missing}); found torch-sla {version}. "
-        f'Upgrade with: pip install "torch-sla>=0.5.2"'
-    ) from cause
-
-
-AMGX_CONFIG = _load_amgx_config()
 
 
 # ---------------------------------------------------------------------------
