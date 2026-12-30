@@ -56,6 +56,26 @@ def test_the_error_ceiling(monkeypatch, capsys, error, passes):
     assert ("not finite or above 0.05" in err) == (not passes)
 
 
+# catches: a NaN on the GPU reported as OK because the CPU solve was good, or the reverse. The GPU is
+# simulated: CUDA is reported available, the solves are stubbed and so is the backend table.
+@pytest.mark.parametrize("failing_device", [None, "cpu", "cuda"])
+def test_with_a_gpu_both_solves_are_judged(monkeypatch, capsys, failing_device):
+    monkeypatch.setattr(verify_install.torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(verify_install.torch_sla, "show_backends", lambda: None)
+    monkeypatch.setattr(verify_install, "solve_poisson",
+                        lambda device: math.nan if device == failing_device else 1.185e-2)
+    if failing_device is None:
+        verify_install.main()
+    else:
+        with pytest.raises(SystemExit) as exit_info:
+            verify_install.main()
+        assert exit_info.value.code == 1
+    out = capsys.readouterr().out
+    assert f"[CPU ] Poisson 2D ... {'FAILED' if failing_device == 'cpu' else 'OK'} " in out
+    assert f"[CUDA] Poisson 2D ... {'FAILED' if failing_device == 'cuda' else 'OK'} " in out
+    assert (FINAL_LINE in out) == (failing_device is None)
+
+
 def test_the_command_exits_with_status_1_on_a_nan():
     result = run("-c", "import tensormesh.verify_install as v; v.solve_poisson = lambda device: float('nan'); v.main()")
     assert result.returncode == 1
