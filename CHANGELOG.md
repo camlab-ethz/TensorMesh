@@ -10,6 +10,8 @@ upgrading.
 
 ## [Unreleased]
 
+## [0.3.1] - 2026-12-30
+
 ### Added
 
 - VTKHDF I/O (`tensormesh.mesh.vtkhdf`), the HDF5-based format of VTK and ParaView. `Mesh.save` and `Mesh.read` handle `.vtkhdf` files (or `file_format="vtkhdf"`) through `write_vtkhdf` / `read_vtkhdf`; such a file reads back as it was written, in TensorMesh node ordering, with boolean and complex arrays, 2-D coordinates, point sets, side sets and cell sets. Elements of order 1 and 2 are supported (not `pyramid14`). Needs h5py: `pip install "tensormesh-fem[vtkhdf]"`. ([#110])
@@ -29,6 +31,7 @@ upgrading.
 - Lid-driven cavity example (`examples/fluid/cavity/`, `notebooks/cavity.ipynb`, gallery page): the moving lid no longer includes the two top corner nodes, which belong to the side walls and keep the no-slip value, and in `cavity_3d.py` it no longer includes the four top edges. A lid velocity at the corners carried fluid through the side walls in the corner elements, and the 2D example converged to the reference values at first order only; it now matches the spectral benchmark of Botella and Peyret (1998) at Re = 100. On the default 30 × 30 mesh the minimum of u_x on the vertical centreline was −0.2013 and is now −0.21404 (Botella and Peyret: −0.2140424). `solve_cavity` and `solve_cavity_3d` return `(mesh, layout, sol)` and take a `make_plot` argument (default `True`; with `False` they write no files), and `cavity_3d.py` runs without PyVista, which it needs only for the picture. ([#102])
 - The mesh generators (`Mesh.gen_rectangle`, `gen_circle`, `gen_L`, `gen_cube`, `gen_sphere`, their hollow variants and the `tensormesh.dataset` functions behind them) write their cache file atomically: gmsh writes the mesh to a temporary file next to the cache file, which then replaces the cache file in one step, and the temporary file is removed if the write fails. Before, gmsh wrote the cache file in place, so a process that found it while another one was still writing it read a partial mesh, and a write that failed halfway left a truncated cache file that later calls read; two processes creating `.gmsh_cache/` at the same time could also fail with `FileExistsError`. `MeshGen.gen` writes the mesh to a new file in the system temporary directory instead of `./tmp.msh` (`cache_path` now defaults to `None`) and removes it also when the build fails: two builds in one directory overwrote and deleted each other's file, and a failed build left `tmp.msh` behind. The generators and `MeshGen.gen` also end their gmsh session when they fail: the session stayed open, and since gmsh keeps one session per process, its options (mesh sizes, element order, ...) applied to every later mesh in the process. ([#106])
 - TensorMesh works with gmsh 5. gmsh 5 writes `.msh` files in revision 4.2 of the MSH format by default, which meshio (5.3.5, the latest release) cannot read, so with gmsh 5 installed every mesh generator (`Mesh.gen_rectangle`, `gen_circle`, `gen_L`, `gen_cube`, `gen_sphere`, their hollow variants) and `MeshGen.gen` failed in `meshio.read` with `ValueError: string or file could not be read to its end due to unmatched data` or `IndexError: index 0 is out of bounds for axis 0 with size 0`. The generators, `MeshGen` and the examples that build their mesh with gmsh now set the gmsh option `Mesh.MshFileVersion` to 4.1, the revision that gmsh 4 writes. The `gmsh<5` requirement, added after 0.3.0 as a stopgap, is removed. A cache file written by gmsh 5 before this change is still in revision 4.2 and still fails: delete `.gmsh_cache/`. `Mesh.read` of a revision 4.2 file from another source fails in the same way until meshio reads that revision ([meshio#1615](https://github.com/nschloe/meshio/issues/1615)); the user guide shows how to write such a file in revision 4.1. ([#113])
+- A fresh install of 0.3.0 is broken: pip installs it with gmsh 5, the latest gmsh, and the first mesh that TensorMesh generates, already in `python -m tensormesh.verify_install`, fails with the `ValueError` above. A fresh install of 0.3.1 works with gmsh 5. ([#113])
 
 ## [0.3.0] - 2026-11-21
 
@@ -137,7 +140,8 @@ First public release, as `tensormesh-fem` on PyPI (import name `tensormesh`).
 - Boundary conditions and time integration.
 - `python -m tensormesh.verify_install` to check an installation.
 
-[Unreleased]: https://github.com/camlab-ethz/TensorMesh/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/camlab-ethz/TensorMesh/compare/v0.3.1...HEAD
+[0.3.1]: https://github.com/camlab-ethz/TensorMesh/releases/tag/v0.3.1
 [0.3.0]: https://github.com/camlab-ethz/TensorMesh/releases/tag/v0.3.0
 [0.2.1]: https://github.com/camlab-ethz/TensorMesh/releases/tag/v0.2.1
 [0.2.0]: https://github.com/camlab-ethz/TensorMesh/releases/tag/v0.2.0
