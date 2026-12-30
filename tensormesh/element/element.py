@@ -2129,14 +2129,21 @@ class Tetrahedron(Element):
         """
         # Supported node counts:
         # - Tet4 (p1), Tet10 (p2), Tet20 (p3) via legacy implementation below
-        # - Tet35 (p4) via explicit permutation (legacy did not handle p4 reliably)
+        # - Tet35 (p4) via the explicit table below, found by matching the node
+        #   coordinates of straight Gmsh tetra35 cells with get_basis(4). Slot k
+        #   takes Gmsh node perm[k]: the vertices; the three nodes of the edges
+        #   23, 13, 12, 03, 02, 01, each counted from its first vertex (Gmsh
+        #   stores them on its edges 32, 31, 12, 30, 20, 01); the three nodes of
+        #   the faces 123, 023, 013, 012; the interior node.
         if n_nodes == 35:
             return torch.tensor(
                 [
-                    0, 1, 2, 3, 19, 20, 21, 10, 11, 12,
-                    18, 17, 16, 13, 14, 15, 7, 8, 9, 4,
-                    5, 6, 28, 29, 30, 23, 24, 22, 25, 27,
-                    26, 31, 33, 32, 34,
+                    0, 1, 2, 3,                          # vertices
+                    18, 17, 16, 21, 20, 19, 7, 8, 9,     # edges 23, 13, 12
+                    15, 14, 13, 12, 11, 10, 4, 5, 6,     # edges 03, 02, 01
+                    32, 33, 31, 28, 30, 29,              # faces 123, 023
+                    25, 26, 27, 22, 24, 23,              # faces 013, 012
+                    34,                                  # interior
                 ],
                 device=device,
                 dtype=torch.long,
