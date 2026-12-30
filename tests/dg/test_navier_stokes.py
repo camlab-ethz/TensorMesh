@@ -12,6 +12,7 @@ periodic meshes and skip without Mesh.make_periodic.
 """
 import copy
 import math
+import warnings
 
 import numpy as np
 import pytest
@@ -24,6 +25,9 @@ from . import _viscous_reference as V
 from ._viscous_reference import DT, close, needs_cuda, needs_periodic, needs_viscous
 
 pytestmark = needs_viscous
+#: the formula, state, gradient and CUDA tests give constant wall velocities to groups of boundary facets of several
+#: orientations, which warn (see test_a_wall_velocity_with_a_normal_component_warns)
+NOT_TANGENTIAL = pytest.mark.filterwarnings("ignore:.*is not tangential to the wall:UserWarning")
 
 
 def NS():
@@ -209,6 +213,7 @@ def wall_data_2d(name, x, t):
 # kinetic energy of the interior kept, R missing in the isothermal state, the wall velocity ignored), the two states
 # swapped, callables of the wall velocity and temperature ([..., 1] squeezed) not used, the exterior state not used for
 # both
+@NOT_TANGENTIAL
 def test_wall_states_against_the_formulas():
     W = V.space(hand(2), 1)
     m = W.mesh
@@ -274,6 +279,7 @@ def ns_inviscid_reference(W, U, t, groups, riemann, orders_, gamma=1.4):
 # wrong wall state, the Riemann solver fed the viscous state, HLLC not the default: the viscous and inviscid parts of
 # the residual against my dense references on straight and curved cells
 @pytest.mark.parametrize("name", ["hand2", "hand2c", "small-tri"])
+@NOT_TANGENTIAL
 def test_ns_residual_against_dense_reference(name):
     m = V.hand_mesh(2, curved=name == "hand2c") if name.startswith("hand") else V.fixture(name)
     W = V.space(m, 1 if name != "small-tri" else 2)
@@ -341,6 +347,40 @@ def test_moving_adiabatic_wall_energy(p):
     assert float(ref["bint"][-1].abs()) > 1e-4, "the wall does work"
 
 
+# catches: a constant wall velocity with a component normal to the wall taken without a warning, although the mirror
+# state then passes mass through the wall (d/dt of the mass is not zero, with either solver): the warning names the
+# group, at the caller's line. A velocity tangential to every facet of its group does not warn, nor do a tensor and a
+# callable (not checked)
+@pytest.mark.parametrize("riemann", ["hllc", "rusanov"])
+def test_a_wall_velocity_with_a_normal_component_warns(riemann):
+    m = V.structured_mesh((3, 2), (0.0, 0.0), (1.5, 1.0), seed=9)
+    W = V.space(m, 1)
+    lid = V.boundary_facets_where(m, lambda c: float(c[1]) > 1 - 1e-9)
+    rest = V.boundary_facets_where(m, lambda c: float(c[1]) <= 1 - 1e-9)
+    U = V.ns_state(W, seed=82)
+
+    def law_with(velocity):
+        return ns(W, mu=0.1, riemann=riemann, boundary={"lid": lid, "rest": rest},
+                  conditions={"lid": NS().wall(velocity=velocity), "rest": NS().wall()})
+
+    def mass_rate(law):
+        return float(law.integral(law.rhs(U))[0])
+
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        tangential = law_with([0.3, 0.0])
+        law_with(torch.tensor([0.3, 0.1], dtype=DT))
+        law_with(lambda x, t: torch.tensor([0.3, 0.1], dtype=DT).expand(x.shape))
+    assert not [w for w in caught if "not tangential" in str(w.message)], [str(w.message) for w in caught]
+    scale = float(tangential.residual(U).abs().sum(-2).max())
+    assert abs(mass_rate(tangential)) <= 1e-13 * scale, "control: a tangential wall velocity passes no mass"
+    for velocity in ([0.3, 0.1], [0.0, -0.2]):
+        with pytest.warns(UserWarning, match="wall velocity .* of the group 'lid' is not tangential") as record:
+            law = law_with(velocity)
+        assert [w.filename for w in record if "not tangential" in str(w.message)] == [__file__]   # the caller's line
+        assert abs(mass_rate(law)) > 1e-2, "control: the normal component passes mass through the wall"
+
+
 # catches: "wall" (the slip wall of the Euler law) or another string accepted
 def test_wall_string_raises():
     W = V.space(hand(2), 1)
@@ -352,6 +392,7 @@ def test_wall_string_raises():
 # catches: a wall descriptor that is mutable, not reusable for several groups and laws, that validates its
 # temperature late (or not at all), a wrong shape of the wall velocity or temperature accepted by from_space,
 # temperatures [1] and callables [..., 1] not squeezed
+@NOT_TANGENTIAL
 def test_wall_descriptor():
     W_ = NS().wall
     w = W_(velocity=[0.2, 0.0], temperature=1.3)
@@ -434,6 +475,7 @@ def test_constants_validation_and_parameter_rule():
 # ======================================================================================
 # catches: the time step of Navier-Stokes without the acoustic speeds or without nu_K = max(4/3, gamma / Pr)
 # mu / rho at the cell and facet points and at the viscous wall state
+@NOT_TANGENTIAL
 def test_ns_time_step():
     m = hand(2, curved=True)
     W = V.space(m, 2)
@@ -471,6 +513,7 @@ def test_ns_time_step():
 
 # catches: the walls of CompressibleNavierStokes built on the public viscous_flux instead of _viscous_flux_at
 # (a subclass that changes the hook does not reach the walls), the cells of the minus side not passed at the walls
+@NOT_TANGENTIAL
 def test_subclass_hook_reaches_the_walls():
     m = hand(2, curved=True)
     W = V.space(m, 1)
@@ -504,6 +547,7 @@ def directional_fd(f, x, d, eps=1e-6):
 # enters), the wall velocity and the wall temperature (constants that are tensors used as they are), against
 # directional finite differences; temperature() differentiable in gas_constant
 @pytest.mark.parametrize("which", ["mu", "prandtl", "gas_constant", "velocity", "temperature"])
+@NOT_TANGENTIAL
 def test_gradients_with_respect_to_constants(which):
     m = hand(2, curved=True)
     W = V.space(m, 1)
@@ -536,6 +580,7 @@ def test_gradients_with_respect_to_constants(which):
 
 # catches: the Navier-Stokes rhs not differentiable in the state and the points, no double backward, on a
 # curved mesh with walls and an exterior state
+@NOT_TANGENTIAL
 def test_ns_gradients_state_points_double_backward():
     m = hand(2, curved=True)
     W = V.space(m, 1)
@@ -566,6 +611,7 @@ def test_ns_gradients_state_points_double_backward():
 
 
 # catches: float32 and CUDA for Navier-Stokes; state_dict keys changed by calls
+@NOT_TANGENTIAL
 def test_ns_float32_and_state_dict():
     m = hand(2, curved=True)
     W = V.space(m, 1)
@@ -585,6 +631,7 @@ def test_ns_float32_and_state_dict():
 
 @needs_cuda
 @needs_viscous                                      # evaluated first: the feature guard decides the skip reason
+@NOT_TANGENTIAL
 def test_ns_cuda_equals_cpu():
     m = hand(2, curved=True)
     W = V.space(m, 1)

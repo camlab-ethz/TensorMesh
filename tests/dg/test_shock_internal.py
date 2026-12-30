@@ -495,6 +495,7 @@ def test_artificial_terms_are_br2_with_neumann(dim, order, p):
     _close(law.integral(law.rhs(u)), plain.integral(plain.rhs(u)), 1e-12)              # no artificial boundary flux
 
 
+@pytest.mark.filterwarnings("ignore:.*is not tangential to the wall:UserWarning")   # walls of several orientations
 def test_artificial_terms_add_to_navier_stokes():
     mesh = _mesh(2, n=2, seed=12)
     V = FunctionSpace(mesh, "DG", 2)
@@ -1054,6 +1055,7 @@ def _cuda_case(kind, V):
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="needs CUDA")
 @pytest.mark.parametrize("family", ["DG", "sorted"])
 @pytest.mark.parametrize("kind", ["euler", "navier_stokes", "advection_diffusion"])
+@pytest.mark.filterwarnings("ignore:.*is not tangential to the wall:UserWarning")   # walls of several orientations
 def test_cuda_matches_cpu_without_host_synchronisation(kind, family):
     """CUDA equals the CPU, and rhs with a tensor time synchronises with the host never after its first call (the
     tables of the space are built once): Euler, and Navier-Stokes and advection-diffusion, whose physical terms add
@@ -1081,6 +1083,7 @@ def test_cuda_matches_cpu_without_host_synchronisation(kind, family):
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="needs CUDA")
 @pytest.mark.parametrize("kind", ["navier_stokes", "advection_diffusion"])
+@pytest.mark.filterwarnings("ignore:.*is not tangential to the wall:UserWarning")   # walls of several orientations
 def test_cuda_tables_under_deterministic_algorithms(kind):
     """The tables of the space that need a bincount, an index_put or a unique (the layout of the
     boundary liftings, the table plan of their cells on a sorted-frame space) are built on the CPU, so a first call on

@@ -1,11 +1,13 @@
 r"""The compressible Navier–Stokes equations of an ideal gas (experimental)."""
+import math
+import warnings
 from collections.abc import Mapping
 
 import torch
 
 from .advection import _is_function, _shape_of
 from .euler import RIEMANN_SOLVERS, CompressibleEuler
-from .law import _default, _dot_normal, _reject_bool, _reject_complex, _scalar_constant
+from .law import _default, _dot_normal, _outside_stacklevel, _reject_bool, _reject_complex, _scalar_constant
 
 __all__ = ["CompressibleNavierStokes"]
 
@@ -166,7 +168,7 @@ class CompressibleNavierStokes(CompressibleEuler):
 
     *Walls.* :meth:`wall` gives a no-slip wall with the wall velocity ``v_w``
     (zero by default, a constant ``[D]`` or a callable ``(x, t) → [..., D]``,
-    tangential to the wall, which is not checked) and, for an isothermal
+    tangential to the wall, see below) and, for an isothermal
     wall, the temperature ``T_w``; without a temperature the wall is
     adiabatic. The inviscid part sees the exterior state ``(ρ, ρ (2 v_w −
     v), E')``, ``E' = E − ½ ρ |v|² + ½ ρ |2 v_w − v|²`` (the interior density
@@ -183,7 +185,13 @@ class CompressibleNavierStokes(CompressibleEuler):
     the Rusanov speed; consistent, vanishing at convergence), hence the
     default ``"hllc"``. In a closed box of walls at rest that are adiabatic,
     the integrals of mass and total energy of :meth:`~tensormesh.dg.ConservationLaw.rhs` vanish to
-    round-off with either solver.
+    round-off with either solver. A wall velocity with a component normal to
+    the wall makes both solvers pass mass and energy through it (the mirror
+    state is then that of a wall moving along its normal): a constant given
+    as numbers with ``|v_w · n| > sqrt(ε) |v_w|`` at a facet point of its
+    group (``ε`` the machine epsilon of the law's precision) warns
+    (:class:`UserWarning`) when the law is built; tensors and callables are
+    not checked.
 
     The public :meth:`boundary_viscous_flux` of this class returns the flux
     the law uses (with the wall treatment); a subclass that overrides it
@@ -232,7 +240,8 @@ class CompressibleNavierStokes(CompressibleEuler):
         velocity : array_like, torch.Tensor, nn.Parameter or collections.abc.Callable, optional
             The wall velocity ``v_w``: a constant ``[D]`` or ``(x, t) → [...,
             D]``; ``None`` (default) for a wall at rest. It must be tangential
-            to the wall (not checked).
+            to the wall: numbers that are not warn when a law is built with
+            the condition (tensors and callables are not checked).
         temperature : number, torch.Tensor, nn.Parameter or collections.abc.Callable, optional
             The wall temperature ``T_w`` of an isothermal wall: a positive
             number, a tensor of shape ``()`` or ``[1]``, or ``(x, t) → [...]``
@@ -310,6 +319,8 @@ class CompressibleNavierStokes(CompressibleEuler):
                     if shape != (D,):
                         raise ValueError(f"a constant wall velocity must have the shape [D] = [{D}], got "
                                          f"{list(shape)} for the group {name!r}")
+                    if not isinstance(velocity, torch.Tensor):
+                        self._warn_normal_wall_velocity(i, name, velocity)
                 if temperature is not None and not _is_function(temperature):
                     shape = _shape_of(temperature, f"the wall temperature of the group {name!r}")
                     if shape not in ((), (1,)):
@@ -339,6 +350,21 @@ class CompressibleNavierStokes(CompressibleEuler):
                 self._store_group_constant(i, "condition", condition)
         self._condition_kinds = tuple(kinds)
         self._condition_functions = functions
+
+    def _warn_normal_wall_velocity(self, i: int, name: str, velocity) -> None:
+        """Warn when the constant wall velocity of group ``i`` (numbers) has a component normal to its facets."""
+        trace = self._boundary_traces[i]
+        if trace.facets.numel() == 0:
+            return
+        with torch.no_grad():
+            n = trace.normal                                                       # [F, Qf, D], outward
+            v = torch.tensor(velocity, dtype=n.dtype, device=n.device)
+            normal, size = float((n * v).sum(-1).abs().max()), float(v.norm())
+        if normal > math.sqrt(torch.finfo(n.dtype).eps) * size:
+            warnings.warn(f"{type(self).__name__}: the wall velocity {list(velocity)} of the group {name!r} is not "
+                          f"tangential to the wall (|v_w · n| up to {normal:.3g} at its facet points, |v_w| = "
+                          f"{size:.3g}): mass and energy flow through such a wall", UserWarning,
+                          stacklevel=_outside_stacklevel())
 
     def _wall_velocity(self, i: int, x, t):
         """The wall velocity of group ``i``: ``None`` (at rest), ``[D]`` or ``[*points, D]``."""

@@ -359,6 +359,7 @@ def test_context_and_cells_reach_the_hooks():
     split.residual(u)
 
 
+@pytest.mark.filterwarnings("ignore:.*is not tangential to the wall:UserWarning")   # walls of several orientations
 def test_navier_stokes_boundary_states_once_and_walls_through_the_hook():
     NS = CompressibleNavierStokes
     calls = {"boundary_state": 0, "viscous_boundary_state": 0, "wall_cells": []}
@@ -1097,6 +1098,7 @@ def test_empty_batches_and_meshes_without_groups():
     assert law.lifted_gradient(z).shape[:2] == (2, 0) and math.isinf(float(law.time_step(z)))
 
 
+@pytest.mark.filterwarnings("ignore:.*is not tangential to the wall:UserWarning")   # walls of several orientations
 def test_navier_stokes_subclass_overriding_boundary_viscous_flux():
     """A subclass of CompressibleNavierStokes that overrides boundary_viscous_flux gets it called for
     every group (it replaces the wall treatment); the public method of the base class is the flux the law uses."""
