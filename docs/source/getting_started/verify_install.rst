@@ -23,14 +23,21 @@ The script
 
    """Verify a TensorMesh install: print the core versions, solve a tiny
    Poisson problem on CPU (and on GPU if available), and report the
-   torch-sla sparse-solver backends available on this machine."""
+   torch-sla sparse-solver backends available on this machine.
+
+   Exits with status 1, without the final line, when the relative error of
+   a Poisson solve is not finite or above MAX_RELATIVE_ERROR."""
 
    import math
+   import sys
    import time
 
    import torch
    import torch_sla
    import tensormesh
+
+   # The mesh of the check gives a relative error of about 1.2e-2.
+   MAX_RELATIVE_ERROR = 0.05
 
 
    def solve_poisson(device):
@@ -60,6 +67,15 @@ The script
        return float((u - u_exact).norm() / u_exact.norm())
 
 
+   def check_poisson(label, device):
+       t0 = time.perf_counter()
+       err = solve_poisson(device)
+       ok = math.isfinite(err) and err <= MAX_RELATIVE_ERROR
+       print(f"[{label}] Poisson 2D ... {'OK' if ok else 'FAILED'}   L2 error = {err:.3e}   "
+             f"{time.perf_counter() - t0:.2f} s")
+       return ok
+
+
    def main():
        print("TensorMesh smoke test")
        print("=" * 40)
@@ -69,14 +85,10 @@ The script
        print(f"cuda       : {torch.version.cuda or 'not available'}")
        print()
 
-       t0 = time.perf_counter()
-       err = solve_poisson("cpu")
-       print(f"[CPU ] Poisson 2D ... OK   L2 error = {err:.3e}   {time.perf_counter() - t0:.2f} s")
+       ok = check_poisson("CPU ", "cpu")
 
        if torch.cuda.is_available():
-           t0 = time.perf_counter()
-           err = solve_poisson("cuda")
-           print(f"[CUDA] Poisson 2D ... OK   L2 error = {err:.3e}   {time.perf_counter() - t0:.2f} s")
+           ok = check_poisson("CUDA", "cuda") and ok
        else:
            print("[CUDA] not available, skipping GPU test")
 
@@ -85,6 +97,9 @@ The script
        torch_sla.show_backends()
 
        print()
+       if not ok:
+           print(f"FAILED: a Poisson L2 error is not finite or above {MAX_RELATIVE_ERROR}.", file=sys.stderr)
+           sys.exit(1)
        print("All required checks passed.")
 
 
@@ -127,7 +142,9 @@ backends listed as optional extras to install.
 
 The exact L2 error depends on the mesh, but should be on the order of
 :math:`10^{-2}` — anything more than a few percent indicates a numerical
-problem.
+problem. The script then fails: when an error is not finite or above
+``MAX_RELATIVE_ERROR`` (0.05), its line reads ``FAILED`` instead of ``OK``,
+the final line is not printed and the exit status is 1.
 
 .. note::
 
