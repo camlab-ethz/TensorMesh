@@ -57,7 +57,7 @@ upgrading.
 
 ### Fixed
 
-- `Mesh.gen_cube(order=4)`, `Mesh.gen_hollow_cube(order=4)` and other Gmsh meshes of order-4 tetrahedra (`tetra35`) read with `reorder=True` load. The permutation from the Gmsh to the TensorMesh node order of `tetra35` cells (`Tetrahedron.get_gmsh_permutation(35)`, applied by `Tetrahedron.reorder`) took 25 of the 35 nodes, on edges and faces, for the wrong slots, so the node-ordering check of the `Mesh` constructor rejected every such mesh with `ValueError: 'tetra35' connectivity does not follow TensorMesh's node ordering`. Every node now sits where `Tetrahedron.get_basis(4)` puts it (checked against the node coordinates of meshes made by gmsh 4.15.2 and 5.0.0), and `Mesh.to_meshio(reorder=True)` gives back the connectivity of the Gmsh file. Orders 1 to 3 are unchanged.
+- `Mesh.gen_cube(order=4)`, `Mesh.gen_hollow_cube(order=4)` and other Gmsh meshes of order-4 tetrahedra (`tetra35`) read with `reorder=True` load. The permutation from the Gmsh to the TensorMesh node order of `tetra35` cells (`Tetrahedron.get_gmsh_permutation(35)`, applied by `Tetrahedron.reorder`) took 25 of the 35 nodes, on edges and faces, for the wrong slots, so the node-ordering check of the `Mesh` constructor rejected every such mesh with `ValueError: 'tetra35' connectivity does not follow TensorMesh's node ordering`. Every node now sits where `Tetrahedron.get_basis(4)` puts it (checked against the node coordinates of meshes made by gmsh 4.15.2 and 5.0.0), and `Mesh.to_meshio(reorder=True)` gives back the connectivity of the Gmsh file. Orders 1 to 3 are unchanged. ([#144])
 - `AMS` (experimental) with pure Neumann conditions (`essential=None`, the default) and a large jump in `β` no longer produces an indefinite coarse-level inverse or breaks down in PCG at one-level hierarchies (64 unknowns, 1e6 jump: broke down in 3 iterations with `rᵀ z < 0`, now converges in 12 iterations; every tested hierarchy depth converges cleanly), via `torch_sla.amg`'s scaled eigendecomposition pseudo-inverse for singular coarsest matrices. ([#138])
 
 - The README and the documentation front page listed VTKHDF among the supported file formats before the library could read or write it. ([#110])
@@ -264,3 +264,4 @@ First public release, as `tensormesh-fem` on PyPI (import name `tensormesh`).
 [#139]: https://github.com/camlab-ethz/TensorMesh/pull/139
 [#140]: https://github.com/camlab-ethz/TensorMesh/pull/140
 [#141]: https://github.com/camlab-ethz/TensorMesh/pull/141
+[#144]: https://github.com/camlab-ethz/TensorMesh/pull/144
