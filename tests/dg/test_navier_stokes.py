@@ -11,6 +11,7 @@ fields (``_viscous_reference.py``, ``_reference_dg.py``). Couette, the 2-D Taylo
 periodic meshes and skip without Mesh.make_periodic.
 """
 import copy
+import inspect
 import math
 import warnings
 
@@ -49,6 +50,12 @@ def check_rate(r, measured, what):
 
 def ns(W, mu=0.05, **kwargs):
     return NS().from_space(W, mu=mu, **kwargs)
+
+
+def _line_of(function, text):
+    """The line of this file on which ``text`` first appears in the source of ``function``."""
+    lines, start = inspect.getsourcelines(function)
+    return start + next(i for i, line in enumerate(lines) if text in line)
 
 
 def hand(D, curved=False):
@@ -349,8 +356,8 @@ def test_moving_adiabatic_wall_energy(p):
 
 # catches: a constant wall velocity with a component normal to the wall taken without a warning, although the mirror
 # state then passes mass through the wall (d/dt of the mass is not zero, with either solver): the warning names the
-# group, at the caller's line. A velocity tangential to every facet of its group does not warn, nor do a tensor and a
-# callable (not checked)
+# group, at the caller's line (the line of the call that builds the law). A velocity tangential to every facet of
+# its group does not warn, nor do a tensor and a callable (not checked)
 @pytest.mark.parametrize("riemann", ["hllc", "rusanov"])
 def test_a_wall_velocity_with_a_normal_component_warns(riemann):
     m = V.structured_mesh((3, 2), (0.0, 0.0), (1.5, 1.0), seed=9)
@@ -377,8 +384,32 @@ def test_a_wall_velocity_with_a_normal_component_warns(riemann):
     for velocity in ([0.3, 0.1], [0.0, -0.2]):
         with pytest.warns(UserWarning, match="wall velocity .* of the group 'lid' is not tangential") as record:
             law = law_with(velocity)
-        assert [w.filename for w in record if "not tangential" in str(w.message)] == [__file__]   # the caller's line
+        assert [(w.filename, w.lineno) for w in record if "not tangential" in str(w.message)] == \
+            [(__file__, _line_of(ns, "from_space("))]                                              # the caller's line
         assert abs(mass_rate(law)) > 1e-2, "control: the normal component passes mass through the wall"
+
+
+# catches: the check of a constant wall velocity made on its norm, which overflows or underflows in float32: on the
+# horizontal lid [1e20, 1e20] (normal component 1e20) has the norm inf and was taken without a warning, and
+# [1e-25, 1e-30] (normal component 1e-5 of the velocity, below sqrt(eps)) has the norm 0 and warned. Checked on the
+# velocity divided by its largest component; tangential and normal controls at both scales and at 1
+def test_the_wall_velocity_check_at_extreme_scales_in_float32():
+    m = V.structured_mesh((3, 2), (0.0, 0.0), (1.5, 1.0), seed=9)
+    m.points = m.points.float()
+    W = V.space(m, 1)
+    lid = V.boundary_facets_where(m, lambda c: float(c[1]) > 1 - 1e-6)
+    rest = V.boundary_facets_where(m, lambda c: float(c[1]) <= 1 - 1e-6)
+    line = _line_of(ns, "from_space(")
+    cases = {(1e20, 1e20): True, (1e-25, 1e-30): False, (1e20, 0.0): False, (1e-30, 1e-25): True,
+             (1.0, 1e-5): False, (1.0, 1.0): True}
+    for velocity, normal in cases.items():
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            law = ns(W, mu=0.1, boundary={"lid": lid, "rest": rest},
+                     conditions={"lid": NS().wall(velocity=list(velocity)), "rest": NS().wall()})
+        assert law.dtype == torch.float32, "control: a float32 law"
+        found = [(w.filename, w.lineno) for w in caught if "not tangential" in str(w.message)]
+        assert found == ([(__file__, line)] if normal else []), (velocity, [str(w.message) for w in caught])
 
 
 # catches: "wall" (the slip wall of the Euler law) or another string accepted

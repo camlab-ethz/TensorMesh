@@ -189,7 +189,8 @@ class CompressibleNavierStokes(CompressibleEuler):
     the wall makes both solvers pass mass and energy through it (the mirror
     state is then that of a wall moving along its normal): a constant given
     as numbers with ``|v_w · n| > sqrt(ε) |v_w|`` at a facet point of its
-    group (``ε`` the machine epsilon of the law's precision) warns
+    group (``ε`` the machine epsilon of the law's precision; compared on
+    ``v_w`` divided by its largest component, so at any scale) warns
     (:class:`UserWarning`) when the law is built; tensors and callables are
     not checked.
 
@@ -359,11 +360,16 @@ class CompressibleNavierStokes(CompressibleEuler):
         with torch.no_grad():
             n = trace.normal                                                       # [F, Qf, D], outward
             v = torch.tensor(velocity, dtype=n.dtype, device=n.device)
-            normal, size = float((n * v).sum(-1).abs().max()), float(v.norm())
+            largest = v.abs().max()
+            if not bool(largest > 0):                                              # at rest
+                return
+            # divided by its largest component, so that neither the norm nor v · n overflows or underflows
+            v = v / largest
+            normal, size, largest = float((n * v).sum(-1).abs().max()), float(v.norm()), float(largest)
         if normal > math.sqrt(torch.finfo(n.dtype).eps) * size:
             warnings.warn(f"{type(self).__name__}: the wall velocity {list(velocity)} of the group {name!r} is not "
-                          f"tangential to the wall (|v_w · n| up to {normal:.3g} at its facet points, |v_w| = "
-                          f"{size:.3g}): mass and energy flow through such a wall", UserWarning,
+                          f"tangential to the wall (|v_w · n| up to {normal * largest:.3g} at its facet points, "
+                          f"|v_w| = {size * largest:.3g}): mass and energy flow through such a wall", UserWarning,
                           stacklevel=_outside_stacklevel())
 
     def _wall_velocity(self, i: int, x, t):
