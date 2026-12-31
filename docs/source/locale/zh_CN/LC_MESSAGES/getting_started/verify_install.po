@@ -151,24 +151,24 @@ msgstr ""
 #: ../../source/getting_started/verify_install.rst:154
 #: 5ccfccb7d21f4c0ca9a7beb849b93e6b
 msgid ""
-"**CUDA, DOF < 2M** → **cuDSS** if available (``method=\"cholesky\"`` for a "
+"**CUDA, DOF ≤ 2M** → **cuDSS** if available (``method=\"cholesky\"`` for a "
 "matrix detected as SPD, ``ldlt`` for one detected as symmetric, ``lu`` "
 "otherwise); without cuDSS, the PyTorch-native iterative solvers of the next "
 "item."
 msgstr ""
-"**CUDA, 自由度 < 2M** → 若可用则使用 **cuDSS**\\ （检测为对称正定的矩阵用 "
+"**CUDA, 自由度 ≤ 2M** → 若可用则使用 **cuDSS**\\ （检测为对称正定的矩阵用 "
 "``method=\"cholesky\"``\\ ，检测为对称的矩阵用 ``ldlt``\\ ，其余用 ``lu``\\ ）；"
 "没有 cuDSS 时，使用下一项中的 PyTorch 原生迭代求解器。"
 
 #: ../../source/getting_started/verify_install.rst:157
 #: 44c14e6933514b3594f9e9596f384516
 msgid ""
-"**CUDA, DOF ≥ 2M** → PyTorch-native iterative solver "
+"**CUDA, DOF > 2M** → PyTorch-native iterative solver "
 "(``backend=\"pytorch\"``, ``method=\"cg\"`` for a matrix detected as SPD, "
 "``bicgstab`` otherwise) with Jacobi preconditioning, to stay within GPU "
 "memory."
 msgstr ""
-"**CUDA，自由度 ≥ 2M** → 采用带 Jacobi 预处理的 PyTorch 原生迭代求解器（\\ "
+"**CUDA，自由度 > 2M** → 采用带 Jacobi 预处理的 PyTorch 原生迭代求解器（\\ "
 "``backend=\"pytorch\"``\\ ，检测为对称正定的矩阵用 ``method=\"cg\"``\\ ，其余用 "
 "``bicgstab``\\ ），以控制在 GPU 显存范围之内。"
 
@@ -281,11 +281,20 @@ msgstr ""
 #: ../../source/getting_started/verify_install.rst:201
 #: d6bdd0c1f2ba4537b72a88ea4fd8c177
 msgid ""
-"**Stuck on ``[CPU ] Poisson 2D``** — your PyTorch build may be downloading "
-"``gmsh`` cache files on first use; subsequent runs are instant."
+"**No** ``[CPU ] Poisson 2D`` **line after the versions** — that line is "
+"printed when the CPU solve has returned, which takes well under a second on "
+"a working install. The check downloads nothing: on every run it meshes its "
+"unit square with gmsh in a temporary directory, and it leaves no files "
+"behind. If the solve does not return, open an issue at "
+"`github.com/camlab-ethz/TensorMesh/issues "
+"<https://github.com/camlab-ethz/TensorMesh/issues>`_ with the output printed"
+" so far."
 msgstr ""
-"**卡在 ``[CPU ] Poisson 2D``**——你的 PyTorch 版本可能正在首次使用时下载 ``gmsh`` "
-"缓存文件；后续运行会瞬间完成。"
+"**版本信息之后没有** ``[CPU ] Poisson 2D`` **这一行**——这一行在 CPU "
+"求解返回之后才会打印，在正常的安装上只需不到一秒。该检查不下载任何内容：每次运行时，它都在临时目录中用 gmsh "
+"为单位正方形划分网格，并且不留下任何文件。如果求解一直没有返回，请在 `github.com/camlab-"
+"ethz/TensorMesh/issues <https://github.com/camlab-ethz/TensorMesh/issues>`_ "
+"提交一个 issue，并附上目前已打印的输出。"
 
 #: ../../source/getting_started/verify_install.rst:204
 #: 5b1f2e8e3bcf4fc4918e36c922e9f058

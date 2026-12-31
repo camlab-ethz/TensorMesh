@@ -206,11 +206,11 @@ the final line is not printed and the exit status is 1.
    * **CPU** → SciPy / **SuperLU** (``backend="scipy"``, ``method="lu"``) —
      a direct factorization, fast and machine-precision for the sizes
      reachable on CPU.
-   * **CUDA, DOF < 2M** → **cuDSS** if available (``method="cholesky"``
+   * **CUDA, DOF ≤ 2M** → **cuDSS** if available (``method="cholesky"``
      for a matrix detected as SPD, ``ldlt`` for one detected as
      symmetric, ``lu`` otherwise); without cuDSS, the PyTorch-native
      iterative solvers of the next item.
-   * **CUDA, DOF ≥ 2M** → PyTorch-native iterative solver
+   * **CUDA, DOF > 2M** → PyTorch-native iterative solver
      (``backend="pytorch"``, ``method="cg"`` for a matrix detected as
      SPD, ``bicgstab`` otherwise) with Jacobi preconditioning, to stay
      within GPU memory.
@@ -257,8 +257,14 @@ with ``pip install "torch-sla>=0.5.2"``. torch-sla is a hard,
 import-time dependency: :mod:`tensormesh.sparse` refuses to import
 without it, and every sparse-solver backend is provided through it.
 
-**Stuck on ``[CPU ] Poisson 2D``** — your PyTorch build may be downloading
-``gmsh`` cache files on first use; subsequent runs are instant.
+**No** ``[CPU ] Poisson 2D`` **line after the versions** — that line is
+printed when the CPU solve has returned, which takes well under a second
+on a working install. The check downloads nothing: on every run it
+meshes its unit square with gmsh in a temporary directory, and it leaves
+no files behind. If the solve does not return, open an issue at
+`github.com/camlab-ethz/TensorMesh/issues
+<https://github.com/camlab-ethz/TensorMesh/issues>`_ with the output
+printed so far.
 
 **``L2 error`` ≫ ``1e-2``** — likely an issue with the mesh or PyTorch
 build. Open an issue at
