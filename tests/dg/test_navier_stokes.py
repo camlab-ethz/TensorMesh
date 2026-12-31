@@ -412,6 +412,48 @@ def test_the_wall_velocity_check_at_extreme_scales_in_float32():
         assert found == ([(__file__, line)] if normal else []), (velocity, [str(w.message) for w in caught])
 
 
+# catches: the check of a constant wall velocity (numbers) reading the normals through the trace of the group, which
+# then held the facet geometry of the points of construction: the first call of a fresh law through
+# torch.func.functional_call with other points (all parameters and buffers with strict=True, or the points alone) used
+# that geometry (the length of the lid and the RHS at the points of construction), also for a wall at rest. The call
+# gives what a law built on those points gives, and construction leaves the trace of the group with the buffers of a
+# trace built on its facets
+@pytest.mark.parametrize("strict", [True, False])
+@pytest.mark.parametrize("velocity", [[0.3, 0.0], [0.0, 0.0]])
+def test_the_wall_velocity_check_caches_no_geometry(velocity, strict):
+    class Rates(torch.nn.Module):
+        def __init__(self, law):
+            super().__init__()
+            self.law = law
+
+        def forward(self, u):
+            return self.law.rhs(u), self.law.boundary["lid"].FxW.sum()
+
+    def law_on(width):
+        m = V.structured_mesh((3, 2), (0.0, 0.0), (width, 1.0), seed=9)
+        lid = V.boundary_facets_where(m, lambda c: float(c[1]) > 1 - 1e-9)
+        rest = V.boundary_facets_where(m, lambda c: float(c[1]) <= 1 - 1e-9)
+        return ns(V.space(m, 1), mu=0.1, boundary={"lid": lid, "rest": rest},
+                  conditions={"lid": NS().wall(velocity=velocity), "rest": NS().wall()})
+
+    law, wide = law_on(1.5), law_on(3.0)
+    lid = law.boundary["lid"]
+    names = sorted(name for name, _ in lid.named_buffers())                       # after construction, before use
+    assert torch.equal(wide.boundary["lid"].facets, lid.facets), "control: the same facets"
+    assert torch.equal(wide.evaluator.points, law.evaluator.points * torch.tensor([2.0, 1.0], dtype=DT)), \
+        "control: the points of the wide law are those of the law with x stretched by 2"
+    U = V.ns_state(law.space, seed=82)
+    model = Rates(law)
+    tensors = {"law.evaluator.points": wide.evaluator.points}
+    if strict:
+        tensors = {**dict(model.named_parameters()), **dict(model.named_buffers()), **tensors}
+    rates, length = torch.func.functional_call(model, tensors, (U,), strict=strict)
+    assert float(length) == pytest.approx(3.0), "the length of the lid at the points of the call"
+    close(rates, wide.rhs(U), what="the RHS at the points of the call")
+    built = law.space.trace(lid.facets, lid.quadrature_order)
+    assert names == sorted(name for name, _ in built.named_buffers()), "construction caches no geometry"
+
+
 # catches: "wall" (the slip wall of the Euler law) or another string accepted
 def test_wall_string_raises():
     W = V.space(hand(2), 1)

@@ -354,19 +354,26 @@ class CompressibleNavierStokes(CompressibleEuler):
         self._condition_functions = functions
 
     def _warn_normal_wall_velocity(self, i: int, name: str, velocity) -> None:
-        """Warn when the constant wall velocity of group ``i`` (numbers) has a component normal to its facets."""
+        """Warn when the constant wall velocity of group ``i`` (numbers) has a component normal to its facets.
+
+        The normals are those of the trace of the group, from an evaluator of the check's own on its facets, rule
+        and points: the evaluators of the law keep nothing of the check (cached geometry would be served for
+        other points given through ``torch.func.functional_call``, which have the same version counter).
+        """
         trace = self._boundary_traces[i]
         if trace.facets.numel() == 0:
             return
         with torch.no_grad():
-            n = trace.normal                                                       # [F, Qf, D], outward
-            v = torch.tensor(velocity, dtype=n.dtype, device=n.device)
+            v = torch.tensor(velocity, dtype=trace.dtype, device=trace.device)
             largest = v.abs().max()
-            if not bool(largest > 0):                                              # at rest
+            # at rest, or a component beyond the range of the dtype (inf here): nothing can warn, no normal is read
+            if not bool(largest > 0) or not bool(torch.isfinite(largest)):
                 return
-            # divided by its largest component, so that neither the norm nor v · n overflows or underflows (for
-            # a velocity representable in the dtype: a component beyond its range is inf here, and nothing warns)
+            # divided by its largest component, so that neither the norm nor v · n overflows or underflows
             v = v / largest
+            own = self.space.trace(trace.facets, trace.quadrature_order)
+            own.update_points(trace.points)
+            n = own.normal                                                         # [F, Qf, D], outward
             normal, size, largest = float((n * v).sum(-1).abs().max()), float(v.norm()), float(largest)
         if normal > math.sqrt(torch.finfo(n.dtype).eps) * size:
             warnings.warn(f"{type(self).__name__}: the wall velocity {list(velocity)} of the group {name!r} is not "
