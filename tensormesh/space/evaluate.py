@@ -38,6 +38,22 @@ def _version_counter(tensor: torch.Tensor):
 #: the probes of torch.func: whether a tensor is wrapped by a transform, whether any transform is active
 _WRAPPED = getattr(getattr(torch._C, "_functorch", None), "is_functorch_wrapped_tensor", None)
 _ACTIVE = getattr(torch._C, "_are_functorch_transforms_active", None)
+#: every torch.func transform off for what runs inside: a context manager (torch 2.1 on), or a guard that holds
+#: while the object lives (torch 2.0)
+_DISABLE = getattr(torch._C, "_DisableFuncTorch", None)
+
+
+def _outside_transforms(build):
+    """``build()`` with every :mod:`torch.func` transform disabled: what it makes from plain tensors is plain, as
+    if made before the transforms began. Only for plain inputs: a wrapped one would lose its derivatives."""
+    guard = _DISABLE()
+    if hasattr(guard, "__enter__"):
+        with guard:
+            return build()
+    try:
+        return build()
+    finally:
+        del guard
 
 
 def _keepable(*tensors) -> bool:
@@ -95,7 +111,10 @@ class EvaluatorBase(nn.Module):
     * ``points`` is the only floating-point buffer, and it is always a
       contiguous real tensor. Reference tables are float64 tables cached on
       the space; :meth:`_working` derives copies of them in the current dtype
-      and on the current device, never buffers.
+      and on the current device, never buffers, once per dtype and device:
+      under a :mod:`torch.func` transform too, where they are built with the
+      transforms disabled (they are constants of the transform) from plain
+      reference tables.
     * Geometry is cached outside the module state, in one memo labelled with
       the points tensor it was computed from (the tensor itself, compared with
       ``is``), its version counter and the connectivity buffer. A read serves
@@ -333,16 +352,27 @@ class EvaluatorBase(nn.Module):
     def _working(self) -> Dict[str, torch.Tensor]:
         """Working copies of the canonical tables in the current dtype and on the current device.
 
-        Tables that a :mod:`torch.func` transform wraps are used, not kept.
+        They are constants of any transform. Under a :mod:`torch.func` transform they are built with the
+        transforms disabled if every canonical table is plain (neither wrapped nor dual, and none requires
+        grad), and so kept as outside it; tables that a transform wraps are used, not kept.
         """
         key = (self.points.dtype, self.points.device)
         work = self._work.get(key)
         if work is None:
             with torch.inference_mode(False):        # normal tensors, usable by autograd later
-                work = self._make_working(*key)
+                if _DISABLE is not None and _ACTIVE is not None and _ACTIVE() and self._plain_canonical():
+                    work = _outside_transforms(lambda: self._make_working(*key))
+                else:
+                    work = self._make_working(*key)
             if _keepable(*work.values()):
                 self._work = {key: work}
         return work
+
+    def _plain_canonical(self) -> bool:
+        """Whether every canonical table, the only tensors :meth:`_make_working` reads, is plain: none is
+        wrapped by a transform or dual (as far as torch can tell), and none requires grad."""
+        tables = tuple(self._canonical.values())
+        return not any(t.requires_grad for t in tables) and _keepable(*tables)
 
     def _make_working(self, dtype: torch.dtype, device: torch.device) -> Dict[str, torch.Tensor]:
         raise NotImplementedError
