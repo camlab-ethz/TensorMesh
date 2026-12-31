@@ -127,7 +127,8 @@ def test_gen_cube_nodes_sit_at_reference_positions(tmp_path, order):
     ref = Tetrahedron.get_basis(order, torch.float64)             # [nb, 3]
     expected = x[:, :1] + ref @ (x[:, 1:4] - x[:, :1])
     err = (x - expected).norm(dim=-1).amax(dim=0)                 # [nb]
-    assert [k for k in range(len(err)) if err[k] > 1e-11] == []   # vertex, edge, face, interior slots
+    off = ~(err <= 1e-11)                                         # a NaN counts as off
+    assert not off.any(), f"slots off their reference positions: {off.nonzero().flatten().tolist()}"
 
 
 @pytest.mark.parametrize("order", [2, 3, 4])
