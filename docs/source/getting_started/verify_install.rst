@@ -160,7 +160,7 @@ PyTorch build), you should see something close to:
 
    TensorMesh smoke test
    ========================================
-   tensormesh : 0.3.0
+   tensormesh : 0.3.1
    torch      : 2.10.0+cu128
    torch-sla  : 0.5.2
    cuda       : 12.8
