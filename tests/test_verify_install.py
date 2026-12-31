@@ -10,6 +10,7 @@ import math
 import os
 import subprocess
 import sys
+import textwrap
 from pathlib import Path
 
 import pytest
@@ -69,6 +70,49 @@ def test_the_command_ignores_gmsh_options_and_cached_meshes(tmp_path, disturbanc
     assert result.stdout.rstrip().endswith(FINAL_LINE)
     if disturbance == "gmsh_options":
         assert not (tmp_path / ".gmsh_cache").exists()                     # nothing cached for later runs
+
+
+# catches: the check meshing in a Gmsh session that the caller has open. It added its square to the caller's
+# model, solved both (error 0.47 for a second square, status 1), then finalized the session and so threw the
+# caller's unsaved model away. It must raise instead and leave the session, the model and the options alone.
+def test_with_a_gmsh_session_open_the_check_raises_and_leaves_the_session_alone():
+    result = run("-c", textwrap.dedent("""\
+        import gmsh
+        from tensormesh import verify_install
+        gmsh.initialize(readConfigFiles=False)
+        gmsh.model.add("work")
+        gmsh.model.geo.addPoint(0, 0, 0)
+        gmsh.model.geo.synchronize()
+        names = ["General.Terminal", "Mesh.MshFileVersion", "Mesh.ElementOrder"]
+        options = [gmsh.option.getNumber(name) for name in names]
+        for call in (verify_install.main, lambda: verify_install.solve_poisson("cpu")):
+            try:
+                call()
+            except RuntimeError as error:
+                assert "python -m tensormesh.verify_install" in str(error), error
+            else:
+                raise SystemExit("no RuntimeError")
+            assert gmsh.isInitialized(), "the session was finalized"
+            assert (gmsh.model.list(), gmsh.model.getCurrent()) == (["", "work"], "work"), gmsh.model.list()
+            assert gmsh.model.getEntities() == [(0, 1)], gmsh.model.getEntities()
+            assert [gmsh.option.getNumber(name) for name in names] == options
+        """))
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
+# catches: the check replacing the SIGINT handler of the process. gmsh.initialize() installs SIG_DFL unless it
+# is called with interruptible=False, and gmsh.finalize() does not put the previous handler back.
+def test_the_check_keeps_the_sigint_handler():
+    result = run("-c", textwrap.dedent("""\
+        import signal
+        from tensormesh import verify_install
+        def handler(signum, frame):
+            pass
+        signal.signal(signal.SIGINT, handler)
+        verify_install.solve_poisson("cpu")
+        assert signal.getsignal(signal.SIGINT) is handler, signal.getsignal(signal.SIGINT)
+        """))
+    assert result.returncode == 0, result.stdout + result.stderr
 
 
 # catches: a NaN or a large error reported as OK, with the final line and exit status 0

@@ -46,13 +46,19 @@ The script
        """The mesh of Mesh.gen_rectangle(chara_length=0.1), made in a gmsh
        session that reads no gmsh configuration files and written to a
        temporary directory, so that neither the user's gmsh options nor a
-       mesh cached in the working directory can change it."""
+       mesh cached in the working directory can change it. If gmsh is
+       already initialized in this process, it raises RuntimeError and
+       leaves that session as it is."""
        import gmsh
        from tensormesh import Mesh
 
+       if gmsh.isInitialized():
+           raise RuntimeError("the install check needs a process without an open Gmsh session, and gmsh is "
+                              "initialized in this one; run python -m tensormesh.verify_install instead")
        with tempfile.TemporaryDirectory() as tmp:
            path = os.path.join(tmp, "unit_square.msh")
-           gmsh.initialize(readConfigFiles=False)
+           # interruptible=False: keep the process's SIGINT handler (gmsh.finalize() does not restore it)
+           gmsh.initialize(readConfigFiles=False, interruptible=False)
            try:
                gmsh.option.setNumber("General.Terminal", 0)
                gmsh.option.setNumber("Mesh.MshFileVersion", 4.1)  # readable by meshio
