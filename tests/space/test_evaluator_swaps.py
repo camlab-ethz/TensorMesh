@@ -92,10 +92,12 @@ def test_all_buffers_swapped_by_functional_call_twice(strict, kind, name, family
     run = _Call(obj)
     held = R.points_buffer(obj, mesh)
     other = _other(held)
+    empty = set(dict(run.named_buffers()))
     touch_any(kind, obj, V, u)
+    cached = set(dict(run.named_buffers())) - empty     # the buffers a read filled: the cached geometry
     for call in (1, 2):
         given = {**dict(run.named_buffers()), "obj.points": other}
-        assert any(key.startswith("obj._geo") for key in given), "control: the cached geometry is among the buffers"
+        assert cached and cached <= set(given), "control: the cached geometry is among the buffers"
         torch.func.functional_call(run, given, (
             lambda: check_any(kind, obj, V, mesh, family, 1, facets, u, "inside call %d" % call),), strict=strict)
         assert R.points_buffer(obj, mesh) is held, "control: functional_call puts the points held back"
@@ -125,10 +127,18 @@ def test_a_partial_read_inside_functional_call(what, kind, name, family):
 
 @pytest.fixture
 def swap_on_conversion():
-    before = torch.__future__.get_swap_module_params_on_conversion()
-    torch.__future__.set_swap_module_params_on_conversion(True)
+    """``torch.__future__.set_swap_module_params_on_conversion(True)`` for the test, the flag as before after it.
+
+    Skips the test where the running torch has no such flag (the getter or the setter is missing).
+    """
+    get = getattr(torch.__future__, "get_swap_module_params_on_conversion", None)
+    set_flag = getattr(torch.__future__, "set_swap_module_params_on_conversion", None)
+    if get is None or set_flag is None:
+        pytest.skip("this torch has no swap_module_params_on_conversion flag")
+    before = get()
+    set_flag(True)
     yield
-    torch.__future__.set_swap_module_params_on_conversion(before)
+    set_flag(before)
 
 
 # catches: a weak reference on the points tensor (torch.utils.swap_tensors refuses it, so a load
@@ -139,8 +149,8 @@ def swap_on_conversion():
 @pytest.mark.parametrize("cached_before", [True, False])
 @pytest.mark.parametrize("assign", [False, True])
 @pytest.mark.parametrize("kind", KINDS)
-def test_a_load_that_swaps_the_points(swap_on_conversion, cached_before, assign, kind):
-    name, family = CASES[0]
+@pytest.mark.parametrize("name, family", CASES)
+def test_a_load_that_swaps_the_points(swap_on_conversion, cached_before, assign, kind, name, family):
     mesh, V, facets, u, obj = _setup(kind, name, family, 470)
     held = R.points_buffer(obj, mesh)
     if cached_before:
@@ -320,8 +330,8 @@ def test_an_assembler_under_functional_call(name, family):
 
 
 @pytest.mark.parametrize("assign", [False, True])
-def test_an_assembler_whose_points_a_load_swaps(swap_on_conversion, assign):
-    name, family = CASES[0]
+@pytest.mark.parametrize("name, family", CASES)
+def test_an_assembler_whose_points_a_load_swaps(swap_on_conversion, assign, name, family):
     mesh, V = fresh_space(name, family, 1)
     asm = _mass_assembler(V)
     _ = asm()                                        # geometry cached at the points held
