@@ -1542,7 +1542,13 @@ def rectangular_te(m: int, n: int, corner, u, v) -> Tuple[Callable[[torch.Tensor
     kc : float
         The cut-off wavenumber ``sqrt((mπ/a)² + (nπ/b)²)``; the ``TE``
         coefficient of a port in a guide filled with ``εr``, ``μr`` is
-        ``γ = i sqrt(k0² εr μr - kc²) / μr``.
+        ``γ = i β / μr``, with ``β² = k0² εr μr − kc²`` on the branch of
+        :meth:`MultiModeWavePort.gamma`: above the cut-off ``β > 0``, or
+        ``β < 0`` for real ``εr, μr < 0`` (a backward wave), so that
+        ``Im γ > 0``; below it ``β = −iα`` with ``α = sqrt(kc² − k0² εr μr)``,
+        so that ``γ = α / μr``. (The principal root of ``k0² εr μr − kc²``
+        would give the incoming wave for ``εr, μr < 0`` and ``−α / μr``
+        below the cut-off.)
 
     Raises
     ------
