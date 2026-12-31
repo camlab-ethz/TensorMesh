@@ -429,6 +429,66 @@ def test_admittances(material):
         close(grads[i], fd.real, rtol=1e-7, atol=1e-9 * abs(fd), what="d Re gamma / d k0 of %s" % md.kind)
 
 
+# catches: a lossless double-negative medium (real eps, mu < 0) whose propagating modes take the root of the wave that
+# comes in through the port (Im gamma < 0: an active port) instead of the backward wave beta < 0, the limit of the
+# passive lossy medium (Im eps, Im mu < 0) and the sign port_modes takes; the evanescent modes keep decaying
+@needs_8a
+@pytest.mark.parametrize("material", [(-1.0, -1.0), (-2.2, -1.3), (-2.2 + 0j, -1.3 + 0j),
+                                      (torch.tensor(-2.2, dtype=DT), -1.3)])
+def test_a_lossless_double_negative_medium_gets_the_backward_wave(material):
+    eps, mu = material
+    e, m = complex(eps).real, complex(mu).real
+    st = guide(4, 1)
+    modes = pick(full_modes(), "TE10", "TE20", "TE11", "TM11", "TE01")
+    for f in (9e9, 18e9):                       # TE11, TM11 evanescent at 9 GHz for eps mu = 2.86, propagating at 18
+        k0 = MR.k0_of(f)
+        g = MMWP(st.vol, "port1", modes, eps=eps, mu=mu).gamma(k0)
+        mine = []
+        for md in modes:
+            b2 = e * m * k0 * k0 - md.kc ** 2
+            beta = -math.sqrt(b2) if b2 > 0 else -1j * math.sqrt(-b2)        # the backward wave, or the decay
+            mine.append(1j * beta / m if md.kind == "TE" else 1j * k0 * k0 * e / beta)
+            if b2 > 0:
+                assert mine[-1].imag > 0                                        # my closed forms absorb
+        what = "gamma(k0) of eps = %s, mu = %s at %.0e" % (eps, mu, f)
+        close(g, torch.tensor(mine, dtype=C128), rtol=1e-12, atol=0, what=what)
+        # the passive limit (my reference's branch is unambiguous for a lossy medium): loss 1e-9 moves gamma by at
+        # most 2e-8 relative here (TE20 at 9 GHz, the closest to its cut-off), the defect by 2
+        lossy = [MR.gamma_of(md.kind, k0, md.kc, e - 1e-9j, m - 1e-9j) for md in modes]
+        close(g, torch.tensor(lossy, dtype=C128), rtol=1e-6, atol=0, what=what + " against its passive limit")
+        for md, gg in zip(modes, g.tolist()):
+            if e * m * k0 * k0 > md.kc ** 2:
+                assert abs(gg.real) <= 1e-14 * abs(gg) and gg.imag > 0, (md.kind, md.index, f, gg)
+
+
+# catches: S-parameters through a lossless double-negative medium with the phase of a guide of positive eps and mu (the
+# root of the wave that comes in through the port): through the guide filled with eps = -2, mu = -1, ports in that
+# medium, they are those of the passive lossy medium in the limit (loss 1e-9) and the complex conjugates of those of
+# eps = 2, mu = 1 (the system is minus the conjugate of that one); TE10 propagates without loss, and its transmission
+# has the phase of the backward wave exp(+i |beta| L) to the discretisation error
+@needs_8a
+def test_scattering_through_a_double_negative_guide():
+    from tensormesh.sparse import SparseMatrix
+    st = guide(4, 1)
+    modes = pick(full_modes(), "TE10", "TE20")                  # at 10 GHz for eps mu = 2: TE10 propagates, TE20 decays
+    k0 = MR.k0_of(10e9)
+
+    def sparams(eps, mu):
+        ports = [MMWP(st.vol, name, modes, eps=eps, mu=mu) for name in ("port1", "port2")]
+        A = SparseMatrix(st.S.values / mu - (k0 * k0 * eps) * st.M.values, st.S.row_indices, st.S.col_indices,
+                         tuple(st.S.shape))
+        return feature_sparams(st, ports, k0, A=A)[0]
+
+    dng = sparams(-2.0, -1.0)
+    close(dng, sparams(-2.0 - 1e-9j, -1.0 - 1e-9j), rtol=1e-7, atol=0, what="S against the passive limit")
+    close(dng, sparams(2.0, 1.0).conj(), rtol=1e-12, atol=0, what="S against the mirror medium eps = 2, mu = 1")
+    block = dng[np.ix_([0, 2], [0, 2])]                                       # TE10 at port1 and at port2
+    close(block.conj().T @ block, np.eye(2, dtype=np.complex128), rtol=0, atol=1e-12, what="the TE10 block is lossless")
+    beta = -math.sqrt(2 * k0 * k0 - modes[0].kc ** 2)                        # the backward wave
+    off = cmath.phase(dng[2, 0] / cmath.exp(-1j * beta * PR.L))
+    assert abs(off) < 0.3, "S21 of TE10 is %s, %.3f rad off the backward wave" % (dng[2, 0], off)
+
+
 # catches: no ValueError when a TM mode is exactly at cut-off (beta = 0), and sparameters that do not raise
 # when some N_k = gamma_k is zero (a TE mode exactly at cut-off); k0 that is not real positive is refused
 @needs_8a
