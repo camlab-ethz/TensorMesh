@@ -1,4 +1,5 @@
 r"""The diffusive terms of a law as the implicit part of an implicit-explicit scheme (experimental)."""
+import operator
 from collections import OrderedDict
 
 import torch
@@ -107,7 +108,10 @@ class ImplicitDiffusion:
     parameters or buffers of the law or of its submodules (other than its
     evaluators), of the mesh points, penalty, device or precision; build a
     new object then (once per evaluation of a loss whose parameters change,
-    for instance). The assembled values carry the graph of the assembly
+    for instance). A change is an in-place change of a tensor, or another
+    tensor or value in its place: the object keeps those it was built with
+    alive, so that a new tensor is told from the one it replaced whatever its
+    address in memory. The assembled values carry the graph of the assembly
     back to the parameters of the law that require gradients, and one
     backward pass frees it, as for any tensor computed once from
     parameters: for a second backward pass through solves of the same
@@ -184,7 +188,7 @@ class ImplicitDiffusion:
         self._factorizations = OrderedDict()             # value of h -> (factorisation, whether it carries gradients)
         with torch.inference_mode(False):                # normal tensors (with their graph) also under inference mode
             self._assemble()
-        self._state = _law_state(law)                    # after the assembly: with the caches it filled
+        self._state, self._objects = _law_state(law)     # after the assembly: with the caches it filled
 
     # ------------------------------------------------------------------ #
     def __call__(self, t, u: torch.Tensor) -> torch.Tensor:
@@ -259,8 +263,13 @@ class ImplicitDiffusion:
 
     # ------------------------------------------------------------------ #
     def _check_fresh(self) -> None:
-        """:class:`RuntimeError` if the law changed since the operator was assembled."""
-        if _law_state(self.law) != self._state:
+        """:class:`RuntimeError` if the law changed since the operator was assembled.
+
+        The ids of the state name the objects held since then. The objects are compared too for a copy (``deepcopy``,
+        pickling): it holds copies of them, and its state the ids of the originals, which other objects can take once
+        the originals are freed."""
+        state, objects = _law_state(self.law)
+        if state != self._state or any(map(operator.is_not, objects, self._objects)):
             raise RuntimeError("ImplicitDiffusion: the law changed since the operator was assembled (its parameters, "
                                "buffers, mesh points, penalty, device or precision); build a new ImplicitDiffusion")
 
@@ -392,17 +401,28 @@ def _distance_two_colouring(closed):
 
 
 def _law_state(law):
-    """What the assembled operator depends on: the identity and version of the law's tensors and its settings."""
+    """What the assembled operator depends on, and the objects it names: ``(state, objects)``.
+
+    The state names the law's tensors and other objects by ``id()`` (the tensors with their version counters) next
+    to its settings. An ``id()`` names an object only while it lives: once a tensor is freed, as the buffer that an
+    assignment ``law.diffusion = 0.2`` replaces, a new tensor can get its address. ``objects`` are those objects in
+    the order of the state; the operator holds them, so that none of them is freed meanwhile.
+    """
+    objects = []
+
     def identity(value):
         if isinstance(value, torch.Tensor):
+            objects.append(value)
             return ("tensor", id(value), _version_counter(value))
         if value is None or isinstance(value, (bool, int, float, str)):
             return value
+        objects.append(value)
         return ("object", id(value))
 
     # the tensors of the law and of its submodules, except its evaluators (which cache geometry lazily; the points
     # stand for them), and its settings
-    items = [law.dtype, law.device, float(law.viscous_penalty), id(law.shock_capturing), identity(law.evaluator.points)]
+    items = [law.dtype, law.device, float(law.viscous_penalty), identity(law.shock_capturing),
+             identity(law.evaluator.points)]
     stack, seen = [("", law)], {id(law)}
     while stack:
         prefix, module = stack.pop()
@@ -413,4 +433,4 @@ def _law_state(law):
                 seen.add(id(child))
                 stack.append((f"{prefix}{name}.", child))
     items += [(name, identity(getattr(law, name, None))) for name in type(law)._CONSTANTS]
-    return tuple(items)
+    return tuple(items), tuple(objects)
