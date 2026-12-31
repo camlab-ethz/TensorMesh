@@ -727,10 +727,12 @@ class _PortBase:
         return nodes
 
     def _mark_points(self) -> None:
-        """Records the points the port's quantities were just computed at: version counter and node coordinates."""
+        """Records the points the port's quantities were just computed at: the tensor itself (held, so compared as an
+        object), its version counter and the node coordinates."""
         points = self._asm._evaluators[0].points
         with torch.inference_mode(False), torch.no_grad():
             self._marked = (_version_counter(points), points[self._facet_nodes()])
+        self._marked_points = points
 
     def _stale(self) -> Tuple[str, str]:
         """``(what, remedy)`` of the message of :meth:`_check_points`."""
@@ -745,24 +747,33 @@ class _PortBase:
         those quantities do not. A change of the tensor is seen through its version counter (the coordinates are
         compared for inference tensors, which have none), as by the cached geometry of the evaluators, so a write
         through ``.data`` is not seen; a change that leaves the nodes of the port's facets where they were, as a move
-        of nodes of the volume, is accepted.
+        of nodes of the volume, is accepted. The counter is read only on the tensor recorded: another tensor in its
+        place (a load, a cast, a copy of the port) has a counter of its own, which can show the recorded number,
+        and its coordinates are compared.
         """
         marked = getattr(self, "_marked", None)
         if marked is None:
             return
         points = self._asm._evaluators[0].points
         version = _version_counter(points)
-        if version is not None and version == marked[0]:
+        if version is not None and version == marked[0] and points is getattr(self, "_marked_points", None):
             return
         with torch.inference_mode(False), torch.no_grad():
             now = points[self._facet_nodes()]
             if torch.equal(now, marked[1]):
-                self._marked = (version, marked[1])
+                self._marked, self._marked_points = (version, marked[1]), points
                 return
             shift = float((now - marked[1]).abs().max())
         what, remedy = self._stale()
         raise ValueError(f"the points of the port were changed in place after {what} were computed: a node of its "
                          f"facets moved by {shift:.3e}; {remedy}")
+
+    def __getstate__(self):
+        # A copy (copy, deepcopy, pickling) compares the coordinates at its first check: its points tensor starts
+        # a version counter of its own, which can show the recorded number.
+        state = self.__dict__.copy()
+        state.pop("_marked_points", None)
+        return state
 
     # ------------------------------------------------------------------ #
     # state
