@@ -63,7 +63,9 @@ def test_the_command_ignores_gmsh_options_and_cached_meshes(tmp_path, disturbanc
         assert Mesh.gen_rectangle(chara_length=0.1).n_points == coarse.n_points        # the cache is read
     result = run("-m", "tensormesh.verify_install", env=env)
     assert result.returncode == 0, result.stdout + result.stderr
-    assert "[CPU ] Poisson 2D ... OK" in result.stdout
+    line = next(line for line in result.stdout.splitlines() if line.startswith("[CPU ] Poisson 2D"))
+    error = float(line.split("L2 error = ")[1].split()[0])
+    assert " OK " in line and error < 0.02, line             # 1.2e-2 on the mesh of the check, 7.2e-2 on the coarse one
     assert result.stdout.rstrip().endswith(FINAL_LINE)
     if disturbance == "gmsh_options":
         assert not (tmp_path / ".gmsh_cache").exists()                     # nothing cached for later runs
