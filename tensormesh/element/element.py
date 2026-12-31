@@ -170,6 +170,47 @@ class Element:
                 f"Gmsh node order: the permutation it has for them would put most of the nodes "
                 f"that are neither vertices nor edge nodes in the wrong slots.")
 
+    # The highest order at which get_basis_fns and get_basis_grad_fns are accurate, by
+    # precision: torch.float64 (whose limit torch.complex128 follows) and torch.float32 (whose
+    # limit every other floating-point or complex dtype follows); a precision without an entry
+    # has no limit. The basis comes from inverting the Vandermonde matrix of the monomials at
+    # the nodes, and rounding errors grow with the order: these are the highest orders whose
+    # errors on the reference cell (Kronecker delta, partition of unity, sum of the gradients,
+    # measure and integral of a polynomial of full degree) stay within 1e-6 in float64 and 1e-3
+    # in float32, measured on a CPU with torch 2.16. Higher orders raise ValueError
+    # (_check_basis_order); the table is in docs/source/example_gallery/basics.rst.
+    _max_basis_order: Dict[torch.dtype, int] = {}
+
+    @classmethod
+    def _check_basis_order(cls, order: int, dtype: torch.dtype) -> None:
+        """Raise ``ValueError`` if the basis functions of ``order`` are not accurate in ``dtype``.
+
+        ``torch.float64`` and ``torch.complex128`` follow the float64 limit of
+        ``_max_basis_order``, every other floating-point or complex dtype follows the float32
+        limit, and other dtypes are not checked. :meth:`get_basis_fns` and
+        :meth:`get_basis_grad_fns` call this before they compute anything, so the result does
+        not depend on earlier calls.
+        """
+        if not isinstance(dtype, torch.dtype) or not (dtype.is_floating_point or dtype.is_complex):
+            return
+        double = dtype in (torch.float64, torch.complex128)
+        reference = torch.float64 if double else torch.float32
+        highest = cls._max_basis_order.get(reference)
+        if highest is None or order <= highest:
+            return
+        follows = "" if dtype == reference else f", which follows the limit of {reference}"
+        message = (f"{cls.__name__} basis functions of order {order} are not accurate in "
+                   f"{dtype}{follows}: the highest accurate order in {reference} is {highest}.")
+        advice = f"Use order {highest} or lower"
+        if not double:
+            highest_double = cls._max_basis_order.get(torch.float64)
+            how = "call mesh.double() before assembling, or pass dtype=torch.float64"
+            if highest_double is None or order <= highest_double:
+                advice += f", or compute in torch.float64, where order {order} is accurate: {how}"
+            else:
+                advice += f", or order {highest_double} or lower in torch.float64 ({how})"
+        raise ValueError(f"{message} {advice}.")
+
     @classmethod
     def reorder(cls, elements: torch.Tensor, to_gmsh: bool = True) -> torch.Tensor:
         r"""
@@ -707,9 +748,12 @@ class Element:
                       )->Polynomials:
         """Get the basis functions for this element type.
 
-        Returns polynomial basis functions that interpolate values at the element nodes.
-        The basis functions have the Kronecker delta property, meaning each basis function
-        is 1 at its corresponding node and 0 at all other nodes.
+        Returns polynomial basis functions that interpolate values at the element nodes:
+        each basis function is 1 at its own node and 0 at the other nodes (the Kronecker
+        delta property), up to rounding errors that grow with the order. Each element
+        accepts only the orders whose errors on the reference cell, as measured for
+        :ref:`basis-order-limits`, stay within 1e-6 in float64 and 1e-3 in float32;
+        higher orders raise ``ValueError``.
 
         For example, for a linear triangle element (order=1), returns 3 basis functions
         corresponding to the 3 vertices. Each basis function is 1 at one vertex and 0
@@ -778,7 +822,16 @@ class Element:
         -------
         Polynomials
             The basis functions of the element. Shape is :math:`[N_b]` where :math:`N_b` is the number of basis functions, with :math:`N_{vars}=D` variables and :math:`N_{exp}=N_b` expansion terms.
+
+        Raises
+        ------
+        ValueError
+            If ``order`` is above the highest order at which the basis is accurate in
+            ``dtype``, for example 7 for quadrilaterals in float64 and 3 in float32. The
+            limits of every element are listed in :ref:`basis-order-limits`.
         """
+        cls._check_basis_order(order, dtype)
+
         def adaptive_inv(x:torch.Tensor)->torch.Tensor:
             eps = 1e-7
             assert x.dim() == 2, f"Input tensor must be 2D, got {x.dim()}D"
@@ -857,7 +910,14 @@ class Element:
             - :math:`N_b` = number of basis functions
             - n_vars = :math:`D`
             - n_terms = :math:`N_b`
+
+        Raises
+        ------
+        ValueError
+            If ``order`` is above the highest order at which the basis is accurate in
+            ``dtype``, as for :meth:`get_basis_fns`.
         """
+        cls._check_basis_order(order, dtype)
         basis_fns = cls.get_basis_fns(order, dtype, device) # Polynomials [n_basis] n_vars=dim n_exp=n_basis
         return basis_fns.grad() # Polynomials [dim, n_basis] n_vars=dim n_terms = n_basis
 
@@ -1785,6 +1845,9 @@ class Line(Element):
     n_face   = 0
     n_cell   = 0
 
+    # orders 1 to 10 are accurate in float64 (see Element._max_basis_order)
+    _max_basis_order = {torch.float32: 6}
+
     @classmethod
     @lru_cache()
     @wraps(Element.get_basis)
@@ -1836,6 +1899,9 @@ class Triangle(Element):
     n_edge   = edge.shape[0]
     n_face   = len(face)
     n_cell   = 0
+
+    # orders 1 to 10 are accurate in float64 (see Element._max_basis_order)
+    _max_basis_order = {torch.float32: 5}
 
     @classmethod
     @lru_cache()
@@ -1979,6 +2045,9 @@ class Quadrilateral(Element):
     n_edge   = edge.shape[0]
     n_face   = len(face)
     n_cell   = 0
+
+    # see Element._max_basis_order
+    _max_basis_order = {torch.float64: 7, torch.float32: 3}
 
     @classmethod
     @lru_cache()
@@ -2127,6 +2196,10 @@ class Tetrahedron(Element):
     n_edge   = edge.shape[0]
     n_face   = len(face)
     n_cell   = cell.shape[0]
+
+    # no limit: orders 1 to 4, those get_basis has, are accurate in float64 and float32
+    # (see Element._max_basis_order)
+    _max_basis_order: Dict[torch.dtype, int] = {}
 
     @classmethod
     @lru_cache()
@@ -2289,6 +2362,9 @@ class Hexahedron(Element):
     n_edge   = edge.shape[0]
     n_face   = len(face)
     n_cell   = cell.shape[0]
+
+    # see Element._max_basis_order
+    _max_basis_order = {torch.float64: 5, torch.float32: 2}
 
     @classmethod
     @lru_cache()
@@ -2560,6 +2636,9 @@ class Prism(Element):
     n_cell   = cell.shape[0]
 
     is_mix_facet = True
+
+    # see Element._max_basis_order
+    _max_basis_order = {torch.float64: 7, torch.float32: 3}
 
     # get_gmsh_permutation is the identity for wedges of order 5 to 9, which puts most
     # of their face and interior nodes in the wrong slots, so reorder() raises for them
