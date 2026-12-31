@@ -336,6 +336,7 @@ def test_unsupported_gmsh_ordering_raises_for_any_geometry(element_type, cls, or
 
 
 def test_gmsh_helpers_leave_an_open_session_alone(tmp_path):
+    _no_open_gmsh_session()                       # this test, too, opens and closes its own
     gmsh.initialize(readConfigFiles=False)
     try:
         gmsh.option.setNumber("Mesh.MeshSizeMax", 0.25)
