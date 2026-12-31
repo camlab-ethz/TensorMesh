@@ -11,7 +11,9 @@ Implementation notes:
 - Node coordinates are taken from `Element.get_basis(order)`, so they are consistent with
   TensorMesh shape functions / basis definitions.
 - The "Gmsh/VTK order" panel is obtained by permuting those basis points using
-  `Element.get_gmsh_permutation(n_nodes)` (which maps gmsh->internal).
+  `perm = Element.get_gmsh_permutation(n_nodes)`: `conn_internal = conn_gmsh[..., perm]`
+  (as `Element.reorder` reads cells), so the internal slot `s` holds the Gmsh/VTK node `perm[s]`
+  and the Gmsh/VTK node `j` is the basis point `argsort(perm)[j]`.
 
 Outputs are saved under `output/element_gallery/`, e.g.:
   - triangle_p2_order_compare.png
@@ -68,18 +70,17 @@ def _gmsh_points_from_internal(element_cls, internal_points: torch.Tensor) -> to
     """
     Return basis points re-indexed into Gmsh/VTK node order.
 
-    `perm_gmsh_to_internal[i_gmsh] = i_internal`, so:
-      points_gmsh[i_gmsh] = points_internal[perm_gmsh_to_internal[i_gmsh]]
+    `conn_internal = conn_gmsh[..., perm]`: the internal slot `s` holds the Gmsh/VTK node `perm[s]`, so:
+      points_gmsh[i_gmsh] = points_internal[argsort(perm)[i_gmsh]]
     """
     n_nodes = int(internal_points.shape[0])
     perm = element_cls.get_gmsh_permutation(n_nodes, device=internal_points.device)
-    return internal_points.index_select(0, perm)
+    return internal_points.index_select(0, torch.argsort(perm))
 
 
 def _gmsh_index_from_internal(element_cls, n_nodes: int, device: torch.device) -> torch.Tensor:
-    perm_gmsh_to_internal = element_cls.get_gmsh_permutation(n_nodes, device=device)
-    inv = torch.argsort(perm_gmsh_to_internal)
-    return inv
+    """The Gmsh/VTK index of each internal slot: `perm` itself (see `_gmsh_points_from_internal`)."""
+    return element_cls.get_gmsh_permutation(n_nodes, device=device)
 
 
 def _faces_from_facets(facet_list) -> np.ndarray:
@@ -126,11 +127,10 @@ def _render_2d_subplot(plotter: pv.Plotter, row: int, col: int, element_cls, ord
         plotter.camera.zoom(0.8)  # zoom out for whitespace
         return
 
-    perm = element_cls.get_gmsh_permutation(n_nodes, device=basis_internal.device)
+    perm = _gmsh_index_from_internal(element_cls, n_nodes, basis_internal.device)
     identity = torch.equal(perm.cpu(), torch.arange(n_nodes, dtype=torch.long))
-    inv_internal_to_gmsh = torch.argsort(perm)
-    basis_gmsh = basis_internal.index_select(0, perm)
-    contour_gmsh = inv_internal_to_gmsh.index_select(0, contour_internal)
+    basis_gmsh = _gmsh_points_from_internal(element_cls, basis_internal)
+    contour_gmsh = perm.index_select(0, contour_internal)
 
     pts = _to_xyz(basis_gmsh)
     conn = contour_gmsh.detach().cpu().numpy()
@@ -177,11 +177,10 @@ def _render_3d_compare(plotter: pv.Plotter, row: int, col: int, element_cls, ord
         plotter.camera.zoom(0.8)
         return
 
-    perm = element_cls.get_gmsh_permutation(n_nodes, device=basis_internal.device)
+    perm = _gmsh_index_from_internal(element_cls, n_nodes, basis_internal.device)
     identity = torch.equal(perm.cpu(), torch.arange(n_nodes, dtype=torch.long))
-    inv_internal_to_gmsh = torch.argsort(perm)
-    basis_gmsh = basis_internal.index_select(0, perm)
-    linear_facets_gmsh = [inv_internal_to_gmsh[f] for f in linear_facets]
+    basis_gmsh = _gmsh_points_from_internal(element_cls, basis_internal)
+    linear_facets_gmsh = [perm[f] for f in linear_facets]
 
     pts = _to_xyz(basis_gmsh)
     faces = _faces_from_facets(linear_facets_gmsh)

@@ -238,7 +238,10 @@ the same two-row layout; the full set lives in
 
    ``Tetrahedron`` — vertex / edge / face / interior groupings
    are preserved across both orderings, only the indices within
-   each group differ.
+   each group differ. The bottom row numbers the nodes as meshio
+   reads them from a Gmsh file: as Gmsh does for p3 and p4, and for
+   p2 as VTK does, which swaps Gmsh's nodes 8 and 9 (on the edges
+   3–2 and 3–1).
 
 .. figure:: /_static/basis/element_gallery/hex_p2p3p4_order_compare.png
    :alt: Hexahedron node ordering, TensorMesh vs Gmsh/VTK, orders 2-4
