@@ -335,6 +335,61 @@ def test_unsupported_gmsh_ordering_raises_for_any_geometry(element_type, cls, or
     assert np.array_equal(mesh.to_meshio().cells_dict[element_type], cells)
 
 
+@pytest.mark.parametrize("element_type, n_nodes", [("quad25", 25), ("wedge126", 126)])
+def test_empty_unsupported_block_is_converted(element_type, n_nodes):
+    # regression: a block without cells was rejected for its width alone; it has nothing
+    # to convert, and both directions pass it on as before
+    points = np.array([[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]])
+    empty = np.empty((0, n_nodes), dtype=np.int64)
+    mesh = Mesh.from_meshio(meshio.Mesh(points, [("tetra", np.arange(4)[None]),
+                                                 (element_type, empty)]), reorder=True)
+    assert mesh.cells[element_type].shape == (0, n_nodes)
+    volume = _Area.from_mesh(mesh, quadrature_order=2)(mesh.points).sum().item()
+    assert volume == pytest.approx(1 / 6, rel=1e-12)
+    exported = mesh.to_meshio(reorder=True).cells_dict
+    assert np.array_equal(exported["tetra"], np.arange(4)[None])
+    assert exported[element_type].shape == (0, n_nodes)
+    for to_gmsh in (False, True):
+        converted = element_type2element(element_type).reorder(torch.from_numpy(empty), to_gmsh)
+        assert converted.shape == (0, n_nodes)
+
+
+REFERENCE_MEASURE = {Triangle: 1 / 2, Quadrilateral: 1.0, Tetrahedron: 1 / 6}
+
+
+@pytest.mark.parametrize("kept, rejected", [("quad", "quad25"), ("triangle6", "quad25"),
+                                            ("tetra10", "wedge126")])
+def test_rejected_conversion_changes_nothing(kept, rejected):
+    # regression: Mesh(..., reorder=True) converted the blocks before the rejected one in
+    # place, so that a retry without the rejected block folded these cells or failed
+    kept_cls, rejected_cls = element_type2element(kept), element_type2element(rejected)
+    x = kept_cls.get_basis(element_type2order[kept], torch.float64).numpy()   # reference cell
+    y = rejected_cls.get_basis(element_type2order[rejected], torch.float64).numpy() + 2.0
+    points = np.concatenate([x, y])
+    kept_cells = np.arange(len(x))[None]                                        # TensorMesh order
+    kept_gmsh = kept_cls.reorder(torch.from_numpy(kept_cells), to_gmsh=True).numpy()
+    rejected_cells = len(x) + np.arange(len(y))[None]
+    message = re.escape(f"Gmsh node ordering of '{rejected}' cells")
+
+    raw = meshio.Mesh(points, [(kept, kept_gmsh.copy()), (rejected, rejected_cells.copy())])
+    with pytest.raises(ValueError, match=message):
+        Mesh(raw, reorder=True)
+    assert np.array_equal(raw.cells[0].data, kept_gmsh)                         # unchanged
+    assert np.array_equal(raw.cells[1].data, rejected_cells)
+    raw.cells.pop()                                                             # retry without it
+    mesh = Mesh(raw, reorder=True)
+    assert np.array_equal(mesh.cells[kept].numpy(), kept_cells)
+    measure = _Area.from_mesh(mesh, quadrature_order=2)(mesh.points).sum().item()
+    assert measure == pytest.approx(REFERENCE_MEASURE[kept_cls], rel=1e-12)
+
+    # the other direction: a mesh in TensorMesh order is not touched either
+    mesh = Mesh(meshio.Mesh(points, [(kept, kept_cells), (rejected, rejected_cells)]))
+    cells = {k: v.clone() for k, v in mesh.cells.items()}
+    with pytest.raises(ValueError, match=message):
+        mesh.to_meshio(reorder=True)
+    assert all(torch.equal(mesh.cells[k], v) for k, v in cells.items())
+
+
 def test_gmsh_helpers_leave_an_open_session_alone(tmp_path):
     _no_open_gmsh_session()                       # this test, too, opens and closes its own
     gmsh.initialize(readConfigFiles=False)

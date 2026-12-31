@@ -153,6 +153,23 @@ class Element:
     _gmsh_unsupported: Dict[int, Tuple[str, int]] = {}
 
     @classmethod
+    def _check_gmsh_ordering(cls, elements) -> None:
+        """Raise ``ValueError`` if :meth:`reorder` cannot convert these cells.
+
+        ``elements`` is a connectivity array (torch or NumPy) of shape ``[..., n_nodes]``.
+        A block without cells passes, whatever its width. :class:`~tensormesh.Mesh` calls
+        this for every block before it converts any of them.
+        """
+        shape = tuple(elements.shape)
+        if shape[-1] in cls._gmsh_unsupported and 0 not in shape[:-1]:
+            element_type, order = cls._gmsh_unsupported[shape[-1]]
+            raise ValueError(
+                f"TensorMesh does not support the Gmsh node ordering of '{element_type}' cells "
+                f"(order {order}) yet, so it cannot convert their connectivity from or to the "
+                f"Gmsh node order: the permutation it has for them would put most of the nodes "
+                f"that are neither vertices nor edge nodes in the wrong slots.")
+
+    @classmethod
     def reorder(cls, elements: torch.Tensor, to_gmsh: bool = True) -> torch.Tensor:
         r"""
         Reorder element connectivity between **TensorMesh internal ordering** and **Gmsh/VTK ordering**.
@@ -188,16 +205,12 @@ class Element:
             both directions, so :class:`~tensormesh.Mesh` with ``reorder=True``
             (:meth:`~tensormesh.Mesh.read`, :meth:`~tensormesh.Mesh.from_meshio`)
             and :meth:`~tensormesh.Mesh.to_meshio` with ``reorder=True`` raise
-            for such cells as well.
+            for such cells as well. Both check every block before they convert
+            any, so a rejected ``Mesh(..., reorder=True)`` leaves the meshio mesh
+            it was given unchanged. A block without cells is not rejected.
         """
+        cls._check_gmsh_ordering(elements)
         n_nodes = elements.shape[-1]
-        if n_nodes in cls._gmsh_unsupported:
-            element_type, order = cls._gmsh_unsupported[n_nodes]
-            raise ValueError(
-                f"TensorMesh does not support the Gmsh node ordering of '{element_type}' cells "
-                f"(order {order}) yet, so it cannot convert their connectivity from or to the "
-                f"Gmsh node order: the permutation it has for them would put most of the nodes "
-                f"that are neither vertices nor edge nodes in the wrong slots.")
         perm = cls.get_gmsh_permutation(n_nodes, device=elements.device)
         if to_gmsh:
             perm = torch.argsort(perm)

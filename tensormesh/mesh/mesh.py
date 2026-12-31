@@ -123,6 +123,11 @@ class Mesh(nn.Module):
 
         
     
+        if reorder:
+            # check every block before any is converted in place, so that a rejected
+            # call leaves the caller's meshio mesh unchanged
+            for cell in mesh.cells:
+                E.element_type2element(cell.type)._check_gmsh_ordering(cell.data)
         for i, cell in enumerate(mesh.cells):
             if reorder:
                 # Centralized reorder implementation lives in tensormesh.Element.reorder
@@ -382,6 +387,9 @@ class Mesh(nn.Module):
         """
         
         # Build cells (optionally reorder to Gmsh/VTK for export)
+        if reorder:
+            for k, v in self.cells.items():     # reject unsupported cells before any work
+                E.element_type2element(k)._check_gmsh_ordering(v)
         cells_out = {}
         for k, v in self.cells.items():
             conn = v.detach().cpu()
