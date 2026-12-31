@@ -9,9 +9,8 @@ from tensormesh.element.plot import plot_1d, plot_2d, plot_3d
 # Compute in float64: in float32 the shape functions of quadrilaterals and prisms of order 4 and of
 # hexahedra of orders 3 and 4 are not accurate, and get_basis_fns raises ValueError for them (see
 # "Accurate orders" in docs/source/example_gallery/basics.rst). The plotting helpers sample the
-# reference cell in the default dtype, so it is set to float64 as well.
+# reference cell in the default dtype, so the run below sets it to float64 too and then restores it.
 DTYPE = torch.float64
-torch.set_default_dtype(DTYPE)
 
 # Plot 1D basis functions for Line element
 
@@ -113,10 +112,15 @@ def plot_pyramid_basis_fns():
 
 
 if __name__ == "__main__":
-    plot_line_basis_fns()
-    plot_triangle_basis_fns()
-    plot_quadrilateral_basis_fns()
-    plot_tetrahedron_basis_fns()
-    plot_hexahedron_basis_fns()
-    plot_prism_basis_fns()
-    plot_pyramid_basis_fns()
+    default_dtype = torch.get_default_dtype()
+    torch.set_default_dtype(DTYPE)
+    try:
+        plot_line_basis_fns()
+        plot_triangle_basis_fns()
+        plot_quadrilateral_basis_fns()
+        plot_tetrahedron_basis_fns()
+        plot_hexahedron_basis_fns()
+        plot_prism_basis_fns()
+        plot_pyramid_basis_fns()
+    finally:
+        torch.set_default_dtype(default_dtype)
