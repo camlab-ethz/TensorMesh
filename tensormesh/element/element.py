@@ -177,65 +177,51 @@ class Element:
     # the nodes, and rounding errors grow with the order: these are the highest orders whose
     # errors on the reference cell (Kronecker delta, partition of unity, sum of the gradients,
     # measure and integral of a polynomial of full degree) stay within 1e-6 in float64 and 1e-3
-    # in float32, measured on a CPU with torch 2.16. Higher orders raise ValueError
-    # (_check_basis_order); the table is in docs/source/example_gallery/basics.rst.
+    # in float32, measured on a CPU with torch 2.16 for the orders of the mesh types. Higher orders
+    # raise ValueError (_check_basis_order); the table is in docs/source/example_gallery/basics.rst.
     _max_basis_order: Dict[torch.dtype, int] = {}
     # The highest order whose errors were measured for _max_basis_order: the highest order of the
-    # mesh types of the element (None: not measured). In a precision without a limit, orders above
-    # it are not known to be accurate, and the advice of _check_basis_order does not say they are.
+    # mesh types of the element that its get_basis has (None: not measured). In a precision without
+    # a limit, orders above it are accepted but not known to be accurate, and the advice of
+    # _check_basis_order does not say they are.
     _max_measured_basis_order: Optional[int] = None
 
-    @staticmethod
-    def _computed_dtype(dtype) -> Optional[torch.dtype]:
-        """The dtype that :meth:`get_basis_fns` computes in for its ``dtype`` argument, or None if
-        the argument gives no tensor, in which case the computation fails as it always did.
-
-        The argument goes to ``Tensor.type``, which also takes the names and the classes of the
-        tensor types, such as ``"torch.FloatTensor"``, ``torch.DoubleTensor`` and ``torch.Tensor``
-        (the default dtype), so the dtype is found the same way.
-        """
-        if isinstance(dtype, torch.dtype):
-            return dtype
-        try:
-            converted = torch.empty(0).type(dtype)
-        except Exception:   # not a type that Tensor.type takes: the computation raises as before
-            return None
-        # Tensor.type(None) returns the name of the type, not a tensor
-        return converted.dtype if isinstance(converted, torch.Tensor) else None
-
     @classmethod
-    def _check_basis_order(cls, order: int, dtype) -> None:
-        """Raise ``ValueError`` if the basis functions of ``order`` are not accurate in ``dtype``.
+    def _check_basis_order(cls, order: int, dtype: torch.dtype, given=None) -> None:
+        """Raise ``ValueError`` if the basis functions of ``order`` are not accurate when they are
+        computed in ``dtype``.
 
-        The limit is that of the dtype the computation uses (:meth:`_computed_dtype`), so the
-        names and classes of tensor types are checked as the dtype they stand for.
         ``torch.float64`` and ``torch.complex128`` follow the float64 limit of
         ``_max_basis_order``, every other floating-point or complex dtype follows the float32
-        limit, and other dtypes are not checked. :meth:`get_basis_fns` and
-        :meth:`get_basis_grad_fns` call this before they compute anything, so the result does
-        not depend on earlier calls.
+        limit, and other dtypes are not checked. ``given`` is the ``dtype`` argument of the
+        caller; the message names it when it is not ``dtype`` itself, for example the name or the
+        class of a tensor type.
+
+        :meth:`get_basis_fns` calls this on the dtype of the Vandermonde matrix just before it
+        inverts it, so no basis functions are built above the limit of the dtype they are computed
+        in. For a ``torch.dtype`` argument, :meth:`get_basis_fns` and :meth:`get_basis_grad_fns`
+        also call it before any work.
         """
-        computed = cls._computed_dtype(dtype)
-        if computed is None or not (computed.is_floating_point or computed.is_complex):
+        if not isinstance(dtype, torch.dtype) or not (dtype.is_floating_point or dtype.is_complex):
             return
-        double = computed in (torch.float64, torch.complex128)
+        double = dtype in (torch.float64, torch.complex128)
         reference = torch.float64 if double else torch.float32
         highest = cls._max_basis_order.get(reference)
         if highest is None or order <= highest:
             return
-        if isinstance(dtype, torch.dtype):
-            given = ""
-        elif isinstance(dtype, type):
-            given = f" (dtype={dtype.__module__}.{dtype.__qualname__})"
+        if given is None or given is dtype:
+            shown = ""
+        elif isinstance(given, type):
+            shown = f" (dtype={given.__module__}.{given.__qualname__})"
         else:
-            given = f" (dtype={dtype!r})"
-        follows = "" if computed == reference else f", which follows the limit of {reference}"
+            shown = f" (dtype={given!r})"
+        follows = "" if dtype == reference else f", which follows the limit of {reference}"
         message = (f"{cls.__name__} basis functions of order {order} are not accurate in "
-                   f"{computed}{given}{follows}: the highest accurate order in {reference} is "
+                   f"{dtype}{shown}{follows}: the highest accurate order in {reference} is "
                    f"{highest}.")
         advice = f"Use order {highest} or lower"
         if not double:
-            how = "call mesh.double() before assembling, or pass dtype=torch.float64"
+            how = "call mesh.double() before building the assembler, or pass dtype=torch.float64"
             highest_double = cls._max_basis_order.get(torch.float64)
             measured = cls._max_measured_basis_order
             if highest_double is not None and order > highest_double:
@@ -788,10 +774,12 @@ class Element:
 
         Returns polynomial basis functions that interpolate values at the element nodes:
         each basis function is 1 at its own node and 0 at the other nodes (the Kronecker
-        delta property), up to rounding errors that grow with the order. Each element
-        accepts only the orders whose errors on the reference cell, as measured for
-        :ref:`basis-order-limits`, stay within 1e-6 in float64 and 1e-3 in float32;
-        higher orders raise ``ValueError``.
+        delta property), up to rounding errors that grow with the order. No basis functions
+        are built above the limit of the dtype they are computed in, listed in
+        :ref:`basis-order-limits`: ``ValueError`` is raised instead. Up to the highest order
+        of the mesh types of the element, the basis functions returned have errors on the
+        reference cell, as measured there, within 1e-6 in float64 and 1e-3 in float32. Lines
+        and triangles have no limit in float64, and their higher orders were not measured.
 
         For example, for a linear triangle element (order=1), returns 3 basis functions
         corresponding to the 3 vertices. Each basis function is 1 at one vertex and 0
@@ -854,7 +842,8 @@ class Element:
         dtype : torch.dtype
             The float data type of the polynomial. Like ``Tensor.type``, it also takes the name
             or the class of a tensor type, such as ``"torch.FloatTensor"`` or
-            ``torch.DoubleTensor``, and the limits are those of the dtype it stands for.
+            ``torch.DoubleTensor``. The limits are those of the dtype in which the basis is
+            computed.
         device : torch.device
             The device to place the polynomial on.
 
@@ -866,11 +855,12 @@ class Element:
         Raises
         ------
         ValueError
-            If ``order`` is above the highest order at which the basis is accurate in
-            ``dtype``, for example 7 for quadrilaterals in float64 and 3 in float32. The
-            limits of every element are listed in :ref:`basis-order-limits`.
+            If ``order`` is above the limit of the dtype the basis is computed in, for
+            example 7 for quadrilaterals in float64 and 3 in float32. The limits of every
+            element are listed in :ref:`basis-order-limits`.
         """
-        cls._check_basis_order(order, dtype)
+        if isinstance(dtype, torch.dtype):          # refuse before any work
+            cls._check_basis_order(order, dtype)
 
         def adaptive_inv(x:torch.Tensor)->torch.Tensor:
             eps = 1e-7
@@ -892,6 +882,9 @@ class Element:
         polys = cls.get_polynomial(order, dtype, device).repeat(n_basis) # Polynomials [n_basis] n_vars=dim n_exp=n_basis
         
         V = polys.get_exp_terms(basis) # [n_basis, n_basis]
+        # check the dtype of the matrix that is inverted, whatever the spelling of dtype, the
+        # default dtype, the device context or the caches of get_basis and get_polynomial
+        cls._check_basis_order(order, V.dtype, given=dtype)
         coef = adaptive_inv(V).T # [n_basis, n_basis] 
         polys.reset_coef(coef)
         polys = polys.to(device)
@@ -955,10 +948,11 @@ class Element:
         Raises
         ------
         ValueError
-            If ``order`` is above the highest order at which the basis is accurate in
-            ``dtype``, as for :meth:`get_basis_fns`.
+            If ``order`` is above the limit of the dtype the basis is computed in, as for
+            :meth:`get_basis_fns`.
         """
-        cls._check_basis_order(order, dtype)
+        if isinstance(dtype, torch.dtype):          # refuse before any work
+            cls._check_basis_order(order, dtype)
         basis_fns = cls.get_basis_fns(order, dtype, device) # Polynomials [n_basis] n_vars=dim n_exp=n_basis
         return basis_fns.grad() # Polynomials [dim, n_basis] n_vars=dim n_terms = n_basis
 
@@ -1886,7 +1880,8 @@ class Line(Element):
     n_face   = 0
     n_cell   = 0
 
-    # orders 1 to 10 are accurate in float64 (see Element._max_basis_order)
+    # no limit in float64: orders 1 to 10, those of the mesh types, are accurate, and higher
+    # orders were not measured (see Element._max_basis_order)
     _max_basis_order = {torch.float32: 6}
     _max_measured_basis_order = 10
 
@@ -1942,7 +1937,8 @@ class Triangle(Element):
     n_face   = len(face)
     n_cell   = 0
 
-    # orders 1 to 10 are accurate in float64 (see Element._max_basis_order)
+    # no limit in float64: orders 1 to 10, those of the mesh types, are accurate, and higher
+    # orders were not measured (see Element._max_basis_order)
     _max_basis_order = {torch.float32: 5}
     _max_measured_basis_order = 10
 

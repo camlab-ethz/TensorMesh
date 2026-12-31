@@ -1,11 +1,13 @@
 """The orders at which the shape functions of each element are accurate.
 
 ``Element.get_basis_fns`` inverts the Vandermonde matrix of the monomials at the nodes, and the
-rounding errors of the result grow with the order. Each element accepts, in each dtype, the
-orders up to the limits listed in docs/source/example_gallery/basics.rst ("Accurate orders"), and
-``get_basis_fns`` and ``get_basis_grad_fns`` raise ``ValueError`` above them. These tests pin the
-table, the errors below the limits, the message, and that a high-order mesh is refused only where
-its shape functions are evaluated: generating, writing, reading and converting it still work.
+rounding errors of the result grow with the order. No shape functions are built above the limit
+of the dtype they are computed in, listed in docs/source/example_gallery/basics.rst ("Accurate
+orders"): ``get_basis_fns`` and ``get_basis_grad_fns`` raise ``ValueError`` instead. These tests
+pin the table, the errors below the limits at the orders of the mesh types, the message, that the
+limit is that of the dtype of the matrix whatever the dtype argument, the default dtype, the
+device context and the caches, and that a high-order mesh is refused only where its shape
+functions are evaluated: generating, writing, reading and converting it still work.
 """
 import meshio
 import pytest
@@ -106,7 +108,7 @@ def test_message():
     assert str(error.value) == (
         "Quadrilateral basis functions of order 4 are not accurate in torch.float32: the highest "
         "accurate order in torch.float32 is 3. Use order 3 or lower, or compute in torch.float64, "
-        "where order 4 is accurate: call mesh.double() before assembling, or pass "
+        "where order 4 is accurate: call mesh.double() before building the assembler, or pass "
         "dtype=torch.float64.")
     with pytest.raises(ValueError) as error:
         Quadrilateral.get_basis_grad_fns(8, torch.float64)
@@ -124,9 +126,10 @@ def test_tetrahedron_has_no_limit():
 
 
 @pytest.mark.parametrize("first", [torch.float64, torch.float32])
-def test_error_does_not_depend_on_earlier_calls(first):
-    # Quadrilateral 4 is accurate in float64 and refused in float32, whichever dtype comes first,
-    # however often, and whether the arguments are positional or keywords
+def test_torch_dtypes_are_refused_whichever_dtype_comes_first(first):
+    # with torch.dtype arguments, Quadrilateral 4 is built in float64 and refused in float32,
+    # whichever dtype comes first, however often, and whether the arguments are positional or
+    # keywords
     for _ in range(2):
         for dtype in (first, torch.float32 if first == torch.float64 else torch.float64):
             if dtype == torch.float64:
@@ -168,7 +171,7 @@ def test_integer_dtypes_are_not_checked():
 
 
 # the names and the classes of tensor types, which Tensor.type and so get_basis_fns take, and the
-# dtype each one stands for (None: torch.Tensor stands for the default dtype)
+# dtype each one gives (None: torch.Tensor gives the default dtype)
 SPELLINGS = [("torch.FloatTensor", torch.float32), (torch.FloatTensor, torch.float32),
              ("torch.DoubleTensor", torch.float64), (torch.DoubleTensor, torch.float64),
              ("torch.HalfTensor", torch.float16), (torch.HalfTensor, torch.float16),
@@ -184,11 +187,15 @@ def _spelling_params(spellings):
             for s, d in spellings]
 
 
+def _named(spelling):
+    """How the message names a dtype argument that is not a torch.dtype."""
+    return repr(spelling) if isinstance(spelling, str) else f"torch.{spelling.__name__}"
+
+
 @pytest.mark.parametrize("spelling, dtype", _spelling_params(SPELLINGS))
 def test_tensor_type_spellings_are_checked_as_their_dtype(spelling, dtype):
     dtype = dtype or torch.get_default_dtype()
     reference = torch.float64 if dtype in (torch.float64, torch.complex128) else torch.float32
-    name = repr(spelling) if isinstance(spelling, str) else f"torch.{spelling.__name__}"
     for cls in ORDERS:
         highest = LIMITS[cls][reference]
         if highest is None:
@@ -197,9 +204,16 @@ def test_tensor_type_spellings_are_checked_as_their_dtype(spelling, dtype):
             with pytest.raises(ValueError) as error:
                 method(highest + 1, spelling)
             message = str(error.value)
-            assert f"order {highest + 1} are not accurate in {dtype} (dtype={name})" in message
+            assert (f"order {highest + 1} are not accurate in {dtype} (dtype={_named(spelling)})"
+                    in message)
             assert f"the highest accurate order in {reference} is {highest}" in message
-        cls._check_basis_order(highest, spelling)                         # the order below passes
+
+
+def _same_bits(a, b):
+    """The same dtype, shape and bytes (torch.equal compares values, so it takes 0.0 for -0.0 and
+    tensors of different dtypes for equal)."""
+    return (a.dtype == b.dtype and a.shape == b.shape
+            and torch.equal(a.reshape(-1).view(torch.uint8), b.reshape(-1).view(torch.uint8)))
 
 
 @pytest.mark.parametrize("spelling, dtype", _spelling_params(REAL_SPELLINGS))
@@ -212,10 +226,10 @@ def test_tensor_type_spellings_give_the_same_basis_at_accepted_orders(spelling, 
         nodes = cls.get_basis(order, dtype, CPU)[:4]
         for method in (cls.get_basis_fns, cls.get_basis_grad_fns):       # values and gradients
             mine, theirs = method(order, spelling), method(order, dtype)
-            assert torch.equal(mine.map(nodes), theirs.map(nodes))
+            assert _same_bits(mine.map(nodes), theirs.map(nodes))
             # the same polynomials: every buffer (coefficients and exponents) bit for bit
             a, b = mine.state_dict(), theirs.state_dict()
-            assert a.keys() == b.keys() and all(torch.equal(a[k], b[k]) for k in a)
+            assert a.keys() == b.keys() and all(_same_bits(a[k], b[k]) for k in a)
 
 
 def test_complex_type_names_still_build_orders_1_and_2():
@@ -224,15 +238,18 @@ def test_complex_type_names_still_build_orders_1_and_2():
         Quadrilateral.get_basis_grad_fns(order, "torch.ComplexDoubleTensor")
 
 
-def test_arguments_that_give_no_dtype_are_not_checked():
+def test_arguments_that_give_no_float_dtype_fail_as_before():
     # None (Tensor.type then returns a name), strings Tensor.type does not take and integer types
-    # pass the check, and the computation fails on them as it did before the limits
-    for argument in (None, "float32", "torch.float32", "torch.LongTensor", torch.LongTensor):
-        Quadrilateral._check_basis_order(10, argument)
-    with pytest.raises(AttributeError):
-        Quadrilateral.get_basis_fns(10, None)
-    with pytest.raises(ValueError, match="invalid type: 'float32'"):
-        Quadrilateral.get_basis_fns(10, "float32")
+    # are not refused by the limits: the computation fails on them as it did before
+    for method in (Quadrilateral.get_basis_fns, Quadrilateral.get_basis_grad_fns):
+        with pytest.raises(AttributeError):
+            method(10, None)
+        for name in ("float32", "torch.float32"):
+            with pytest.raises(ValueError, match=f"invalid type: '{name}'"):
+                method(10, name)
+        for integer in ("torch.LongTensor", torch.LongTensor):  # torch.linalg does not take them
+            with pytest.raises(RuntimeError):
+                method(10, integer)
 
 
 def test_float64_advice_only_for_measured_orders():
@@ -245,9 +262,102 @@ def test_float64_advice_only_for_measured_orders():
             cls.get_basis_fns(order, torch.float32)
         message = str(error.value)
         assert "is accurate:" not in message
-        assert (f"compute in torch.float64 (call mesh.double() before assembling, or pass "
-                f"dtype=torch.float64), where {cls.__name__} basis functions have no limit but "
-                f"were measured only up to order 10.") in message
+        assert (f"compute in torch.float64 (call mesh.double() before building the assembler, "
+                f"or pass dtype=torch.float64), where {cls.__name__} basis functions have no "
+                f"limit but were measured only up to order 10.") in message
+
+
+# ---------------------------------------------------------------------------
+# the limit is that of the dtype of the matrix that is inverted
+
+ELEMENTS = (Line, Triangle, Quadrilateral, Tetrahedron, Hexahedron, Prism, Pyramid)
+
+
+@pytest.fixture
+def fresh_caches():
+    """Empty the caches of the shape functions and of their inputs before and after the test, and
+    restore the default dtype: the tests below fill these caches under other default dtypes."""
+    default = torch.get_default_dtype()
+
+    def clear():
+        for cls in ELEMENTS:
+            for method in (cls.get_basis, cls.get_polynomial, cls.get_basis_fns,
+                           cls.get_basis_grad_fns):
+                method.cache_clear()
+
+    clear()
+    yield
+    torch.set_default_dtype(default)
+    clear()
+
+
+def _assert_built_where_accepted(cls, order, fns, gradients):
+    """``fns`` was computed in a dtype that accepts ``order`` and is accurate in it: the Kronecker
+    delta property for the values, gradients that sum to 0 over the basis functions."""
+    dtypes = {buffer.dtype for buffer in fns.state_dict().values()}
+    assert len(dtypes) == 1
+    dtype = dtypes.pop()
+    assert _accepted(cls, dtype, order), f"order {order} built in {dtype}"
+    at_nodes = fns.map(cls.get_basis(order, torch.float64, CPU).to(dtype)).double()
+    if gradients:                                          # [n_nodes, dim, n_basis]
+        error = (at_nodes.sum(-1).abs().max() / at_nodes.abs().max()).item()
+    else:
+        error = (at_nodes - torch.eye(at_nodes.shape[-1], dtype=torch.float64)).abs().max().item()
+    assert error <= BOUND[dtype], f"error {error:.2e} in {dtype}"
+
+
+@pytest.mark.parametrize("warm", ["none", "nodes", "monomials", "both", "values", "gradients"])
+@pytest.mark.parametrize("spelling", [torch.Tensor, "torch.Tensor"], ids=["class", "name"])
+def test_no_inaccurate_build_whatever_the_default_dtype_and_the_caches(spelling, warm,
+                                                                       fresh_caches):
+    # torch.Tensor gives the default dtype, and the caches of get_basis and get_polynomial can
+    # hold nodes or monomials computed under another default: fill them under float32 and call
+    # under float64, or build the shape functions under float64 and call under float32. Each
+    # call raises or returns shape functions computed in a dtype that accepts the order, and
+    # with float32 nodes and monomials under a float64 default it raises the limit's error.
+    cls, order = Quadrilateral, 4                         # accepted in float64, not in float32
+    torch.set_default_dtype(torch.float32)
+    if warm in ("nodes", "both"):
+        cls.get_basis(order, spelling, CPU)
+    if warm in ("monomials", "both"):
+        cls.get_polynomial(order, spelling, CPU)
+    if warm in ("values", "gradients"):
+        torch.set_default_dtype(torch.float64)
+        cls.get_basis_fns(order, spelling)
+        if warm == "gradients":
+            cls.get_basis_grad_fns(order, spelling)
+        torch.set_default_dtype(torch.float32)
+    else:
+        torch.set_default_dtype(torch.float64)
+    for method, gradients in ((cls.get_basis_fns, False), (cls.get_basis_grad_fns, True)):
+        if warm == "both":
+            with pytest.raises(ValueError) as error:
+                method(order, spelling)
+            assert (f"order 4 are not accurate in torch.float32 (dtype={_named(spelling)})"
+                    in str(error.value))
+            continue
+        try:
+            fns = method(order, spelling)
+        except (ValueError, AssertionError):    # refused, or nodes and monomials of two dtypes
+            continue
+        _assert_built_where_accepted(cls, order, fns, gradients)
+
+
+@pytest.mark.parametrize("spelling", ["torch.FloatTensor", torch.FloatTensor, "torch.Tensor",
+                                      torch.Tensor], ids=["FloatTensor-name", "FloatTensor-class",
+                                                          "Tensor-name", "Tensor-class"])
+@pytest.mark.parametrize("cls, order", [(Quadrilateral, 4), (Line, 7)])
+def test_no_inaccurate_build_inside_a_device_context(cls, order, spelling, fresh_caches):
+    # inside torch.device("meta") the shape functions are refused as on the CPU: with the nodes
+    # and monomials of the CPU cached they would be built on the CPU in float32
+    cls.get_basis(order, spelling, CPU)
+    cls.get_polynomial(order, spelling, CPU)
+    with torch.device("meta"):
+        for method in (cls.get_basis_fns, cls.get_basis_grad_fns):       # values and gradients
+            with pytest.raises(ValueError) as error:
+                method(order, spelling, CPU)
+            assert (f"order {order} are not accurate in torch.float32 (dtype={_named(spelling)})"
+                    in str(error.value))
 
 
 # ---------------------------------------------------------------------------
@@ -359,10 +469,10 @@ def _relative(result, reference):
 
 
 def test_a_cast_keeps_the_tables_built_in_float64(tmp_path):
-    # an assembler that has built its tables in float64 keeps them when it is cast to float32: its
-    # results are those tables rounded to float32 (relative differences from float64 of 6e-8 to
-    # 4e-7 on the machine the limits were measured on, where the float32 construction the limits
-    # refuse is off by 0.08 to 0.75)
+    # an assembler that has built its tables in float64 keeps them when it is cast to float32,
+    # and with its points unchanged, near the origin, its results stay accurate (relative
+    # differences from float64 of 6e-8 to 4e-7 on the machine the limits were measured on, where
+    # the float32 construction the limits refuse is off by 0.08 to 0.75)
     mesh, _ = _unit_square(tmp_path, 4)
     laplace = LaplaceElementAssembler.from_mesh(mesh, quadrature_order=10)
     area = _Area.from_mesh(mesh, quadrature_order=10)
