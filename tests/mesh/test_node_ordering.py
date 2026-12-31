@@ -26,8 +26,8 @@ import numpy as np
 import pytest
 import torch
 
-from tensormesh import (LaplaceElementAssembler, Mesh, NodeAssembler, Hexahedron, Line, Prism,
-                        Pyramid, Quadrilateral, Tetrahedron, Triangle)
+from tensormesh import (LaplaceElementAssembler, Mesh, MeshGen, NodeAssembler, Hexahedron, Line,
+                        Prism, Pyramid, Quadrilateral, Tetrahedron, Triangle)
 from tensormesh.element import element_type2element, element_type2order
 
 
@@ -214,10 +214,10 @@ GMSH_TO_TENSORMESH = {
               np.array([0.5, 0.5, 0.0])),
 }
 # the Gmsh cells that TensorMesh reads with reorder=True: up to these orders
-GMSH_READ = {Line: 10, Triangle: 10, Quadrilateral: 3, Tetrahedron: 4, Hexahedron: 1, Prism: 1,
+GMSH_READ = {Line: 10, Triangle: 10, Quadrilateral: 10, Tetrahedron: 4, Hexahedron: 1, Prism: 1,
              Pyramid: 1}
 # TensorMesh does not support the Gmsh node ordering of these yet, so Element.reorder raises
-GMSH_ORDERING_UNSUPPORTED = {Quadrilateral: range(4, 11), Prism: range(5, 10)}
+GMSH_ORDERING_UNSUPPORTED = {Prism: range(5, 10)}
 SERENDIPITY = {"quad8", "hexahedron20"}
 A_MAP = np.array([[1.3, 0.2, -0.1], [0.1, 0.9, 0.3], [-0.2, 0.15, 1.1]])   # det > 0
 B_MAP = np.array([0.4, -0.7, 0.25])
@@ -335,7 +335,7 @@ def test_unsupported_gmsh_ordering_raises_for_any_geometry(element_type, cls, or
     assert np.array_equal(mesh.to_meshio().cells_dict[element_type], cells)
 
 
-@pytest.mark.parametrize("element_type, n_nodes", [("quad25", 25), ("wedge126", 126)])
+@pytest.mark.parametrize("element_type, n_nodes", [("wedge126", 126), ("wedge550", 550)])
 def test_empty_unsupported_block_is_converted(element_type, n_nodes):
     # regression: a block without cells was rejected for its width alone; it has nothing
     # to convert, and both directions pass it on as before
@@ -357,7 +357,7 @@ def test_empty_unsupported_block_is_converted(element_type, n_nodes):
 REFERENCE_MEASURE = {Triangle: 1 / 2, Quadrilateral: 1.0, Tetrahedron: 1 / 6}
 
 
-@pytest.mark.parametrize("kept, rejected", [("quad", "quad25"), ("triangle6", "quad25"),
+@pytest.mark.parametrize("kept, rejected", [("quad", "wedge126"), ("triangle6", "wedge550"),
                                             ("tetra10", "wedge126")])
 def test_rejected_conversion_changes_nothing(kept, rejected):
     # regression: Mesh(..., reorder=True) converted the blocks before the rejected one in
@@ -365,6 +365,7 @@ def test_rejected_conversion_changes_nothing(kept, rejected):
     kept_cls, rejected_cls = element_type2element(kept), element_type2element(rejected)
     x = kept_cls.get_basis(element_type2order[kept], torch.float64).numpy()   # reference cell
     y = rejected_cls.get_basis(element_type2order[rejected], torch.float64).numpy() + 2.0
+    x = np.pad(x, ((0, 0), (0, y.shape[1] - x.shape[1])))                       # z = 0 for 2D
     points = np.concatenate([x, y])
     kept_cells = np.arange(len(x))[None]                                        # TensorMesh order
     kept_gmsh = kept_cls.reorder(torch.from_numpy(kept_cells), to_gmsh=True).numpy()
@@ -399,6 +400,9 @@ def test_gmsh_helpers_leave_an_open_session_alone(tmp_path):
             _write_gmsh_reference_cell(str(tmp_path / "cell.msh"), Triangle, 5)
         with pytest.raises(pytest.fail.Exception, match="already open"):
             _gmsh_square(tmp_path, 5)
+        for generator in QUAD_GENERATORS:
+            with pytest.raises(pytest.fail.Exception, match="already open"):
+                _gmsh_quads(tmp_path, generator, 4)
         assert gmsh.isInitialized()
         assert gmsh.option.getNumber("Mesh.MeshSizeMax") == 0.25
     finally:
@@ -474,6 +478,128 @@ def test_order5_integrals_on_the_unit_square(tmp_path):
 
 
 # ---------------------------------------------------------------------------
+# quadrilaterals of order 1 to 10 from Gmsh
+# ---------------------------------------------------------------------------
+
+def test_quadrilateral_permutation_orders_1_to_3_unchanged():
+    # the permutations of the orders that were right before the fix, bit for bit
+    before = {4: [0, 1, 3, 2], 9: [0, 1, 3, 2, 4, 7, 5, 6, 8],
+              16: [0, 1, 3, 2, 4, 5, 11, 10, 6, 7, 9, 8, 12, 13, 15, 14]}
+    for n_nodes, perm in before.items():
+        assert Quadrilateral.get_gmsh_permutation(n_nodes).tolist() == perm
+
+
+def test_quadrilateral_reference_nodes_follow_the_documented_layout():
+    # the permutation and the expected positions of the other quad tests both come from
+    # get_basis; these literals (order * position) pin its layout: the vertices, the edges
+    # 01, 02, 13 and 23 of these vertices (bottom, left, right, top), each from its first
+    # vertex, then the interior row by row, x fastest
+    layout = {
+        4: [(0, 0), (4, 0), (0, 4), (4, 4),
+            (1, 0), (2, 0), (3, 0),
+            (0, 1), (0, 2), (0, 3),
+            (4, 1), (4, 2), (4, 3),
+            (1, 4), (2, 4), (3, 4),
+            (1, 1), (2, 1), (3, 1),
+            (1, 2), (2, 2), (3, 2),
+            (1, 3), (2, 3), (3, 3)],
+        5: [(0, 0), (5, 0), (0, 5), (5, 5),
+            (1, 0), (2, 0), (3, 0), (4, 0),
+            (0, 1), (0, 2), (0, 3), (0, 4),
+            (5, 1), (5, 2), (5, 3), (5, 4),
+            (1, 5), (2, 5), (3, 5), (4, 5),
+            (1, 1), (2, 1), (3, 1), (4, 1),
+            (1, 2), (2, 2), (3, 2), (4, 2),
+            (1, 3), (2, 3), (3, 3), (4, 3),
+            (1, 4), (2, 4), (3, 4), (4, 4)],
+    }
+    for order, points in layout.items():
+        expected = torch.tensor(points, dtype=torch.float64) / order
+        x = Quadrilateral.get_basis(order, torch.float64)
+        assert x.shape == expected.shape
+        off = ~((x - expected).abs() <= 1e-14).all(dim=-1)           # a NaN counts as off
+        assert not off.any(), f"order {order}: slots {off.nonzero().flatten().tolist()} off"
+
+
+QUAD = {p: "quad" if p == 1 else f"quad{(p + 1) ** 2}" for p in range(1, 11)}
+# the generators that make quads, and the area of their domain; the cells of all but
+# gen_hollow_circle are straight
+QUAD_GENERATORS = {
+    "gen_rectangle": (lambda order, path: Mesh.gen_rectangle(
+        chara_length=0.5, order=order, element_type="quad", cache_path=path), 1.0),
+    "gen_hollow_rectangle": (lambda order, path: Mesh.gen_hollow_rectangle(
+        chara_length=0.5, order=order, element_type="quad", cache_path=path), 0.75),
+    "gen_L": (lambda order, path: Mesh.gen_L(
+        chara_length=0.5, order=order, element_type="quad", cache_path=path), 0.75),
+    "MeshGen": (lambda order, path: MeshGen(order=order, chara_length=0.5, cache_path=path)
+                .add_rectangle(0.0, 0.0, 2.0, 1.0, element="quad").gen(), 2.0),
+    "gen_hollow_circle": (lambda order, path: Mesh.gen_hollow_circle(
+        chara_length=0.5, order=order, element_type="quad", cache_path=path), 3 * np.pi),
+}
+# TensorMesh's quad basis (get_basis_fns) loses accuracy with the order, whatever the node
+# order: the relative error of the area of these meshes is up to 3e-12 at order 4 and 3e-11
+# at order 5
+QUAD_AREA_RTOL = {4: 1e-10, 5: 1e-9}
+
+
+def _gmsh_quads(tmp_path, generator, order):
+    _no_open_gmsh_session()               # the generators open and close a session of their own
+    path = str(tmp_path / f"{generator}_{order}.msh")
+    return QUAD_GENERATORS[generator][0](order, path), path
+
+
+def _quad_det_j(mesh, order, n=21):
+    """det J of every quad of this order at n x n points of the reference square: [E, n * n]."""
+    x = mesh.points[mesh.cells[QUAD[order]]].to(torch.float64)                  # [E, nb, 2]
+    g = torch.cartesian_prod(*[torch.linspace(0, 1, n, dtype=torch.float64)] * 2)
+    grad = Quadrilateral.get_basis_fns(order, torch.float64).grad().map(g)      # [n * n, 2, nb]
+    return torch.linalg.det(torch.einsum("gdn,enk->egkd", grad, x))
+
+
+@pytest.mark.parametrize("order", [4, 5])
+@pytest.mark.parametrize("generator", ["gen_rectangle", "gen_hollow_rectangle", "gen_L",
+                                       "MeshGen"])
+def test_generator_quads_sit_at_reference_positions(tmp_path, generator, order):
+    # regression: orders 4 to 10 took most interior nodes for the wrong slots, and the folded
+    # cells (det J < 0) gave an area of 3.04 for the unit square at order 4
+    mesh, path = _gmsh_quads(tmp_path, generator, order)
+    cell_type = QUAD[order]
+    assert mesh.check_node_ordering()[cell_type] == 0
+    # straight cells: every node sits at the bilinear image of its reference position
+    x = mesh.points[mesh.cells[cell_type]].to(torch.float64)                    # [E, nb, 2]
+    s, t = Quadrilateral.get_basis(order, torch.float64).T
+    bilinear = torch.stack([(1 - s) * (1 - t), s * (1 - t), (1 - s) * t, s * t], -1)
+    err = (x - bilinear @ x[:, :4]).norm(dim=-1).amax(dim=0)                    # [nb]
+    off = ~(err <= 1e-11)                                                      # a NaN counts as off
+    assert not off.any(), f"slots off their reference positions: {off.nonzero().flatten().tolist()}"
+    assert _quad_det_j(mesh, order).min() > 0
+    area = _Area.from_mesh(mesh, quadrature_order=2 * order + 2)(mesh.points).sum().item()
+    assert area == pytest.approx(QUAD_GENERATORS[generator][1], rel=QUAD_AREA_RTOL[order])
+    if generator == "MeshGen":                    # it deletes its file: convert there and back
+        back = Mesh(mesh.to_meshio(reorder=True), reorder=True)
+        assert torch.equal(back.cells[cell_type], mesh.cells[cell_type])
+        return
+    # the vertices are the Gmsh corners 0, 1, 3, 2, and the export gives the Gmsh connectivity
+    gmsh_cells = meshio.read(path).cells_dict[cell_type]
+    assert np.array_equal(mesh.cells[cell_type][:, :4].numpy(), gmsh_cells[:, [0, 1, 3, 2]])
+    assert np.array_equal(mesh.to_meshio(reorder=True).cells_dict[cell_type], gmsh_cells)
+
+
+def test_gen_hollow_circle_order4_quads(tmp_path):
+    # curved cells: det J > 0, and the area of the annulus 1 < r < 2 is 3 pi up to the error
+    # of the degree-4 boundary, a relative error of 1.3e-8 here (3.2e-10 at chara_length 0.25,
+    # and 2.7e-6 here with cells of order 3)
+    mesh, path = _gmsh_quads(tmp_path, "gen_hollow_circle", 4)
+    assert mesh.check_node_ordering() == {"quad25": 0}
+    assert _quad_det_j(mesh, 4).min() > 0
+    area = _Area.from_mesh(mesh, quadrature_order=10)(mesh.points).sum().item()
+    assert area == pytest.approx(3 * np.pi, rel=1e-7)
+    gmsh_cells = meshio.read(path).cells_dict["quad25"]
+    assert np.array_equal(mesh.cells["quad25"][:, :4].numpy(), gmsh_cells[:, [0, 1, 3, 2]])
+    assert np.array_equal(mesh.to_meshio(reorder=True).cells_dict["quad25"], gmsh_cells)
+
+
+# ---------------------------------------------------------------------------
 # valid curved cells load: the constructor does not judge the other nodes
 # ---------------------------------------------------------------------------
 
@@ -495,8 +621,9 @@ def _bubble(cls, order):
     return x
 
 
-@pytest.mark.parametrize("element_type", ["triangle15", "triangle21", "quad16", "tetra20",
-                                          "tetra35", "hexahedron27", "wedge18"])
+@pytest.mark.parametrize("element_type", ["triangle15", "triangle21", "quad16", "quad25",
+                                          "quad121", "tetra20", "tetra35", "hexahedron27",
+                                          "wedge18"])
 def test_valid_curved_cells_load(tmp_path, element_type):
     # regression: a check of the face and interior nodes against positions predicted from
     # the vertices and edge nodes rejected valid cells like these
