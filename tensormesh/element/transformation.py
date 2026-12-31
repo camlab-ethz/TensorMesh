@@ -15,6 +15,33 @@ def _version_counter(tensor: torch.Tensor) -> Optional[int]:
         return None
 
 
+#: the probes of torch.func: whether a tensor is wrapped by a transform, whether any transform is active
+_WRAPPED = getattr(getattr(torch._C, "_functorch", None), "is_functorch_wrapped_tensor", None)
+_ACTIVE = getattr(torch._C, "_are_functorch_transforms_active", None)
+
+
+def _mark(tensor: torch.Tensor):
+    """What tells later whether ``tensor`` still has its values of now: its
+    version counter; for an inference tensor, which has none, a copy of the
+    values; ``None`` (it never tells) for a tensor wrapped by a
+    :mod:`torch.func` transform, whose in-place changes need not move its
+    counter (under ``vmap``)."""
+    if _WRAPPED(tensor) if _WRAPPED is not None else (_ACTIVE is not None and _ACTIVE()):
+        return None
+    version = _version_counter(tensor)
+    return tensor.detach().clone() if version is None else version
+
+
+def _unchanged(tensor: torch.Tensor, mark) -> bool:
+    """Whether ``tensor`` has the values it had when ``mark`` was taken from it."""
+    if isinstance(mark, int):
+        return _version_counter(tensor) == mark
+    try:
+        return mark is not None and torch.equal(tensor, mark)
+    except (RuntimeError, NotImplementedError):   # no comparison on this device (meta)
+        return False
+
+
 class Transformation(nn.Module):
     """Reference-to-physical mapping for one element-type block of a mesh.
 
@@ -29,6 +56,19 @@ class Transformation(nn.Module):
     the coordinates change. While the points require grad (and grad mode is
     on) nothing geometric is cached, so every call builds its own autograd
     graph.
+
+    A cached quantity is served only for the points and connectivity it was
+    computed from: the same tensors (held, so compared as objects), not
+    changed in place since (by their version counters; inference tensors,
+    which have none, by a copy of their values). After an in-place change,
+    another tensor assigned in their place, a load (``load_state_dict``) or
+    a copy (``copy``, ``deepcopy``, pickling), the geometry is computed again
+    on its next use, under the same buffer names, so the keys of
+    ``state_dict()`` stay those of earlier versions. A cast or a move
+    (``.to()``, ``.double()``, ...) converts a cache that holds with the
+    points, as before. For points wrapped by a :mod:`torch.func` transform
+    (whose in-place changes under ``vmap`` leave the version counter as it
+    was) the geometry is computed on every use.
 
     Examples
     --------
@@ -122,6 +162,12 @@ class Transformation(nn.Module):
         "_jxf", "_jxf_tri", "_jxf_quad",
     )
 
+    # What the cached geometry is computed from (see _is_cached): ``(points, mark, elements, mark)``, or None; and
+    # the names of the geometry buffers computed from it. Not buffers, so not saved; the defaults also serve
+    # modules pickled by earlier versions, which compute their geometry again.
+    _computed_from: Optional[tuple] = None
+    _fresh: frozenset = frozenset()
+
     def __init__(self, 
                  points:torch.Tensor,
                  elements:torch.Tensor,
@@ -194,17 +240,88 @@ class Transformation(nn.Module):
         if not unchanged:
             for name in self._GEOMETRY_BUFFERS:
                 self._buffers.pop(name, None)
+            self._computed_from, self._fresh = self._label(*self._held()), frozenset()
             # lets holders of geometry tensors (e.g. compiled assembly) notice
             self._geometry_version = getattr(self, "_geometry_version", -1) + 1
 
-    def _is_cached(self, name:str)->bool:
-        """Whether the geometry buffer ``name`` may be served from the cache.
+    def _is_cached(self, *names:str)->bool:
+        """Whether the geometry buffers ``names`` may be served from the cache.
 
-        False when it is missing, and also while the points require grad with
-        grad mode on: such a buffer belongs to an earlier autograd graph, so
-        it is recomputed (and replaced) on every call.
+        Only buffers computed from the points and connectivity held now, not
+        changed since (see :meth:`_follow`), are; and none while the points
+        require grad with grad mode on: such a buffer belongs to an earlier
+        autograd graph, so it is recomputed (and replaced) on every call.
         """
-        return name in self._buffers and not (torch.is_grad_enabled() and self.points.requires_grad)
+        if not self._fresh.issuperset(names):          # computed (again) whatever the points
+            return False
+        points = self._follow()
+        return (self._fresh.issuperset(names) and all(name in self._buffers for name in names)
+                and not (torch.is_grad_enabled() and points.requires_grad))
+
+    def _held(self) -> Tuple[torch.Tensor, torch.Tensor]:
+        """The points and the connectivity held now."""
+        points, elements = self._buffers.get("points"), self._buffers.get("elements")
+        return (self.points if points is None else points,         # a parameter assigned in their place
+                self.elements if elements is None else elements)
+
+    @staticmethod
+    def _label(points: torch.Tensor, elements: torch.Tensor) -> Optional[tuple]:
+        """``(points, mark, elements, mark)`` (see :func:`_mark`); None for tensors
+        wrapped by a :mod:`torch.func` transform, which are not held."""
+        points_mark, elements_mark = _mark(points), _mark(elements)
+        if points_mark is None or elements_mark is None:
+            return None
+        return points, points_mark, elements, elements_mark
+
+    def _holds(self, points: torch.Tensor, elements: torch.Tensor) -> bool:
+        """Whether the cached geometry is computed from ``points`` and ``elements`` as they are now."""
+        label = self._computed_from
+        return (label is not None and label[0] is points and label[2] is elements
+                and _unchanged(points, label[1]) and _unchanged(elements, label[3]))
+
+    def _follow(self) -> torch.Tensor:
+        """Forget the cached geometry if the points or the connectivity changed
+        since it was computed: other tensors in their place, or the same ones
+        changed in place (or loaded, see :meth:`_load_from_state_dict`). The
+        buffers stay registered (as their names in ``state_dict()``) until
+        computed again. Returns the points held now."""
+        points, elements = self._held()
+        if not self._holds(points, elements):
+            self._computed_from, self._fresh = self._label(points, elements), frozenset()
+            self._geometry_version = getattr(self, "_geometry_version", -1) + 1
+        return points
+
+    def _geometry_key(self) -> int:
+        """A number that changes whenever the geometry may have: for holders of geometry tensors (compiled assembly)."""
+        self._follow()
+        return self._geometry_version
+
+    def register_buffer(self, name: str, tensor: Optional[torch.Tensor], persistent: bool = True) -> None:
+        # A geometry buffer is registered just after its computation, from the tensors held now: the label is
+        # renewed for them if needed (forgetting what was computed from others) and the buffer joins it.
+        super().register_buffer(name, tensor, persistent)
+        if name in self._GEOMETRY_BUFFERS:
+            self._follow()
+            if self._computed_from is not None:
+                self._fresh = self._fresh | {name}
+
+    def _load_from_state_dict(self, *args, **kwargs):
+        # A load copies into the tensors held, or puts others in their place (``assign``; in swap mode the tensor
+        # stays and its version counter can repeat): the geometry is computed again on its next use. An
+        # override, not a hook: nothing is added to the module state or its pickles.
+        self._computed_from, self._fresh = None, frozenset()
+        super()._load_from_state_dict(*args, **kwargs)
+
+    def __getstate__(self):
+        # A copy (copy, deepcopy, pickling) computes its geometry again on its first use: the label is not copied
+        # (the copied points start a version counter of their own, and their values may have changed since the
+        # geometry was computed). A shallow copy gets a buffer dict of its own, so that what it computes does not
+        # reach the original.
+        state = super().__getstate__() if "__getstate__" in vars(nn.Module) else self.__dict__.copy()  # torch 2.0
+        state["_buffers"] = type(state["_buffers"])(state["_buffers"])
+        state.pop("_computed_from", None)
+        state.pop("_fresh", None)
+        return state
 
     def _volume_geometry(self)->Tuple[torch.Tensor, torch.Tensor]:
         """Shape gradients and ``JxW`` at the volume quadrature points.
@@ -213,7 +330,7 @@ class Transformation(nn.Module):
         together. The Jacobians themselves are not kept: assembly does not
         need them, and :attr:`jacobian` rebuilds them without an inverse.
         """
-        if not (self._is_cached("_shape_grad") and self._is_cached("_jxw")):
+        if not self._is_cached("_shape_grad", "_jxw"):
             w, q = self.quadrature
             shape_grad, jacobian = self.element.eval_shape_grad(
                 self.element_coords, q, self.basis_order, self.quadrature_order)
@@ -270,7 +387,15 @@ class Transformation(nn.Module):
                 )
                 out = out.real.to(real_dtype)
             return out
-        return super()._apply(_real_only, recurse=recurse)
+        # A cache that holds for the points is converted with them, and holds for the converted tensors; any
+        # other is computed again (the label names the tensors before the cast).
+        points, elements = self._held()
+        converted = self._fresh if self._holds(points, elements) else frozenset()
+        module = super()._apply(_real_only, recurse=recurse)
+        now = self._held()
+        if converted and (now[0] is not points or now[1] is not elements):
+            self._computed_from, self._fresh = self._label(*now), converted
+        return module
     
     @property
     def element_coords(self)->torch.Tensor:
@@ -1411,7 +1536,7 @@ class Transformation(nn.Module):
         e1 = n_e if element_batch == -1 else min(e0 + element_batch, n_e)
         q1 = n_q if quadrature_batch == -1 else min(q0 + quadrature_batch, n_q)
         full = e0 == 0 and e1 == n_e and q0 == 0 and q1 == n_q
-        if full or (self._is_cached("_shape_grad") and self._is_cached("_jxw")):
+        if full or self._is_cached("_shape_grad", "_jxw"):
             shape_grad, jxw = self._volume_geometry()
             return shape_grad[e0:e1, q0:q1], jxw[e0:e1, q0:q1] # [n_element, n_batch, n_basis, dim], [n_element, n_batch]
         w, q = self.batch_quadrature(q0, q1 - q0)
