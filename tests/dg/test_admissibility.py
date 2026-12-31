@@ -340,6 +340,7 @@ def test_exterior_states():
 # catches: time_step that evaluates other states when it checks (the states shared with the speeds and the
 # diffusivities), or that changes its result
 @pytest.mark.parametrize("kind", ["euler", "euler+av", "function", "navier_stokes+av"])
+@pytest.mark.filterwarnings("ignore:.*is not tangential to the wall:UserWarning")   # walls of several orientations
 def test_time_step_with_the_check_is_the_time_step(kind):
     V = FunctionSpace(R.fixture("tri"), "DG", 2)
     b = V.mesh.entities.boundary_facets
