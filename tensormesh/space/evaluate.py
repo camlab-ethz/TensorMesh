@@ -103,10 +103,13 @@ class EvaluatorBase(nn.Module):
     r"""Machinery shared by the evaluators of :mod:`tensormesh.space` (experimental).
 
     A subclass registers its index buffers on the device of ``mesh.points``,
-    names in ``_GEOMETRY_INDEX`` the connectivity buffer its geometry is
-    computed from, implements :meth:`_make_working`, plans its contractions
-    with :meth:`_register_groups` and calls :meth:`update_points` at the end
-    of its constructor.
+    names in ``_GEOMETRY_INDEX`` the connectivity buffer whose identity labels
+    its geometry (the ``elements`` a :class:`SpaceEvaluator` computes it from;
+    the ``facets`` of a :class:`~tensormesh.space.TraceEvaluator`, which
+    computes it from index buffers derived from them), keeps its reference
+    tables in ``_canonical``, implements :meth:`_make_working` from them,
+    plans its contractions with :meth:`_register_groups` and calls
+    :meth:`update_points` at the end of its constructor.
 
     * ``points`` is the only floating-point buffer, and it is always a
       contiguous real tensor. Reference tables are float64 tables cached on
@@ -161,7 +164,8 @@ class EvaluatorBase(nn.Module):
       inference points.
     """
 
-    #: the connectivity buffer the geometry is computed from; its identity is part of the memo's label
+    #: the connectivity buffer whose identity is part of the memo's label (for a trace its facets, from which
+    #: the index buffers its geometry is computed from are derived)
     _GEOMETRY_INDEX: str = ""
 
     def __init__(self, space, quadrature_order: int):
@@ -598,7 +602,10 @@ class SpaceEvaluator(EvaluatorBase):
     ``.float()`` truncates the points buffer: after returning to float64,
     pass the full-precision points again with :meth:`update_points`. Any cast
     or move drops the cached geometry, which is recomputed from the cast
-    points. Casting the module to a complex dtype leaves the geometry real;
+    points. The replicas of :class:`torch.nn.DataParallel` start without
+    cached geometry and rebuild it, with the working tables, in every forward
+    (about 3 ms per forward on two GPUs in one measurement); their results
+    are exact. Casting the module to a complex dtype leaves the geometry real;
     complex DOF vectors need no cast.
 
     Parameters
