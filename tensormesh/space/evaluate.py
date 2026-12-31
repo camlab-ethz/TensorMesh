@@ -103,14 +103,17 @@ class EvaluatorBase(nn.Module):
       otherwise computes from them and releases a memo it cannot serve: points
       that an assignment or :func:`torch.func.functional_call` puts in the
       buffer get their own geometry, and no read changes the registered names.
-      Nothing is kept while the points require grad with grad mode on (every
-      call then builds its own graph, the rule of
+      No new geometry is kept while the points require grad with grad mode
+      on (every call then builds its own graph, the rule of
       :class:`~tensormesh.Transformation`, #68), checked again once a result
-      is computed, and no result that carries a graph; nothing for inference
-      tensors (whose in-place changes cannot be tracked), for
-      :mod:`torch.func` and dual tensors, or if the points change during the
-      computation; under :func:`torch.inference_mode` the memo is read but not
-      written. It is dropped by :meth:`update_points` with other points, by
+      is computed, and no result that carries a graph; geometry kept before
+      for the tensors held, without grad, stays for the reads without grad.
+      Nothing is kept for points without a version counter (such as tensors
+      created under :func:`torch.inference_mode`, whose in-place changes
+      cannot be tracked), for :mod:`torch.func` and dual tensors, or if the
+      points change during the computation; under
+      :func:`torch.inference_mode` the memo is read but not written. It is
+      dropped by :meth:`update_points` with other points, by
       ``load_state_dict`` (also one that raises) and by every cast or move of
       the module (``.float()``, ``.double()``, ``.to(...)``, ``.cuda()``, …),
       which also drops the working tables: derived state is recomputed from
