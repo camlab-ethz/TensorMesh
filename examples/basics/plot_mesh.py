@@ -19,9 +19,8 @@ def plot_rectangle_mesh(return_fig=False):
     os.makedirs("output", exist_ok=True)
 
     fig, axes = plt.subplots(figsize=(12, 6), ncols=2)
-    # quads at order 3: TensorMesh does not read Gmsh quads of order 4 and above yet
-    for ele, order, ax in zip(["tri","quad"], [4, 3], axes):
-        mesh_gen = tm.MeshGen(element_type=None, chara_length=0.5, order=order)
+    for ele, ax in zip(["tri","quad"], axes):
+        mesh_gen = tm.MeshGen(element_type=None, chara_length=0.5, order=4)
         mesh_gen.add_rectangle(0, 0, 1, 1, element=ele)
         mesh_gen.gen().plot(ax=ax)
     axes[0].set_title("Triangle Mesh")

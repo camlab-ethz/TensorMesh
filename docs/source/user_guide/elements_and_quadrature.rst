@@ -44,9 +44,8 @@ linear and higher-order variants for each:
    * - :class:`~tensormesh.Quadrilateral`
      - 2D
      - ``"quad"``
-     - ``"quad8"``, ``"quad9"``, ``"quad16"``, …, ``"quad121"`` (from Gmsh:
-       ``"quad9"`` and ``"quad16"`` only; for ``"quad25"`` to ``"quad121"`` the
-       conversion from and to the Gmsh node order raises ``ValueError``)
+     - ``"quad8"``, ``"quad9"``, ``"quad16"``, …, ``"quad121"`` (all but the
+       serendipity ``"quad8"`` load from Gmsh with ``reorder=True``)
    * - :class:`~tensormesh.Tetrahedron`
      - 3D
      - ``"tetra"``
