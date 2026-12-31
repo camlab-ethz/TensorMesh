@@ -390,8 +390,10 @@ def test_one_dictionary_given_to_two_strict_calls(between, kind):
 
 # catches: a stated lifetime that is not the true one -- a call given other points alone caches their
 # geometry (here x) in the evaluator, which then holds the call's points and what it computed from them
-# until the next geometry read (with grad or not), update_points, a load or a cast, and no longer.
-@pytest.mark.parametrize("release", ["read without grad", "read with grad", "update_points", "load", "cast"])
+# until the next geometry read (with grad or not), update_points, a load (also one that an exception
+# interrupts after the points are loaded: torch then runs no post hook) or a cast, and no longer.
+@pytest.mark.parametrize("release", ["read without grad", "read with grad", "update_points", "load",
+                                     "interrupted load", "cast"])
 @pytest.mark.parametrize("kind", KINDS)
 def test_what_a_call_leaves_lives_until_the_next_geometry_read(release, kind):
     name, family = CASES[0]
@@ -415,10 +417,20 @@ def test_what_a_call_leaves_lives_until_the_next_geometry_read(release, kind):
         obj.update_points(held)
     elif release == "load":
         obj.load_state_dict(obj.state_dict())
+    elif release == "interrupted load":             # a hook of a child raises once the points are loaded
+        obj.child = torch.nn.Identity()
+        obj.child._register_load_state_dict_pre_hook(_interrupt)
+        with pytest.raises(ValueError, match="interrupted"):
+            obj.load_state_dict(obj.state_dict())
+        del obj.child
     else:
         obj.double()
     assert _alive(refs) == 0, "the call's points or x are alive after %s" % release
     check_any(kind, obj, V, mesh, family, 1, facets, u, "after %s" % release)
+
+
+def _interrupt(*args):
+    raise ValueError("a load interrupted by the hook of a child")
 
 
 def _mass_assembler(V):

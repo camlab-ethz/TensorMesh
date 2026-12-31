@@ -74,7 +74,8 @@ _OLD_BUFFERS = frozenset(f"_geo_{name}" for name in ("Jt", "K", "det", "x", "JxW
 def _drop_after_load(module, incompatible_keys):
     # A load can give the points held other data at a version seen before (assign=True, or a swap under
     # torch.__future__.set_swap_module_params_on_conversion(True)): the cache is dropped whatever it did.
-    # torch runs this hook once the module is loaded, before it raises for any error the load collected.
+    # torch runs this hook once the module is loaded, before it raises for any error the load collected;
+    # an exception raised during the load skips it (EvaluatorBase._load_from_state_dict drops it first).
     module._drop_geometry()
     points = module._buffers.get("points")
     if points is not None and not points.is_contiguous():
@@ -110,19 +111,19 @@ class EvaluatorBase(nn.Module):
       :mod:`torch.func` and dual tensors, or if the points change during the
       computation; under :func:`torch.inference_mode` the memo is read but not
       written. It is dropped by :meth:`update_points` with other points, by
-      ``load_state_dict`` and by every cast or move of the module
-      (``.float()``, ``.double()``, ``.to(...)``, ``.cuda()``, …), which also
-      drops the working tables: derived state is recomputed from the cast
-      points, never converted. With the default ``assign=False`` a load copies
-      into the points tensor held, which is ``mesh.points`` itself until
-      ``update_points``, a cast or a move. Copies (``copy``, ``deepcopy``,
-      pickling) and :class:`~torch.nn.DataParallel` replicas start without
-      cached geometry. After a call that read geometry of other points without
-      grad, the memo keeps them (with any graph behind them) until the next
-      geometry read, ``update_points``, load or cast. Not noticed: changes no
-      version counter records (``points.data`` edits), in-place changes of
-      returned geometry (a read may return the cached tensor itself), reads
-      that overlap a call of another thread.
+      ``load_state_dict`` (also one that raises) and by every cast or move of
+      the module (``.float()``, ``.double()``, ``.to(...)``, ``.cuda()``, …),
+      which also drops the working tables: derived state is recomputed from
+      the cast points, never converted. With the default ``assign=False`` a
+      load copies into the points tensor held, which is ``mesh.points`` itself
+      until ``update_points``, a cast or a move. Copies (``copy``,
+      ``deepcopy``, pickling) and :class:`~torch.nn.DataParallel` replicas
+      start without cached geometry. After a call that read geometry of other
+      points without grad, the memo keeps them (with any graph behind them)
+      until the next geometry read, ``update_points``, load or cast. Not
+      noticed: changes no version counter records (``points.data`` edits),
+      in-place changes of returned geometry (a read may return the cached
+      tensor itself), reads that overlap a call of another thread.
     * Under :func:`torch.inference_mode`, the tensors an evaluator keeps stay
       usable by autograd afterwards: index buffers are built outside inference
       mode, and a copy of the points (contiguous, moved or cast) keeps the
@@ -205,6 +206,13 @@ class EvaluatorBase(nn.Module):
     def _drop_geometry(self) -> None:
         """Release the cached geometry: nothing cached so far is served again."""
         self._memo = _UNBOUND
+
+    def _load_from_state_dict(self, *args, **kwargs):
+        # The cache is dropped as the load of this module begins, and again once the load ends
+        # (_drop_after_load): an exception raised during the load (by a hook or a child) skips the post
+        # hooks. An override, not one more hook: nothing is added to the module state or its pickles.
+        self._drop_geometry()
+        super()._load_from_state_dict(*args, **kwargs)
 
     def _apply(self, fn, *args, **kwargs):
         # Derived state is dropped before the cast or move, never converted: it
