@@ -70,12 +70,14 @@ def _keepable(*tensors) -> bool:
 
 class _Memo:
     """Geometry of one points tensor at one version and one connectivity: the label holds the tensors themselves
-    (compared with ``is``: neither is freed and its address reused meanwhile), never changes; ``values`` only grows."""
+    (compared with ``is``: neither is freed and its address reused meanwhile), never changes; ``values`` only grows.
+    ``given``: begun for points with a graph given to :meth:`~EvaluatorBase.update_points` (or begun again for them
+    after an in-place change)."""
 
-    __slots__ = ("index", "points", "values", "version")
+    __slots__ = ("given", "index", "points", "values", "version")
 
-    def __init__(self, points, version, index):
-        self.points, self.version, self.index, self.values = points, version, index, {}
+    def __init__(self, points, version, index, given=False):
+        self.points, self.version, self.index, self.values, self.given = points, version, index, {}, given
 
 
 #: the memo of an evaluator that has nothing cached: it names no tensor and is never written
@@ -134,15 +136,8 @@ class EvaluatorBase(nn.Module):
       created under :func:`torch.inference_mode`, whose in-place changes
       cannot be tracked), for :mod:`torch.func` and dual tensors, or if the
       points change during the computation; under
-      :func:`torch.inference_mode` the memo is read but not written. For
-      points that carry a graph (a ``grad_fn``) only :meth:`update_points`
-      begins a memo, for the points it is given (the module holds them and
-      their graph anyway); a read begins none, which would hold the points
-      of a call and their graph after the call. Such points held are
-      therefore computed at every read after a call that read geometry of
-      other points, or after an in-place change of them, until they are
-      given to :meth:`update_points` again. It is
-      dropped by :meth:`update_points` with other points, by
+      :func:`torch.inference_mode` the memo is read but not written. The
+      memo is dropped by :meth:`update_points` with other points, by
       ``load_state_dict`` (also one that raises) and by every cast or move of
       the module (``.float()``, ``.double()``, ``.to(...)``, ``.cuda()``, …),
       which also drops the working tables: derived state is recomputed from
@@ -151,12 +146,21 @@ class EvaluatorBase(nn.Module):
       until ``update_points``, a cast or a move. Copies (``copy``,
       ``deepcopy``, pickling) and :class:`~torch.nn.DataParallel` replicas
       start without cached geometry. After a call that read geometry of other
-      points without grad, the memo keeps them until the next geometry read,
-      ``update_points``, load or cast. Not noticed: changes no version counter
-      records (``points.data`` edits), in-place changes of returned geometry
-      (a read may return the cached tensor itself). Calls and reads must be
-      serialized: one that overlaps a call of another thread can see the
-      buffers of that call.
+      points without grad, the memo keeps those points, if they carry no
+      graph, until the next geometry read, ``update_points``, load or cast.
+      Not noticed: changes no version counter records (``points.data``
+      edits), in-place changes of returned geometry (a read may return the
+      cached tensor itself). Calls and reads must be serialized: one that
+      overlaps a call of another thread can see the buffers of that call.
+    * For points that carry a graph (a ``grad_fn``) only :meth:`update_points`
+      begins a memo, for the points it is given (the module holds them and
+      their graph anyway), and a read after an in-place change of them begins
+      it again; a read begins none for other such points, which would hold
+      the points of a call and their graph after the call. Such points held
+      are therefore computed at every read once their memo is released or
+      dropped (by a call that read geometry of other points or of another
+      connectivity tensor, a load, a cast or a move), until they are given to
+      :meth:`update_points` again.
     * Under :func:`torch.inference_mode`, the tensors an evaluator keeps stay
       usable by autograd afterwards: index buffers are built outside inference
       mode, and a copy of the points (contiguous, moved or cast) keeps the
@@ -194,9 +198,10 @@ class EvaluatorBase(nn.Module):
         working dtype, and is moved to the device of the evaluator (and made
         contiguous, which copies a non-contiguous tensor). Points that carry
         a graph (a ``grad_fn``) are cached for the reads without grad from
-        here on, until a call reads geometry of other points or they change
-        in place: then call ``update_points`` again (with the same tensor) to
-        cache them again.
+        here on, also after an in-place change of them, until a call reads
+        geometry of other points or of another connectivity tensor, or the
+        module is loaded, cast or moved: then call ``update_points`` again
+        (with the tensor held) to cache them again.
 
         Parameters
         ----------
@@ -231,7 +236,7 @@ class EvaluatorBase(nn.Module):
         if not unchanged:
             self._drop_geometry()
             if points.grad_fn is not None:            # held, with their graph: a memo of theirs holds nothing more
-                self._begin(points)
+                self._begin(points, given=True)
 
     @property
     def dtype(self) -> torch.dtype:
@@ -333,24 +338,33 @@ class EvaluatorBase(nn.Module):
         released either way; one of the tensors held now is left while the points require grad, for the reads
         without grad. A read begins no memo for points that carry a graph (a ``grad_fn``): it would hold them,
         and their graph, after the call that passed them (:meth:`update_points` begins one for the points it
-        is given)."""
+        is given). The memo begun so, read again after an in-place change of these very points (the same
+        tensor and connectivity, which it holds), is begun again at their new version instead of released."""
+        memo = self._memo
+        again = memo.given and memo.points is points and memo.index is self._buffers.get(self._GEOMETRY_INDEX)
         if points.requires_grad and torch.is_grad_enabled():
-            if not self._current(self._memo):
-                self._memo = _UNBOUND
+            if not self._current(memo):
+                if again:
+                    self._begin(points, given=True)
+                else:
+                    self._memo = _UNBOUND
             return None
         if points.grad_fn is not None:
+            if again:
+                return self._begin(points, given=True)
             self._memo = _UNBOUND
             return None
         return self._begin(points)
 
-    def _begin(self, points: torch.Tensor):
+    def _begin(self, points: torch.Tensor, given: bool = False):
         """A new, empty memo for ``points``, now the evaluator's one memo; ``None``, and no memo, if nothing may be
-        kept for them."""
+        kept for them. ``given``: for points with a graph given to :meth:`update_points`, which the module holds,
+        begun also under inference mode (where nothing is written in it)."""
         version, index = _version_counter(points), self._buffers.get(self._GEOMETRY_INDEX)
-        if version is None or torch.is_inference_mode_enabled() or not _keepable(points, index):
+        if version is None or (torch.is_inference_mode_enabled() and not given) or not _keepable(points, index):
             self._memo = _UNBOUND
             return None
-        memo = self._memo = _Memo(points, version, index)
+        memo = self._memo = _Memo(points, version, index, given)
         return memo
 
     def _current(self, memo: _Memo) -> bool:

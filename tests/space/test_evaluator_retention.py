@@ -7,8 +7,9 @@ tables a transform could wrap) they are built inside every read and not kept, as
 way the values are those of tables built outside any transform, and casts and moves rebuild
 them. A read begins no memo for points that carry a graph (a ``grad_fn``): a call that gives
 them, without grad, leaves neither them nor their graph behind; ``update_points`` begins one for
-the points it is given, which are cached until a call reads other points or they change in place;
-a leaf is still cached. ``update_points`` with the points held keeps the geometry of the tensors
+the points it is given, which are cached, also after an in-place change of them, until a call reads
+geometry of other points or of another connectivity, or the module is loaded or moved; a leaf is
+still cached. ``update_points`` with the points held keeps the geometry of the tensors
 held and drops a memo of another connectivity that a call left.
 
 Exact values: on the unit square of 2 x 2 cells (8 triangles), "Lagrange" 1, the cell evaluator
@@ -314,35 +315,103 @@ def test_points_held_with_a_graph_are_cached_from_update_points(kind, monkeypatc
 
 
 # catches: a read that begins a memo for points with a graph, which would keep the points of a call
-# and their graph -- after a call without grad given other such points, or an in-place change of
-# the points held, the points held (with a graph) are computed at every read without grad, nothing
-# of the points of the call is alive, and update_points given the points held caches them again.
-@pytest.mark.parametrize("change", ["call", "edit"])
+# and their graph -- after a call without grad given other such points, or only another
+# connectivity tensor, and after a load or a move of the module, the points held (with a graph) are
+# computed at every read without grad, nothing of the points of the call is alive, and update_points
+# given the points held caches them again.
+@pytest.mark.parametrize("change", ["call", "connectivity", "load", "move"])
 @pytest.mark.parametrize("kind", KINDS)
-def test_points_held_with_a_graph_after_a_call_or_an_in_place_change(change, kind, monkeypatch):
+def test_points_held_with_a_graph_after_a_call_a_load_or_a_move(change, kind, monkeypatch):
     obj = _square(kind)
     other, other_leaf, refs = _points_with_a_graph(obj.points, 2.0)
     q = _points_with_a_graph(obj.points, 1.5)[0]
     obj.update_points(q)
+    index = obj._GEOMETRY_INDEX
+    given = getattr(obj, index).flip(0).contiguous() if kind == "cell" else getattr(obj, index).clone()
     with torch.no_grad():
         _sums(obj)
         if change == "call":
             assert torch.func.functional_call(_Call(obj), {"obj.points": other}, (lambda: _sums(obj),)) == \
                 pytest.approx(_exact(kind, 2.0)), "the call"
-        else:
-            q.mul_(2.0)
+        elif change == "connectivity":
+            assert torch.func.functional_call(_Call(obj), {"obj." + index: given}, (lambda: _sums(obj),)) == \
+                pytest.approx(_exact(kind, 1.5)), "the call"
+    if change == "load":
+        obj.load_state_dict({name: value.detach().clone() for name, value in obj.state_dict().items()})
+    elif change == "move":
+        obj.to("cpu")
     del other, other_leaf
     assert _alive(refs) == 0, "the points of the call, or their graph, are kept"
-    scale = 1.5 if change == "call" else 3.0
+    assert obj.points is q and q.grad_fn is not None, "control: the points held, with their graph"
     builds, counts = _counting(monkeypatch, trace_module if kind == "trace" else evaluate_module), []
     with torch.no_grad():
         for read in (1, 2):
-            assert _sums(obj) == pytest.approx(_exact(kind, scale)), "read %d after the %s" % (read, change)
+            assert _sums(obj) == pytest.approx(_exact(kind, 1.5)), "read %d after the %s" % (read, change)
             counts.append(len(builds))
         assert counts[1] == 2 * counts[0] > 0 and not obj._cached_geometry(), "computed at every read"
         obj.update_points(obj.points)
-        assert _sums(obj) == pytest.approx(_exact(kind, scale)) and _sums(obj) == pytest.approx(_exact(kind, scale))
+        assert _sums(obj) == pytest.approx(_exact(kind, 1.5)) and _sums(obj) == pytest.approx(_exact(kind, 1.5))
     assert len(builds) == 3 * counts[0] and obj._cached_geometry(), "after update_points: computed once, then served"
+
+
+# catches: points held with a graph that are computed at every read after an in-place change of them
+# -- the read after the change, without grad, with grad or under inference mode, begins the memo of
+# the points held again at their new version; the reads without grad compute their geometry once and
+# are then served, and the memo keeps the points held and geometry without a graph only.
+@pytest.mark.parametrize("first", ["no_grad", "grad", "inference"])
+@pytest.mark.parametrize("kind", KINDS)
+def test_points_held_with_a_graph_after_an_in_place_change(first, kind, monkeypatch):
+    obj = _square(kind)
+    q, leaf, _ = _points_with_a_graph(obj.points, 1.5)
+    obj.update_points(q)
+    with torch.no_grad():
+        _sums(obj)
+        q.mul_(2.0)
+    stale = [weakref.ref(t) for value in obj._memo.values.values() for t in (value if isinstance(value, tuple)
+                                                                             else (value,))]
+    assert stale and _alive(stale) == len(stale), "control: the memo keeps the geometry of the old version"
+    builds, counts = _counting(monkeypatch, trace_module if kind == "trace" else evaluate_module), []
+    if first == "grad":
+        _measure(obj).sum().backward()                    # at the scale 3 of the points changed, along the leaf
+        assert float(leaf.grad) == pytest.approx(6.0 if kind == "cell" else 4.0), "d measure / d scale with grad"
+        assert _alive(stale) == 0, "the read with grad left the geometry of the old version alive"
+    elif first == "inference":
+        with torch.inference_mode():
+            assert _sums(obj) == pytest.approx(_exact(kind, 3.0)), "the read under inference mode"
+    before = len(builds)
+    with torch.no_grad():
+        for read in (1, 2):
+            assert _sums(obj) == pytest.approx(_exact(kind, 3.0)), "read %d after the change" % read
+            counts.append(len(builds) - before)
+    assert counts[1] == counts[0] > 0 and obj._cached_geometry(), "computed once after the change, then served"
+    assert obj._memo.points is q and obj._current(obj._memo), "the memo of the tensors held"
+    assert _alive(stale) == 0, "the geometry of the old version is kept"
+    assert not any(t.requires_grad for t in _kept_tensors(obj) if t is not q), "the memo keeps a graph"
+
+
+# catches: a memo begun by a read for points without a graph, begun again once they gained one in
+# place, which would keep them and their graph after the call that gave them -- the call computes
+# their geometry and leaves no memo, and after the caller drops them nothing of theirs is alive.
+@pytest.mark.parametrize("kind", KINDS)
+def test_points_of_a_call_that_gained_a_graph_in_place_are_not_held(kind, monkeypatch):
+    obj = _square(kind)
+    run = _Call(obj)
+    p = 2 * obj.points.detach()
+    with torch.no_grad():
+        assert torch.func.functional_call(run, {"obj.points": p}, (lambda: _sums(obj),)) == \
+            pytest.approx(_exact(kind, 2.0)), "the first call"
+    assert obj._memo.points is p and not getattr(obj._memo, "given", False), "control: the memo of the first call"
+    leaf = torch.tensor(1.0, dtype=DT, requires_grad=True)
+    heavy = leaf * torch.ones(256, 256, dtype=DT)
+    p.mul_(leaf + 0.0 * (heavy ** 3).mean())                                  # p gains a graph, in place
+    assert p.grad_fn is not None
+    refs = [weakref.ref(p), weakref.ref(leaf), weakref.ref(heavy)]
+    with torch.no_grad():
+        assert torch.func.functional_call(run, {"obj.points": p}, (lambda: _sums(obj),)) == \
+            pytest.approx(_exact(kind, 2.0)), "the second call"
+    assert obj._memo is evaluate_module._UNBOUND, "a memo after the call given points with a graph"
+    del p, leaf, heavy
+    assert _alive(refs) == 0, "the evaluator kept the points of the call, or their graph"
 
 
 # ======================================================================================
