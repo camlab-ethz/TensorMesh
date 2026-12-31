@@ -190,9 +190,10 @@ class CompressibleNavierStokes(CompressibleEuler):
     state is then that of a wall moving along its normal): a constant given
     as numbers with ``|v_w · n| > sqrt(ε) |v_w|`` at a facet point of its
     group (``ε`` the machine epsilon of the law's precision; compared on
-    ``v_w`` divided by its largest component, so at any scale) warns
-    (:class:`UserWarning`) when the law is built; tensors and callables are
-    not checked.
+    ``v_w`` divided by its largest component, so at any scale representable
+    in the law's dtype: a component beyond its range becomes infinite, and
+    the velocity is not checked) warns (:class:`UserWarning`) when the law
+    is built; tensors and callables are not checked.
 
     The public :meth:`boundary_viscous_flux` of this class returns the flux
     the law uses (with the wall treatment); a subclass that overrides it
@@ -363,7 +364,8 @@ class CompressibleNavierStokes(CompressibleEuler):
             largest = v.abs().max()
             if not bool(largest > 0):                                              # at rest
                 return
-            # divided by its largest component, so that neither the norm nor v · n overflows or underflows
+            # divided by its largest component, so that neither the norm nor v · n overflows or underflows (for
+            # a velocity representable in the dtype: a component beyond its range is inf here, and nothing warns)
             v = v / largest
             normal, size, largest = float((n * v).sum(-1).abs().max()), float(v.norm()), float(largest)
         if normal > math.sqrt(torch.finfo(n.dtype).eps) * size:
