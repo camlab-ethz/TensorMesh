@@ -54,8 +54,9 @@ def test_the_command_ignores_gmsh_options_and_cached_meshes(tmp_path, disturbanc
     home.mkdir()
     env = {"HOME": str(home), "GMSH_HOME": str(home)}                        # gmsh reads its options from either
     if disturbance == "gmsh_options":
-        (home / ".gmsh-options").write_text("Mesh.MeshSizeFactor = 3;\n")
-        # gmsh reads that file
+        for name in (".gmsh-options", "gmsh-options"):                        # the name on Windows has no dot
+            (home / name).write_text("Mesh.MeshSizeFactor = 3;\n")
+        # gmsh reads its file
         setup = run("-c", "import gmsh, sys; gmsh.initialize(); factor = gmsh.option.getNumber('Mesh.MeshSizeFactor'); "
                           "gmsh.finalize(); sys.exit(0 if factor == 3 else f'Mesh.MeshSizeFactor = {factor}')", env=env)
     else:
