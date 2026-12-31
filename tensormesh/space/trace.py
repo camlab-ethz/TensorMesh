@@ -71,7 +71,9 @@ class TraceEvaluator(EvaluatorBase):
     :class:`~tensormesh.space.SpaceEvaluator`: any cast or move drops the
     cached geometry and the working tables, ``.float()`` truncates the
     points (pass them again with :meth:`update_points` after ``.double()``),
-    and a complex cast leaves the geometry real.
+    and a complex cast leaves the geometry real. ``x``, ``FxW``, ``normal``
+    and ``orientation`` may return the cached tensors themselves, which are
+    read-only.
 
     Parameters
     ----------

@@ -102,6 +102,23 @@ class EvaluatorBase(nn.Module):
       ``assign=False`` it copies into that tensor, which is ``mesh.points``
       itself until ``update_points``, a cast or a move. Copies made by
       ``deepcopy`` or pickling start without cached geometry.
+    * A read of geometry (``x``, ``JxW``, and on traces ``FxW``, ``normal``
+      and ``orientation``) may return the cached tensor itself: treat what it
+      returns as read-only, since an in-place change of it (``JxW.zero_()``)
+      changes what later reads return. Of the changes of the points, the
+      cache notices those that advance the version counter of the tensor
+      held (in-place operations on it), :meth:`update_points` with another
+      tensor, and any other new tensor in the ``points`` buffer. A change
+      made through ``.data`` (``points.data = ...``,
+      ``points.data.add_(...)``) advances no version counter and is not
+      noticed: the geometry of the old coordinates stays cached.
+    * :func:`torch.func.functional_call` changes the module it is given for
+      the duration of the call, so a call that swaps the points of an
+      evaluator (or of a module holding it) must not overlap with any other
+      use of that evaluator from another thread: serialise them. A read in
+      one thread while another thread has swapped the points in can store
+      geometry of the old points under the new ones, which later calls with
+      those points then serve.
     * Under :func:`torch.inference_mode`, the tensors an evaluator keeps stay
       usable by autograd afterwards: index buffers are built outside inference
       mode, and a copy of the points (contiguous, moved or cast) keeps the
@@ -135,7 +152,9 @@ class EvaluatorBase(nn.Module):
 
         The cached geometry is dropped unless ``points`` is the tensor already
         held and has not been modified in place since; an in-place change of
-        the held tensor is also noticed on the next read of the cache.
+        the held tensor is also noticed on the next read of the cache. Only
+        changes that advance its version counter count: one made through
+        ``points.data`` is noticed by neither.
         ``points`` may require grad; it keeps its dtype, which becomes the
         working dtype, and is moved to the device of the evaluator (and made
         contiguous, which copies a non-contiguous tensor).
@@ -551,8 +570,14 @@ class SpaceEvaluator(EvaluatorBase):
     formed; :meth:`load`, their transpose, pulls data back and contracts it
     the same way; :meth:`basis` materialises mapped tables for chosen cells.
     Everything is differentiable with respect to the DOF vector and to the
-    points. Geometry is cached under the rules of ``EvaluatorBase``; on
-    meshes of order 1 the Jacobian is computed once per cell. ``vmap`` over a
+    points. Geometry is cached under the rules of ``EvaluatorBase``: ``x``
+    and ``JxW`` may return the cached tensors themselves, which are
+    read-only; the cache notices changes of the points that advance their
+    version counter, :meth:`update_points` with another tensor and a new
+    ``points`` buffer, not changes made through ``points.data``; a
+    :func:`torch.func.functional_call` that swaps the points must not
+    overlap with other uses of the evaluator from other threads. On meshes
+    of order 1 the Jacobian is computed once per cell. ``vmap`` over a
     batch of point sets is not supported (singular cells are detected with a
     data-dependent check); batch geometries as disjoint unions.
 
