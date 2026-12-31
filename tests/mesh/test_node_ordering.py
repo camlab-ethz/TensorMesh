@@ -489,6 +489,38 @@ def test_quadrilateral_permutation_orders_1_to_3_unchanged():
         assert Quadrilateral.get_gmsh_permutation(n_nodes).tolist() == perm
 
 
+def test_quadrilateral_reference_nodes_follow_the_documented_layout():
+    # the permutation and the expected positions of the other quad tests both come from
+    # get_basis; these literals (order * position) pin its layout: the vertices, the edges
+    # 01, 02, 13 and 23 of these vertices (bottom, left, right, top), each from its first
+    # vertex, then the interior row by row, x fastest
+    layout = {
+        4: [(0, 0), (4, 0), (0, 4), (4, 4),
+            (1, 0), (2, 0), (3, 0),
+            (0, 1), (0, 2), (0, 3),
+            (4, 1), (4, 2), (4, 3),
+            (1, 4), (2, 4), (3, 4),
+            (1, 1), (2, 1), (3, 1),
+            (1, 2), (2, 2), (3, 2),
+            (1, 3), (2, 3), (3, 3)],
+        5: [(0, 0), (5, 0), (0, 5), (5, 5),
+            (1, 0), (2, 0), (3, 0), (4, 0),
+            (0, 1), (0, 2), (0, 3), (0, 4),
+            (5, 1), (5, 2), (5, 3), (5, 4),
+            (1, 5), (2, 5), (3, 5), (4, 5),
+            (1, 1), (2, 1), (3, 1), (4, 1),
+            (1, 2), (2, 2), (3, 2), (4, 2),
+            (1, 3), (2, 3), (3, 3), (4, 3),
+            (1, 4), (2, 4), (3, 4), (4, 4)],
+    }
+    for order, points in layout.items():
+        expected = torch.tensor(points, dtype=torch.float64) / order
+        x = Quadrilateral.get_basis(order, torch.float64)
+        assert x.shape == expected.shape
+        off = ~((x - expected).abs() <= 1e-14).all(dim=-1)           # a NaN counts as off
+        assert not off.any(), f"order {order}: slots {off.nonzero().flatten().tolist()} off"
+
+
 QUAD = {p: "quad" if p == 1 else f"quad{(p + 1) ** 2}" for p in range(1, 11)}
 # the generators that make quads, and the area of their domain; the cells of all but
 # gen_hollow_circle are straight
