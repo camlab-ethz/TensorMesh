@@ -103,56 +103,155 @@ Shape functions
 
 ``examples/basics/basis_fn.py`` plots the polynomial shape functions
 themselves. For 1D elements they appear as curves on
-:math:`[-1,1]`; for 2D elements as 3D surfaces on the reference
+:math:`[0,1]`; for 2D elements as 3D surfaces on the reference
 triangle or square; for 3D elements one figure per order with a
 slice through the volume.
 
-The script uses ``element.get_basis_fns(order)``, the same call
-:class:`~tensormesh.ElementAssembler` makes during assembly. If a
-shape function looks wrong here, it is wrong in your assembled
-matrix too.
+The script uses ``element.get_basis_fns(order, torch.float64)``, the
+call :class:`~tensormesh.ElementAssembler` makes when it assembles on a
+float64 mesh. If a shape function looks wrong here, it is wrong in
+your assembled matrix too.
 
-In principle ``get_basis_fns`` accepts **arbitrary** polynomial
-order — there is no hard cap baked into the API. The figures below
-show 1D and 2D shape functions at orders 1–3 (plus the full
-composite view) and 3D shape functions at order 1; higher 3D
-orders are equally available, they are simply omitted here for
-space.
+The figures below show 1D and 2D shape functions at orders 1–4 and 3D
+shape functions at order 1; the script also writes the 3D shape
+functions of orders 2–4. Orders 1–4 are accurate in float64 for every
+element; the orders each element accepts are listed below.
 
-.. note::
 
-   Although arbitrary orders are supported, very high orders (in
-   practice :math:`\geq 4` for some element classes) are evaluated
-   through a Vandermonde matrix that becomes increasingly
-   ill-conditioned with order. The script may print a numerical
-   warning in that regime. The returned values are still usable —
-   but if you see those warnings during a real solve, drop to a
-   lower order or switch to a different element class. For most
-   FEM workloads orders 1–3 are the sweet spot.
+.. _basis-order-limits:
+
+Accurate orders
+~~~~~~~~~~~~~~~
+
+``get_basis_fns`` computes the shape functions by inverting the
+Vandermonde matrix of the element's monomials at its nodes, in the
+dtype it is given; during assembly that is the dtype of the mesh.
+The rounding errors of this computation grow with the order, so each
+element accepts the orders up to a limit that depends on the dtype.
+Above it, ``get_basis_fns`` and ``get_basis_grad_fns`` raise
+``ValueError``, and so does assembly. Generating, reading, writing and
+converting meshes do not evaluate the shape functions and work as
+before at every order; only the shape functions are refused.
+
+.. list-table:: Highest order at which the shape functions are accurate
+   :header-rows: 1
+
+   * - Element
+     - float64
+     - float32
+   * - ``Line``
+     - no limit (accurate up to 10, the highest order measured)
+     - 6
+   * - ``Triangle``
+     - no limit (accurate up to 10, the highest order measured)
+     - 5
+   * - ``Quadrilateral``
+     - 7
+     - 3
+   * - ``Tetrahedron``
+     - no limit (TensorMesh has orders 1–4, all accurate)
+     - no limit (orders 1–4, all accurate)
+   * - ``Hexahedron``
+     - 5
+     - 2
+   * - ``Prism``
+     - 7
+     - 3
+   * - ``Pyramid``
+     - no limit (its own construction, in float64; the mesh types have
+       orders 1 and 2)
+     - no limit (as in float64)
+
+Each limit is the highest order whose errors on the reference cell stay
+within :math:`10^{-6}` in float64 and :math:`10^{-3}` in float32,
+measured on a CPU with PyTorch 2.16. The errors are those of the
+Kronecker delta property (each shape function is 1 at its own node and
+0 at the others), of the partition of unity (the shape functions sum to
+1 and their gradients to 0), and of the measure of the cell and the
+integral over it of a polynomial of the element's full degree.
+``torch.complex128`` has the float64 limits, and every other
+floating-point or complex dtype (``torch.float16``,
+``torch.bfloat16``, ``torch.complex64``) has the float32 limits. If an
+order is refused in float32 but accepted in float64, compute in
+float64: call ``mesh.double()`` before assembling, or pass
+``dtype=torch.float64``. Otherwise use a lower order.
+
+Below the limits the shape functions are accurate, not exact. Their
+errors grow with the order and come close to the bounds at the highest
+accepted orders:
+
+- In float64 the errors stay below :math:`10^{-10}` up to order 8 for
+  lines, 7 for triangles, 4 for quadrilaterals, tetrahedra and prisms,
+  and 3 for hexahedra. At the highest accepted orders of
+  quadrilaterals, hexahedra and prisms they are close to
+  :math:`10^{-6}`, and solutions show it. For a Poisson problem on the
+  unit square, the :math:`L^2` error of quadrilaterals of order 6 stops
+  decreasing at about :math:`10^{-8}` (:math:`8.7\times10^{-9}` on 64
+  cells), and at order 7 it grows under refinement, from
+  :math:`4.0\times10^{-8}` on 4 cells to :math:`1.0\times10^{-7}` on 64.
+  Triangles of orders 9 and 10 are 2 to 3 digits short:
+  :math:`1.4\times10^{-10}` and :math:`7.7\times10^{-10}` on 42 cells,
+  against :math:`5.5\times10^{-13}` and :math:`8.7\times10^{-13}` with
+  exact shape functions.
+- In float32 the errors exceed :math:`10^{-6}` from order 2
+  (quadrilaterals, hexahedra, prisms) or 3 (lines, triangles,
+  tetrahedra), and reach :math:`6\times10^{-5}` to
+  :math:`3\times10^{-4}` at the highest accepted orders
+  (hexahedra: :math:`2.6\times10^{-6}` at order 2). For the same
+  Poisson problem, triangles of orders 4 and 5 give :math:`L^2` errors
+  of :math:`1.3\times10^{-5}` and :math:`1.1\times10^{-4}` on 162
+  cells, against :math:`2.0\times10^{-7}` and :math:`4.2\times10^{-9}`
+  in float64.
+- The errors depend on rounding, which can differ between machines and
+  PyTorch versions. Recomputing the shape functions at the highest
+  accepted orders with the nodes in other orders, which changes only
+  the rounding, sometimes went past the bounds: in float64 for
+  quadrilaterals of order 7 (up to :math:`1.9\times10^{-6}`, in about
+  7% of 1220 tries), hexahedra of order 5 (:math:`1.2\times10^{-6}`,
+  in fewer than 1%) and prisms of order 7 (:math:`4.6\times10^{-6}`,
+  in more than a quarter), and in float32 for lines of order 6
+  (:math:`1.8\times10^{-3}`, in about 2%). In float32 the other
+  elements stayed below :math:`10^{-3}` (at most
+  :math:`5.0\times10^{-4}` in 1020 tries each); lines, triangles and
+  tetrahedra were not tried in float64. TensorMesh's tests check every
+  accepted order against :math:`10^{-5}` in float64 and
+  :math:`3\times10^{-3}` in float32.
+- The limits are measured on the reference cell. On a cell far from the
+  origin compared with its size, the Jacobian and the integrals lose
+  more digits: on the reference square moved to :math:`[1000, 1001]^2`,
+  the area of a quadrilateral is off by :math:`1.3\times10^{-5}` at
+  order 1 and :math:`4.1\times10^{-2}` at order 3 in float32, and by
+  :math:`2.6\times10^{-5}` at order 7 in float64.
+- At some accepted orders ``get_basis_fns`` still logs the warning
+  ``basis functions are not accurate``: in float64 for quadrilaterals
+  of order 7, hexahedra of order 5, prisms of orders 6 and 7 and
+  triangles of order 10; in float32 from order 3, for every element
+  but the hexahedron and the pyramid.
 
 
 1D and 2D shape functions
 ~~~~~~~~~~~~~~~~~~~~~~~~~
 
 .. figure:: /_static/basis/linear.png
-   :alt: 1D Lagrange shape functions at orders 1, 2, 3 plus composite
+   :alt: 1D Lagrange shape functions at orders 1, 2, 3 and 4
    :width: 100%
 
-   ``Line`` shape functions at orders 1–3, plus a composite view of
-   the highest order. Stars mark the interpolation nodes.
+   ``Line`` shape functions at orders 1 (left) to 4 (right). Stars mark
+   the interpolation nodes.
 
 .. figure:: /_static/basis/triangle.png
-   :alt: Triangle shape function surfaces at orders 1, 2, 3
+   :alt: Triangle shape function surfaces at orders 1, 2, 3 and 4
    :width: 100%
 
-   ``Triangle`` shape functions plotted as 3D surfaces over the
-   reference triangle.
+   ``Triangle`` shape functions at orders 1 (left) to 4 (right),
+   plotted as 3D surfaces over the reference triangle.
 
 .. figure:: /_static/basis/quadrilateral.png
-   :alt: Quadrilateral shape function surfaces at orders 1, 2, 3
+   :alt: Quadrilateral shape function surfaces at orders 1, 2, 3 and 4
    :width: 100%
 
-   ``Quadrilateral`` shape functions on the reference square.
+   ``Quadrilateral`` shape functions at orders 1 (left) to 4 (right) on
+   the reference square.
 
 
 3D shape functions (order 1)

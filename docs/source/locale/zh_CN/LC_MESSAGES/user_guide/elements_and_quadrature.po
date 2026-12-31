@@ -209,6 +209,21 @@ msgstr "``\"pyramid\"``"
 msgid "``\"pyramid14\"``"
 msgstr "``\"pyramid14\"``"
 
+#: ../../source/user_guide/elements_and_quadrature.rst:70
+#: 07b811e1b6584fb6bf3f3575e997e872
+msgid ""
+"Generating, reading, writing and converting meshes of these element types"
+" work as before at every order, but the shape functions, and with them "
+"assembly, accept only the orders that are accurate in the dtype of the "
+"mesh, for example up to 7 for quadrilaterals in float64 and 3 in float32;"
+" higher orders raise ``ValueError``. :ref:`basis-order-limits` lists the "
+"limits of every element and the errors below them, which are larger for "
+"coordinates large compared with the cell size."
+msgstr ""
+"生成、读取、写入和转换这些单元类型的网格在任意阶数下都与以前一样可用，但形函数（以及依赖形函数的装配）只接受在网格的 dtype "
+"下精确的阶数，例如四边形在 float64 下最高 7 阶、在 float32 下最高 3 阶；更高的阶数会引发 ``ValueError``\\"
+" 。\\ :ref:`basis-order-limits` 列出了每种单元的上限以及上限以下的误差；当坐标相对于单元尺寸很大时，这些误差会更大。"
+
 #: ../../source/user_guide/elements_and_quadrature.rst:64
 #: 7b31c851408541d78167f4e04f40d0f1
 msgid ""
@@ -378,23 +393,27 @@ msgstr ""
 msgid "Step 3 — Hat functions (``get_basis_fns``, ``get_basis_grad_fns``)"
 msgstr "步骤 3 —— 帽函数（\\ ``get_basis_fns``\\ 、\\ ``get_basis_grad_fns``\\ ）"
 
-#: ../../source/user_guide/elements_and_quadrature.rst:246
-#: c980fdc4c0464aad8cdb83623cc84b96
+#: ../../source/user_guide/elements_and_quadrature.rst:262
+#: 73fb7ddce4b24ddca61c79a887ab452b
 #, python-brace-format
 msgid ""
 ":meth:`~tensormesh.Element.get_basis_fns` combines the previous two — "
 "Lagrange nodes plus polynomial space — into the basis function set. "
 "Internally TensorMesh evaluates the polynomial-space terms at the basis "
-"nodes, inverts the resulting Vandermonde matrix, and pushes the coefficients"
-" into a :class:`~tensormesh.element.Polynomials` (batched polynomial) "
-"object. The output satisfies the Lagrange property "
-":math:`\\phi_b(\\boldsymbol{\\xi}_{b'}) = \\delta_{bb'}`."
+"nodes, inverts the resulting Vandermonde matrix, and pushes the "
+"coefficients into a :class:`~tensormesh.element.Polynomials` (batched "
+"polynomial) object. The output satisfies the Lagrange property "
+":math:`\\phi_b(\\boldsymbol{\\xi}_{b'}) = \\delta_{bb'}` up to rounding "
+"errors that grow with the order, so each element accepts only the orders "
+"at which these errors are small in the requested dtype and raises "
+"``ValueError`` above them (see :ref:`basis-order-limits`)."
 msgstr ""
 ":meth:`~tensormesh.Element.get_basis_fns` "
 "将前两者——拉格朗日节点与多项式空间——组合成基函数集合。在内部，TensorMesh 会在基节点处求值多项式空间的各项，对所得的 "
 "Vandermonde 矩阵求逆，并将系数压入一个 :class:`~tensormesh.element.Polynomials`\\ "
-"（批量多项式）对象。其输出满足拉格朗日性质 :math:`\\phi_b(\\boldsymbol{\\xi}_{b'}) = "
-"\\delta_{bb'}`\\ 。"
+"（批量多项式）对象。其输出在舍入误差范围内满足拉格朗日性质 :math:`\\phi_b(\\boldsymbol{\\xi}_{b'}) = "
+"\\delta_{bb'}`\\ ，而舍入误差随阶数增长；因此每种单元只接受在所请求的 dtype 下这些误差足够小的阶数，更高的阶数会引发 "
+"``ValueError``\\ （参见 :ref:`basis-order-limits`\\ ）。"
 
 #: ../../source/user_guide/elements_and_quadrature.rst:272
 #: 25fb443faf0f4b468e23fb0670531b54
