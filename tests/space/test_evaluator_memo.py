@@ -3,12 +3,14 @@
 An evaluator keeps the geometry it computed in one memo labelled with the points tensor it was
 computed from (compared with ``is``), its version counter and the connectivity buffer
 (``elements`` of a cell evaluator, ``facets`` of a trace), never among its buffers, and keeps a
-result only if the label still holds once it is computed. These tests cover what only that gives:
-no use changes the named buffers; a dictionary collected in any state serves strict calls;
-``stack_module_state`` and ``vmap``; another connectivity with the same points; a read that
-overlaps a call of another thread; nothing a :mod:`torch.func` transform wraps, and no dual
-tensor, is kept; copies, replicas and pickles of versions that cached geometry in buffers; a warm
-read builds nothing.
+result only if the label still holds once it is computed and the result carries no graph. These
+tests cover what only that gives: no use changes the named buffers of an evaluator; a dictionary
+collected in any state serves strict calls, also in the three orders that failed on #146;
+``stack_module_state`` and ``vmap``; another connectivity with the same points; a read during
+which another thread swaps other points in (the label checked once the result is computed; this is
+no isolation of calls, which must be serialized); points that begin to require grad during a read;
+nothing a :mod:`torch.func` transform wraps, and no dual tensor, is kept; copies, replicas and
+pickles of versions that cached geometry in buffers; a warm read builds nothing.
 
 Exact values: on the unit square of 2 x 2 cells (8 triangles), "Lagrange" 1, the cell evaluator
 has the sums (JxW, x) = (s^2, 24 s) at s times its points and the trace of the 8 boundary facets
@@ -78,9 +80,14 @@ def _kept_tensors(obj):
     return [t for t in out if t is not None]
 
 
+#: the private probe of torch.func for wrapped tensors, which a torch may lack (the evaluators allow for that)
+_IS_WRAPPED = getattr(getattr(torch._C, "_functorch", None), "is_functorch_wrapped_tensor", None)
+
+
 def _wrapped(t):
-    """Whether ``t`` is wrapped by a torch.func transform or a dual tensor (of the current dual level)."""
-    return torch._C._functorch.is_functorch_wrapped_tensor(t) or fwAD.unpack_dual(t).tangent is not None
+    """Whether ``t`` is wrapped by a torch.func transform (where torch can tell) or a dual tensor (of the
+    current dual level)."""
+    return (_IS_WRAPPED is not None and _IS_WRAPPED(t)) or fwAD.unpack_dual(t).tangent is not None
 
 
 def _counting(monkeypatch, module):
@@ -152,29 +159,48 @@ def _with_grad(points, fn):
         points.requires_grad_(False)
 
 
-# catches: the same for an assembler (cells or facets), whose evaluators share its points: the names
-# after its first assembly (which registers what the assembler itself keeps) stay as they are through
-# ordinary and inference passes, strict calls with other points and update_points.
+# catches: the same for the evaluators of an assembler (cells or facets), which share its points: their
+# names stay as they are from the fresh assembler on, through ordinary and inference passes, strict
+# calls with other points and update_points. Not so the assembler's own names: its first assembly
+# registers index buffers of the assembler (``_pair_*``, built on first use), so that a dictionary
+# collected before it serves one strict call only -- a limit of the assembler, which this checks as it
+# is (nothing else is added). The names taken after the first assembly stay as they are.
 @pytest.mark.parametrize("facet", [False, True], ids=["cells", "facets"])
-def test_no_pass_changes_the_named_buffers_of_an_assembler(facet):
+def test_no_pass_changes_the_named_buffers_of_the_evaluators_of_an_assembler(facet):
     mesh = R.fresh(CASES[0][0])
     V = FunctionSpace(mesh, family=CASES[0][1], degree=1)
     asm = (_facet_mass_assembler if facet else _mass_assembler)(V)
+    fresh, evaluators = _names(asm), _evaluator_names(asm)
     before = _dense(asm())
     names = _names(asm)
+    added = sorted(set(names) - set(fresh))
+    assert set(fresh) <= set(names) and all(n.startswith("_pair_") for n in added), \
+        "the first assembly registered more than the pair buffers of the assembler: %s" % added
+
+    def unchanged(step):
+        assert _evaluator_names(asm) == evaluators, "the named buffers of an evaluator changed: %s" % step
+        assert _names(asm) == names, "the named buffers changed after the first assembly: %s" % step
+
+    unchanged("the first assembly")
     held = R.points_buffer(asm, mesh)
     key = next(n for n, b in asm.named_buffers() if b is held)
     other = _other(held)
     with torch.inference_mode():
         asm()
-    assert _names(asm) == names, "an inference pass changed the named buffers"
-    for _ in range(2):
+    unchanged("an inference pass")
+    for call in (1, 2):
         torch.func.functional_call(asm, {**dict(asm.named_buffers()), key: other}, (), strict=True)
-        assert _names(asm) == names, "a strict call changed the named buffers"
+        unchanged("strict call %d" % call)
     close(_dense(asm()), before, what="the matrix after the calls")
     asm.update_points(other.clone())
     asm()
-    assert _names(asm) == names, "update_points and a pass changed the named buffers"
+    unchanged("update_points and a pass")
+
+
+def _evaluator_names(module):
+    """The named buffers of the evaluators in ``module``, under their names in ``module``."""
+    return sorted("%s.%s" % (prefix, name) for prefix, sub in module.named_modules()
+                  if isinstance(sub, evaluate_module.EvaluatorBase) for name, _ in sub.named_buffers())
 
 
 # ======================================================================================
@@ -286,13 +312,92 @@ def test_the_buffers_of_a_trace_of_other_facets(own, peer, strict):
         assert _sums(a) == pytest.approx(expected), "the trace's own geometry after call %d" % call
 
 
+# The three orders that failed on the head of #146 (3ba86b3), as they were found; x.sum() is 24 s for
+# the cell evaluator and 16 s for the trace at s times the points.
+# catches (order "postedit"): a dictionary cloned after an in-place edit of warm points (read again
+# as they are, or given to update_points after a strict call with a clone of the same values) that a
+# second strict call, after another edit and update_points, no longer serves ("Unexpected key(s)":
+# geometry names among the cloned ones). Each call reads the points of the dictionary, each read
+# between the calls the points held.
+@pytest.mark.parametrize("route", ["read", "update"])
+@pytest.mark.parametrize("kind", KINDS)
+def test_order_postedit(route, kind):
+    obj = _square(kind)
+    run, points = _Call(obj), obj.points
+    _sums(obj)
+    if route == "update":
+        same = torch.func.functional_call(run, {**dict(run.named_buffers()), "obj.points": points.clone()},
+                                          (lambda: _sums(obj),), strict=True)
+        assert same == pytest.approx(_exact(kind)), "a strict call with a clone of the points"
+    points.mul_(2.0)
+    if route == "update":
+        obj.update_points(points)
+    seen = [float(obj.x.sum())]
+    given = {name: b.clone() for name, b in run.named_buffers()}
+
+    def call():
+        return float(torch.func.functional_call(run, given, (functools.partial(_x_total, obj),), strict=True))
+
+    seen += [call(), float(obj.x.sum())]
+    points.mul_(1.5)
+    obj.update_points(points)
+    seen += [float(obj.x.sum()), call(), float(obj.x.sum())]
+    x = _exact(kind)[1]
+    assert seen == pytest.approx([2 * x, 2 * x, 2 * x, 3 * x, 2 * x, 3 * x])
+
+
+# catches (order "strict_edit"): a dictionary cloned after a read of x and given to a strict call, then
+# again after a read of the measure and an in-place edit, which the second call no longer serves
+# ("Missing key(s)": names the measure added). Each call reads the points of the dictionary.
+@pytest.mark.parametrize("kind", KINDS)
+def test_order_strict_edit(kind):
+    obj = _square(kind)
+    run = _Call(obj)
+    _ = obj.x
+    given = {name: b.clone() for name, b in run.named_buffers()}
+
+    def call():
+        return float(torch.func.functional_call(run, given, (functools.partial(_x_total, obj),), strict=True))
+
+    seen = [call()]
+    _ = _measure(obj)
+    obj.points.mul_(2.0)
+    seen += [float(obj.x.sum()), call(), float(obj.x.sum())]
+    x = _exact(kind)[1]
+    assert seen == pytest.approx([x, 2 * x, x, 2 * x])
+
+
+# catches (order "crossfresh"): two evaluators, one read in full and one that read x only, both edited
+# in place and read again, which stack_module_state cannot stack (KeyError: a name one of them lacks)
+# and which a strict call with the other's named buffers fails ("Unexpected key(s)", "Missing key(s)").
+@pytest.mark.parametrize("kind", KINDS)
+def test_order_crossfresh(kind):
+    a, b = _Call(_square(kind)), _Call(_square(kind))
+    _sums(a.obj)
+    _ = b.obj.x
+    for run in (a, b):
+        run.obj.points.mul_(2.0)
+        _ = run.obj.x
+    params, buffers = torch.func.stack_module_state([a, b])
+    assert not params and sorted(buffers) == _names(a) == _names(b), "control: all buffers stacked"
+    for source, target in ((a, b), (b, a)):
+        got = torch.func.functional_call(target, dict(source.named_buffers()),
+                                         (functools.partial(_x_total, target.obj),), strict=True)
+        assert float(got) == pytest.approx(_exact(kind, 2.0)[1]), "a strict call with the other's buffers"
+
+
+def _x_total(obj):
+    return obj.x.sum()
+
+
 # ======================================================================================
 # when a result is kept
 # ======================================================================================
 # catches: a read that began before another thread swapped the points in (functional_call) and keeps
 # its result afterwards, under the points of the call -- a label checked before the computation only.
 # The read stops at a barrier after its first einsum until the call has begun; it returns the x of the
-# points it began with, and the call and a second call with the same points read their own.
+# points it began with, and the call and a second call with the same points read their own. (A thread
+# makes the check at publication visible; calls that overlap are not isolated otherwise.)
 @pytest.mark.parametrize("kind", KINDS)
 def test_a_read_overlapping_a_call_of_another_thread(kind):
     obj = _square(kind)
@@ -398,6 +503,7 @@ def test_points_that_begin_to_require_grad_during_a_read(name, kind):
     (scale * read().sum()).backward()
     assert float(scale.grad) == pytest.approx(_exact(kind)[1 if name == "x" else 0]), "a backward afterwards"
 
+
 # catches: a warm read that computes again or returns another tensor -- once read, x and the measure
 # (and the frame of a trace) are the tensors kept, and map geometry was built once for all of them.
 @pytest.mark.parametrize("kind", KINDS)
@@ -441,7 +547,7 @@ def test_a_read_with_grad_releases_a_memo_it_cannot_serve(change, kind, monkeypa
         del given
     assert _alive(refs) == len(refs) > 0, "control: the memo keeps what it was computed from"
     measure = _measure(obj)
-    assert float(measure.sum()) == pytest.approx(_exact(kind, scale)[0]), "the read with grad"
+    assert float(measure.detach().sum()) == pytest.approx(_exact(kind, scale)[0]), "the read with grad"
     assert obj._memo is evaluate_module._UNBOUND, "a read with grad left a memo it cannot serve"
     assert _alive(refs) == 0, "a read with grad left the tensors of a memo it cannot serve alive"
     measure.sum().backward()
@@ -460,11 +566,12 @@ ROWS = [(op, given) for op in ("grad", "jacrev", "jvp", "vmap-x", "vmap-measure"
         for given in ("points", "all")] + [("fixed-vmap", None), ("fixed-grad", None)]
 
 
-def _transform(op, given, obj):
-    """``op`` over the points (2 p along p, or a batch 2 p, 3 p) given to functional_call (alone or with
-    all buffers, strict), or over a scalar at the points held ("fixed")."""
+def _transform(op, given, obj, base=None):
+    """``op`` over the points (2 p along p, or a batch 2 p, 3 p) given to functional_call (alone, or with
+    the buffers of the dictionary ``base``, strict), or over a scalar at the points held ("fixed", which
+    gives functional_call nothing)."""
     run = _Call(obj)
-    p, base = obj.points.detach(), dict(run.named_buffers())
+    p = obj.points.detach()
 
     def at(q, what=("measure", "x")):
         def body():
@@ -505,8 +612,10 @@ def _expected_transform(op, kind):
 # catches: a tensor of a torch.func transform kept in the memo or the working tables (also for plain
 # points: a grad over a scalar wraps everything computed inside it), so that a later read raises
 # ("escaped") or serves values of the transform, and a dual tensor kept; and geometry kept for the
-# points held served inside a transform over other points. Each transform runs twice (with the same
-# dictionary), cold and warm, and is followed by two plain reads, a backward and a third read.
+# points held served inside a transform over other points. Each transform runs twice, cold and warm,
+# and is followed by two plain reads, a backward and a third read. A transform over the points is
+# given them alone or with the buffers of one dictionary, collected before the first run and given to
+# both (strict: a name that a run added or removed fails the second); one over a scalar, none.
 @pytest.mark.parametrize("op, given", ROWS, ids=["%s-%s" % row if row[1] else row[0] for row in ROWS])
 @pytest.mark.parametrize("state", ["cold", "warm"])
 @pytest.mark.parametrize("kind", KINDS)
@@ -515,12 +624,13 @@ def test_transforms_keep_nothing_they_wrap(op, given, state, kind):
     if state == "warm":
         _sums(obj)
     expected = _expected_transform(op, kind)
+    base = dict(_Call(obj).named_buffers())
     for attempt in (1, 2):
         if expected is None:                         # vmap of the measure: data-dependent control flow
             with pytest.raises(RuntimeError, match="vmap"):
-                _transform(op, given, obj)
+                _transform(op, given, obj, base)
         else:
-            close(torch.atleast_1d(_transform(op, given, obj)), torch.tensor(expected, dtype=DT),
+            close(torch.atleast_1d(_transform(op, given, obj, base)), torch.tensor(expected, dtype=DT),
                   what="%s, attempt %d" % (op, attempt))
         assert not any(_wrapped(t) for t in _kept_tensors(obj)), "a wrapped tensor was kept by %s" % op
     for read in (1, 2):

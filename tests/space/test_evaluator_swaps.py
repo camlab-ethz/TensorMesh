@@ -8,8 +8,9 @@ after the call) and never fails. A load under
 ``torch.__future__.set_swap_module_params_on_conversion(True)`` swaps the loaded data into the
 points tensor held (``torch.utils.swap_tensors``, which refuses a tensor that has a weak
 reference). Points assigned as a parameter are cached like points in a buffer. No read and no
-call changes the named buffers, so a call writes a tensor back for every buffer it was given and
-one dictionary can be given to several strict calls, of an evaluator or of an assembler. What a
+call changes the named buffers of an evaluator, so a call writes a tensor back for every buffer it
+was given and one dictionary can be given to several strict calls, of an evaluator, or of an
+assembler once it has assembled (its first assembly registers index buffers of its own). What a
 call leaves in the evaluator (its points and their geometry) lives until the next geometry read,
 update_points, a load or a cast, and no longer.
 
@@ -181,6 +182,7 @@ def test_a_peer_of_points_that_a_load_makes_an_inference_tensor(swap_on_conversi
     for evaluator in (peer, obj):
         check_any(kind, evaluator, V, mesh, family, 1, facets, u, "after the load")
     assert not peer._memo.values, "geometry kept for an inference tensor"
+
 
 # catches: a cache that looks for the points among the buffers only -- assigning a parameter moves
 # the points out of the buffers, and then nothing is ever served from the cache under no_grad (a
@@ -499,7 +501,8 @@ def test_an_assembler_whose_points_a_load_swaps(swap_on_conversion, assign, name
 # catches: buffers emptied or added under an assembler (cell or facet) given the same dictionary of its
 # named buffers in two strict calls with a pass of the assembler in between, also under inference mode
 # (which reads the geometry without storing it): the second call fails ("Unexpected key(s)",
-# "Missing key(s)").
+# "Missing key(s)"). The dictionary is collected after the first assembly, which registers the
+# assembler's own pair buffers (a dictionary collected before it serves one strict call only).
 @pytest.mark.parametrize("inference", [False, True], ids=["ordinary-pass", "inference-pass"])
 @pytest.mark.parametrize("facet", [False, True], ids=["cells", "facets"])
 @pytest.mark.parametrize("name, family", CASES)
