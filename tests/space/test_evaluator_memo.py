@@ -7,10 +7,11 @@ result only if the label still holds once it is computed and the result carries 
 tests cover what only that gives: no use changes the named buffers of an evaluator; a dictionary
 collected in any state serves strict calls, also in the three orders that failed on #146;
 ``stack_module_state`` and ``vmap``; another connectivity with the same points; a read during
-which another thread swaps other points in (the label checked once the result is computed; this is
-no isolation of calls, which must be serialized); points that begin to require grad during a read;
-nothing a :mod:`torch.func` transform wraps, and no dual tensor, is kept; copies, replicas and
-pickles of versions that cached geometry in buffers; a warm read builds nothing.
+which another thread swaps other points in (the memo of a read is labelled with the points it
+began with; this is no isolation of calls, which must be serialized); points that begin to
+require grad during a read; nothing a :mod:`torch.func` transform wraps, and no dual tensor, is
+kept; copies, replicas and pickles of versions that cached geometry in buffers; a warm read
+builds nothing.
 
 Exact values: on the unit square of 2 x 2 cells (8 triangles), "Lagrange" 1, the cell evaluator
 has the sums (JxW, x) = (s^2, 24 s) at s times its points and the trace of the 8 boundary facets
@@ -393,11 +394,13 @@ def _x_total(obj):
 # ======================================================================================
 # when a result is kept
 # ======================================================================================
-# catches: a read that began before another thread swapped the points in (functional_call) and keeps
-# its result afterwards, under the points of the call -- a label checked before the computation only.
-# The read stops at a barrier after its first einsum until the call has begun; it returns the x of the
-# points it began with, and the call and a second call with the same points read their own. (A thread
-# makes the check at publication visible; calls that overlap are not isolated otherwise.)
+# catches: a read that began before another thread swapped other points in (functional_call) and
+# whose result is then served under the points of the call, as by a cache keyed on the version counter
+# alone (dev: 24 inside the call instead of 48, cell evaluator). The read stops at a barrier after its
+# first einsum until the call has begun; it returns the x of the points it began with, and the call and
+# a second call with the same points read their own: the read computes from the points of its lookup
+# and writes only into the memo of that lookup, labelled with them. This is no isolation of calls,
+# which must be serialized.
 @pytest.mark.parametrize("kind", KINDS)
 def test_a_read_overlapping_a_call_of_another_thread(kind):
     obj = _square(kind)
