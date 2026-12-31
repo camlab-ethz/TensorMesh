@@ -2739,6 +2739,10 @@ class MultiModeWavePort(_PortBase):
         """``(gamma [K], beta [K], k0)``; ``ValueError`` for a TM mode at its cut-off."""
         k, z, dtype, eps, mu = self._squared(k0)
         beta = -1j * torch.sqrt(z)                  # Im beta <= 0, and Re beta >= 0 when Im beta = 0
+        # real εr, μr < 0: a propagating mode is a backward wave, beta < 0, as in the limit of the passive lossy medium
+        # and in port_modes (the root above would be the wave that comes in through the port, Im γ < 0)
+        backward = (eps.imag == 0) & (mu.imag == 0) & (eps.real < 0) & (z.real < 0)
+        beta = torch.where(backward, -beta, beta)
         te = torch.tensor([mode.kind == "TE" for mode in self._modes], device=self.device)
         size = beta.detach().abs().tolist()
         k_value = float(k.detach())
@@ -2755,11 +2759,16 @@ class MultiModeWavePort(_PortBase):
         r"""The modal admittances ``γ_k`` of the listed modes at the free-space wavenumber ``k0``.
 
         With ``β_k = sqrt(εr μr k0² − kc_k²)`` on the branch ``Im β <= 0``
-        (``Re β >= 0`` when ``Im β = 0``): ``γ = i β / μr`` for ``TE`` and
-        ``γ = i k0² εr / β`` for ``TM``. For a lossless medium a propagating
-        mode has a purely imaginary ``γ`` with positive imaginary part (it
-        absorbs), an evanescent ``TE`` mode a real positive one and an
-        evanescent ``TM`` mode a real negative one.
+        (``Re β >= 0`` when ``Im β = 0``, except for real ``εr, μr < 0``: there
+        a propagating mode is a backward wave, ``β < 0``, the limit of the
+        passive lossy medium, as in :func:`~tensormesh.space.port_modes`):
+        ``γ = i β / μr`` for ``TE`` and ``γ = i k0² εr / β`` for ``TM``. For a
+        lossless medium a propagating mode has a purely imaginary ``γ`` with
+        positive imaginary part (it absorbs). An evanescent mode, ``β = −iα``
+        with ``α > 0``, has a real ``γ``: ``γ = α / μr`` for ``TE``, of the
+        sign of ``μr``, and ``γ = −k0² εr / α`` for ``TM``, of the sign of
+        ``−εr``, for all real non-zero ``εr`` and ``μr`` (also single-negative
+        media, whose modes are all evanescent).
 
         Parameters
         ----------
