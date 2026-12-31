@@ -44,9 +44,8 @@ linear and higher-order variants for each:
    * - :class:`~tensormesh.Quadrilateral`
      - 2D
      - ``"quad"``
-     - ``"quad8"``, ``"quad9"``, ``"quad16"``, …, ``"quad121"`` (from Gmsh:
-       ``"quad9"`` and ``"quad16"`` only; for ``"quad25"`` to ``"quad121"`` the
-       conversion from and to the Gmsh node order raises ``ValueError``)
+     - ``"quad8"``, ``"quad9"``, ``"quad16"``, …, ``"quad121"`` (all but the
+       serendipity ``"quad8"`` load from Gmsh with ``reorder=True``)
    * - :class:`~tensormesh.Tetrahedron`
      - 3D
      - ``"tetra"``
@@ -65,6 +64,13 @@ linear and higher-order variants for each:
      - 3D
      - ``"pyramid"``
      - ``"pyramid14"``
+
+.. note::
+
+   The quadrilaterals that load from Gmsh have every node in place, but the
+   quadrilateral basis, whatever the source of the mesh, can give inaccurate
+   integrals and Jacobians, especially at orders 8 to 10 in float64, at lower
+   orders in float32, or for coordinates large compared with the cell size.
 
 The mapping between strings and dimensions / orders is exposed as two
 plain dicts:

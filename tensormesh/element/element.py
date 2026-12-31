@@ -175,9 +175,10 @@ class Element:
         r"""
         Reorder element connectivity between **TensorMesh internal ordering** and **Gmsh/VTK ordering**.
 
-        TensorMesh stores connectivity for some tensor-product elements (e.g. Quad, Hex) in a
-        **lexicographic** node order that matches the basis / tensor-product polynomial layout.
-        However, file formats like **VTK/VTU** (and Gmsh conventions) expect a different ordering.
+        TensorMesh stores connectivity in the node order of its own basis (a quadrilateral,
+        for example, has its vertices, then its edge nodes, then its interior nodes row by
+        row; see the element classes). However, file formats like **VTK/VTU** (and Gmsh
+        conventions) expect a different ordering.
 
         This helper provides a single, centralized conversion point so that:
         - internal FEM kernels always see TensorMesh ordering
@@ -200,8 +201,7 @@ class Element:
         ------
         ValueError
             If TensorMesh does not support the Gmsh node ordering of these cells
-            yet: quadrilaterals of order 4 to 10 (``"quad25"`` to ``"quad121"``)
-            and wedges of order 5 to 9 (``"wedge126"`` to ``"wedge550"``). This
+            yet: wedges of order 5 to 9 (``"wedge126"`` to ``"wedge550"``). This
             depends on the cell type only, not on the coordinates, and holds for
             both directions, so :class:`~tensormesh.Mesh` with ``reorder=True``
             (:meth:`~tensormesh.Mesh.read`, :meth:`~tensormesh.Mesh.from_meshio`)
@@ -1956,15 +1956,18 @@ class Triangle(Element):
 class Quadrilateral(Element):
     """2D quadrilateral reference element on :math:`[0, 1]^2`.
 
-    Tensor-product Lagrange nodes in **lexicographic** order — note this
-    differs from the Gmsh/VTK boundary-spiral order, so loading external
-    high-order quads must go through :meth:`Element.reorder`. The facets
-    are line segments. Type strings: ``"quad"`` (linear), ``"quad8"``,
-    ``"quad9"``, ``"quad16"``, …, ``"quad121"``. Of the higher-order
-    types, Gmsh meshes of ``"quad9"`` and ``"quad16"`` load with
-    ``reorder=True``. TensorMesh does not support the Gmsh node ordering
-    of ``"quad25"`` to ``"quad121"`` yet: :meth:`Element.reorder` raises a
-    :class:`ValueError` for these cells, in both directions.
+    Lagrange nodes on the tensor-product lattice of order ``n``, grouped as
+    vertices, edge nodes and interior nodes: the vertices :math:`(0,0),
+    (1,0), (0,1), (1,1)`; then the ``n - 1`` nodes of each of the edges 01,
+    02, 13 and 23 of these vertices (``edge``), each from its first
+    vertex to its second; then the interior nodes row by row, ``x``
+    fastest. Gmsh numbers the nodes in another order (the vertices
+    counter-clockwise, then edge by edge around the cell, then the interior
+    nodes recursively), so loading external high-order quads must go
+    through :meth:`Element.reorder`. The facets are line segments. Type
+    strings: ``"quad"`` (linear), ``"quad8"``, ``"quad9"``, ``"quad16"``,
+    …, ``"quad121"``. Gmsh meshes of ``"quad"`` to ``"quad121"`` load with
+    ``reorder=True``; those of the serendipity ``"quad8"`` do not.
     """
 
     points = torch.tensor([[0.0, 0.0],[1.0, 0.0],[0.0, 1.0],[1.0, 1.0]]) # 4x2
@@ -1976,10 +1979,6 @@ class Quadrilateral(Element):
     n_edge   = edge.shape[0]
     n_face   = len(face)
     n_cell   = 0
-
-    # get_gmsh_permutation puts most interior nodes of quads of order 4 to 10 in the
-    # wrong slots, so reorder() raises for them (see Element._gmsh_unsupported)
-    _gmsh_unsupported = {(p + 1) ** 2: (f"quad{(p + 1) ** 2}", p) for p in range(4, 11)}
 
     @classmethod
     @lru_cache()
@@ -2069,36 +2068,43 @@ class Quadrilateral(Element):
         """
         Permutation mapping Gmsh/VTK ordering -> TensorMesh internal ordering for Quadrilateral elements.
 
-        Right up to order 3 (``n_nodes`` 4, 9, 16). For orders 4 to 10 it puts
-        most interior nodes in the wrong slots: TensorMesh does not support the
-        Gmsh node ordering of these quads yet, and :meth:`Element.reorder`
-        raises a :class:`ValueError` instead of applying it.
+        Slot ``k`` of a TensorMesh cell takes Gmsh node ``perm[k]``, where
+        ``n_nodes = (n+1)^2`` for a quadrilateral of order ``n``. The permutation
+        is derived from the node order that Gmsh documents for high-order
+        quadrangles (see the comments in the code), not fitted to a mesh.
         """
         side = int(math.isqrt(n_nodes))
-        if side * side != n_nodes:
+        if side < 2 or side * side != n_nodes:
             raise ValueError(f"Quadrilateral.get_gmsh_permutation: invalid n_nodes={n_nodes}")
+        n = side - 1
 
-        def _reorder_list(p: List[int], side_n: int) -> List[int]:
-            idx0 = [p[0], p[1], p[3], p[2]]
-            if side_n <= 2:
-                return idx0
-            n_edge_nodes = side_n - 2
-            edges = p[4: 4 + 4 * n_edge_nodes]
-            e12 = edges[0:n_edge_nodes]
-            e23 = edges[n_edge_nodes:2 * n_edge_nodes]
-            e34 = edges[2 * n_edge_nodes:3 * n_edge_nodes]
-            e41 = edges[3 * n_edge_nodes:4 * n_edge_nodes]
-            e14 = list(reversed(e41))
-            e43 = list(reversed(e34))
-            idx1 = e12 + e14 + e23 + e43
-            if side_n <= 3:
-                return idx0 + idx1 + [p[-1]]
-            inner = p[4 + 4 * n_edge_nodes:]
-            idx2 = _reorder_list(inner, side_n - 2)
-            return idx0 + idx1 + idx2
+        def _gmsh_lattice(order: int, i0: int = 0, j0: int = 0) -> List[Tuple[int, int]]:
+            # Gmsh's node order of a quadrangle of order `order` (Gmsh reference manual,
+            # "High-order elements"), as lattice points (i, j): the node at (x, y) = (i, j) / n
+            # of the reference square [0, 1]^2, which is (u, v) = (2x - 1, 2y - 1) of Gmsh's
+            # [-1, 1]^2. The corners 0, 1, 2, 3, counter-clockwise from (0, 0); the order - 1
+            # nodes of each of the edges 01, 12, 23, 30, equally spaced from the first corner of
+            # the edge to the second; then the nodes inside, ordered as all the nodes of a
+            # quadrangle of order `order - 2` placed inside it (a single node for order 0).
+            if order == 0:
+                return [(i0, j0)]
+            m = order
+            pts = [(i0, j0), (i0 + m, j0), (i0 + m, j0 + m), (i0, j0 + m)]
+            pts += [(i0 + k, j0) for k in range(1, m)]
+            pts += [(i0 + m, j0 + k) for k in range(1, m)]
+            pts += [(i0 + m - k, j0 + m) for k in range(1, m)]
+            pts += [(i0, j0 + m - k) for k in range(1, m)]
+            if m >= 2:
+                pts += _gmsh_lattice(m - 2, i0 + 1, j0 + 1)
+            return pts
 
-        perm = torch.tensor(_reorder_list(list(range(n_nodes)), side), dtype=torch.long, device=device)
-        return perm
+        # Slot k of TensorMesh takes the Gmsh node at the lattice point of get_basis(n)[k]:
+        # the vertices (0,0), (1,0), (0,1), (1,1), the edges 01, 02, 13, 23 of these vertices,
+        # and the interior nodes row by row (quad_basis).
+        gmsh_index = {p: k for k, p in enumerate(_gmsh_lattice(n))}
+        ref = cls.get_basis(n, torch.float64) * n
+        perm = [gmsh_index[(round(float(x)), round(float(y)))] for x, y in ref]
+        return torch.tensor(perm, dtype=torch.long, device=device)
 
 class Tetrahedron(Element):
     """3D tetrahedron reference element with vertices at
