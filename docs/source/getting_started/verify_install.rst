@@ -29,7 +29,9 @@ The script
    a Poisson solve is not finite or above MAX_RELATIVE_ERROR."""
 
    import math
+   import os
    import sys
+   import tempfile
    import time
 
    import torch
@@ -40,10 +42,38 @@ The script
    MAX_RELATIVE_ERROR = 0.05
 
 
-   def solve_poisson(device):
-       from tensormesh import ElementAssembler, NodeAssembler, Mesh, Condenser
+   def unit_square_mesh():
+       """The mesh of Mesh.gen_rectangle(chara_length=0.1), made in a gmsh
+       session that reads no gmsh configuration files and written to a
+       temporary directory, so that neither the user's gmsh options nor a
+       mesh cached in the working directory can change it."""
+       import gmsh
+       from tensormesh import Mesh
 
-       mesh = Mesh.gen_rectangle(chara_length=0.1).to(device)
+       with tempfile.TemporaryDirectory() as tmp:
+           path = os.path.join(tmp, "unit_square.msh")
+           gmsh.initialize(readConfigFiles=False)
+           try:
+               gmsh.option.setNumber("General.Terminal", 0)
+               gmsh.option.setNumber("Mesh.MshFileVersion", 4.1)  # readable by meshio
+               gmsh.option.setNumber("Mesh.ElementOrder", 1)
+               square = gmsh.model.occ.addRectangle(0, 0, 0, 1, 1)
+               gmsh.model.occ.synchronize()
+               gmsh.model.mesh.setSize(gmsh.model.getEntities(0), 0.1)
+               boundary = gmsh.model.getBoundary([(2, square)], oriented=False)
+               gmsh.model.addPhysicalGroup(1, [tag for _, tag in boundary])
+               gmsh.model.addPhysicalGroup(2, [square])
+               gmsh.model.mesh.generate(2)
+               gmsh.write(path)
+           finally:
+               gmsh.finalize()
+           return Mesh.from_file(path, reorder=True)
+
+
+   def solve_poisson(device):
+       from tensormesh import ElementAssembler, NodeAssembler, Condenser
+
+       mesh = unit_square_mesh().to(device)
 
        class Laplace(ElementAssembler):
            def forward(self, gradu, gradv):

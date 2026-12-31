@@ -2,8 +2,9 @@
 
 The check used to print OK and "All required checks passed." and exit with status 0 whatever the error of
 the solve. An error that is not finite or above ``MAX_RELATIVE_ERROR`` now fails it: the solve line says
-FAILED, the final line is not printed and the exit status is 1. Each test runs in an empty temporary working
-directory, where the check caches its gmsh mesh.
+FAILED, the final line is not printed and the exit status is 1. The mesh of the check must not depend on the
+user's gmsh options or on a mesh cached in the working directory. Each test runs in an empty temporary
+working directory.
 """
 import math
 import os
@@ -24,9 +25,10 @@ def in_tmp_path(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
 
 
-def run(*args):
-    """``python *args`` in the working directory, with this checkout of tensormesh first on the path."""
-    env = dict(os.environ)
+def run(*args, env=None):
+    """``python *args`` in the working directory, with this checkout of tensormesh first on the path and the
+    variables ``env`` added to the environment."""
+    env = {**os.environ, **(env or {})}
     root = str(Path(tensormesh.__file__).resolve().parents[1])
     env["PYTHONPATH"] = os.pathsep.join([root] + ([env["PYTHONPATH"]] if env.get("PYTHONPATH") else []))
     return subprocess.run([sys.executable, *args], capture_output=True, text=True, env=env, timeout=600)
@@ -37,6 +39,34 @@ def test_the_command_passes_with_status_0():
     assert result.returncode == 0, result.stderr
     assert "[CPU ] Poisson 2D ... OK" in result.stdout
     assert result.stdout.rstrip().endswith(FINAL_LINE)
+
+
+# catches: a healthy install failing the check because of the user's gmsh options or of a mesh cached in the
+# working directory. With Mesh.MeshSizeFactor = 3 in ~/.gmsh-options, Mesh.gen_rectangle(chara_length=0.1) has
+# 30 nodes instead of 143 and the error is 7.2e-2, and its default cache keeps that mesh for later runs.
+@pytest.mark.parametrize("disturbance", ["gmsh_options", "cached_mesh"])
+def test_the_command_ignores_gmsh_options_and_cached_meshes(tmp_path, disturbance):
+    from tensormesh import Mesh
+
+    env = None
+    if disturbance == "gmsh_options":
+        home = tmp_path / "home"
+        home.mkdir()
+        (home / ".gmsh-options").write_text("Mesh.MeshSizeFactor = 3;\n")
+        env = {"HOME": str(home), "GMSH_HOME": str(home)}                    # gmsh reads its options from either
+        probe = run("-c", "import gmsh; gmsh.initialize(); print(gmsh.option.getNumber('Mesh.MeshSizeFactor')); "
+                          "gmsh.finalize()", env=env)
+        assert probe.stdout.split()[-1:] == ["3.0"], probe.stdout + probe.stderr   # gmsh reads that file
+    else:
+        # the mesh such a run leaves at the default cache path of Mesh.gen_rectangle(chara_length=0.1)
+        coarse = Mesh.gen_rectangle(chara_length=0.3, cache_path=".gmsh_cache/rectangle_0.0_1.0_0.0_1.0_0.1_1_tri.msh")
+        assert Mesh.gen_rectangle(chara_length=0.1).n_points == coarse.n_points        # the cache is read
+    result = run("-m", "tensormesh.verify_install", env=env)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "[CPU ] Poisson 2D ... OK" in result.stdout
+    assert result.stdout.rstrip().endswith(FINAL_LINE)
+    if disturbance == "gmsh_options":
+        assert not (tmp_path / ".gmsh_cache").exists()                     # nothing cached for later runs
 
 
 # catches: a NaN or a large error reported as OK, with the final line and exit status 0
