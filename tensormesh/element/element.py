@@ -1783,6 +1783,8 @@ class Triangle(Element):
     Simplex ordering: vertex nodes first, then edge nodes, then interior
     nodes. The facets are line segments. Type strings: ``"triangle"``
     (linear), ``"triangle6"``, ``"triangle10"``, …, ``"triangle66"``.
+    Gmsh meshes of all these types load with ``reorder=True`` (see
+    :meth:`Element.reorder`).
     """
 
     points = torch.tensor([[0.0, 0.0],[1.0, 0.0],[0.0, 1.0]]) # 3x2
@@ -1873,36 +1875,43 @@ class Triangle(Element):
     def get_gmsh_permutation(cls, n_nodes: int, device: torch.device = torch.device("cpu")) -> torch.Tensor:
         """
         Permutation mapping Gmsh/VTK ordering -> TensorMesh internal ordering for Triangle elements.
+
+        Slot ``k`` of a TensorMesh cell takes Gmsh node ``perm[k]``, where
+        ``n_nodes = (n+1)(n+2)/2`` for a triangle of order ``n``. The permutation
+        is derived from the node order that Gmsh documents for high-order
+        triangles (see the comments in the code), not fitted to a mesh.
         """
         # n_nodes = (n+1)(n+2)/2  =>  n is polynomial order
         disc = 9 + 8 * n_nodes
         n = int((-3 + math.isqrt(disc)) // 2)
         if (n + 1) * (n + 2) // 2 != n_nodes:
             raise ValueError(f"Triangle.get_gmsh_permutation: invalid n_nodes={n_nodes}")
+        if n == 0:
+            return torch.zeros(1, dtype=torch.long, device=device)
 
-        def _reorder_list(p: List[int], order: int) -> List[int]:
-            # Inner recursion terminator: order-0 triangle has exactly one node
+        def _gmsh_lattice(order: int, i0: int = 0, j0: int = 0) -> List[Tuple[int, int]]:
+            # Gmsh's node order of a complete triangle of order `order` (Gmsh reference
+            # manual, "Node ordering"), as lattice points (i, j), the node at (x, y) = (i, j) / n
+            # of the reference triangle: the vertices 0, 1, 2; the order - 1 nodes of each of
+            # the edges 01, 12, 20, each counted from its first vertex; then the interior
+            # nodes, numbered in the same way as a triangle of order `order - 3` whose vertices
+            # are the interior nodes next to vertices 0, 1, 2 (a single node for order 0).
             if order == 0:
-                return p
-            idx0 = [p[0], p[1], p[2]]
-            if order <= 1:
-                return idx0
-            n_edge_nodes = order - 1
-            edges = p[3: 3 + 3 * n_edge_nodes]
-            e12 = edges[0:n_edge_nodes]
-            e23 = edges[n_edge_nodes:2 * n_edge_nodes]
-            e31 = edges[2 * n_edge_nodes:3 * n_edge_nodes]
-            e13 = list(reversed(e31))
-            idx1 = e23 + e13 + e12
-            if order <= 2:
-                return idx0 + idx1
-            inner = p[3 + 3 * n_edge_nodes:]
-            # For triangles, removing the boundary reduces the order by 3 (matches the legacy implementation)
-            idx2 = _reorder_list(inner, order - 3)
-            return idx0 + idx1 + idx2
+                return [(i0, j0)]
+            pts = [(i0, j0), (i0 + order, j0), (i0, j0 + order)]
+            pts += [(i0 + k, j0) for k in range(1, order)]
+            pts += [(i0 + order - k, j0 + k) for k in range(1, order)]
+            pts += [(i0, j0 + order - k) for k in range(1, order)]
+            if order >= 3:
+                pts += _gmsh_lattice(order - 3, i0 + 1, j0 + 1)
+            return pts
 
-        perm = torch.tensor(_reorder_list(list(range(n_nodes)), n), dtype=torch.long, device=device)
-        return perm
+        # Slot k of TensorMesh takes the Gmsh node at the lattice point of get_basis(n)[k]:
+        # the vertices, the edges 12, 02, 01, and the interior nodes row by row (tri_linspace).
+        gmsh_index = {p: k for k, p in enumerate(_gmsh_lattice(n))}
+        ref = cls.get_basis(n, torch.float64) * n
+        perm = [gmsh_index[(round(float(x)), round(float(y)))] for x, y in ref]
+        return torch.tensor(perm, dtype=torch.long, device=device)
 
 class Quadrilateral(Element):
     """2D quadrilateral reference element on :math:`[0, 1]^2`.
