@@ -245,10 +245,13 @@ the backward pass uses the adjoint method.
 
 Key keyword arguments:
 
-* ``method``: ``"newton"`` (default, Newton-Raphson with Armijo line
+* ``method``: ``"newton"`` (default, Newton-Raphson with a line
   search), ``"picard"`` (fixed-point), or ``"anderson"`` (Anderson
   acceleration).
-* ``line_search`` (default ``True``) — toggle Armijo backtracking.
+* ``line_search`` (default ``True``): the line search of the Newton
+  step, or ``False`` for full steps. The
+  `torch-sla documentation <https://www.torchsla.com/>`_ lists the
+  available line searches and their options.
 * ``tol`` / ``atol`` / ``max_iter`` for the outer nonlinear loop.
 * ``linear_solver`` / ``linear_method`` to pick the backend used for
   each inner linear solve.

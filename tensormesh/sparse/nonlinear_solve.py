@@ -6,7 +6,7 @@
    The canonical nonlinear-solve path has migrated to
    :meth:`torch_sla.SparseTensor.nonlinear_solve` (available on every
    :class:`~tensormesh.sparse.SparseMatrix` since it subclasses
-   ``SparseTensor``), which supports Newton / Picard / Anderson, Armijo
+   ``SparseTensor``), which supports Newton / Picard / Anderson, a
    line search, and an autograd-derived Jacobian — so callers no longer
    need to supply a separate Jacobian closure. See
    :doc:`/user_guide/linear_solvers`.
@@ -140,7 +140,7 @@ def nonlinear_solve(
        ``torch-sla`` ships a richer
        ``torch_sla.SparseTensor.nonlinear_solve`` (also accessible
        as ``SparseMatrix.nonlinear_solve``) with Newton / Picard /
-       Anderson modes, Armijo line search, and an autograd-based
+       Anderson modes, a line search, and an autograd-based
        Jacobian — so the user no longer has to supply ``j``. Migrate to
        ``A.nonlinear_solve(residual, u0, *params)``; see
        :doc:`/user_guide/linear_solvers`.
