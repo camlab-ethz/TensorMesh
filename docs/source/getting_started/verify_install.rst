@@ -193,23 +193,29 @@ the final line is not printed and the exit status is 1.
    **Which solver does ``A.solve(b)`` actually use by default?**
    ``SparseMatrix.solve`` is inherited from ``torch_sla.SparseTensor``
    and called with ``backend="auto"``, ``method="auto"``. torch-sla's
-   auto-selector then picks, based on device and problem size:
+   auto-selector then picks the backend from the device, the problem
+   size and the installed backends, and the method from the properties
+   it detects in the matrix:
 
    * **CPU** → SciPy / **SuperLU** (``backend="scipy"``, ``method="lu"``) —
      a direct factorization, fast and machine-precision for the sizes
      reachable on CPU.
-   * **CUDA, DOF < 2M** → **cuDSS** if available
-     (``method="cholesky"`` when SPD, else ``ldlt`` / ``lu``); falls
-     back to the PyTorch-native iterative CG otherwise.
+   * **CUDA, DOF < 2M** → **cuDSS** if available (``method="cholesky"``
+     for a matrix detected as SPD, ``ldlt`` for one detected as
+     symmetric, ``lu`` otherwise); without cuDSS, the PyTorch-native
+     iterative solvers of the next item.
    * **CUDA, DOF ≥ 2M** → PyTorch-native iterative solver
-     (``backend="pytorch"``, ``method="cg"`` for SPD or
-     ``bicgstab`` otherwise) with Jacobi preconditioning, to stay
+     (``backend="pytorch"``, ``method="cg"`` for a matrix detected as
+     SPD, ``bicgstab`` otherwise) with Jacobi preconditioning, to stay
      within GPU memory.
 
-   So the smoke test above runs **SuperLU on CPU** and **cuDSS Cholesky
-   on GPU** (Poisson is SPD), not an iterative solver. To pick a
-   different solver explicitly, pass ``backend=...`` / ``method=...``
-   to ``solve`` — see :doc:`../user_guide/linear_solvers`.
+   torch-sla's SPD test (Gershgorin circles) is fast but only
+   sufficient: an SPD matrix, such as the Poisson matrix of the smoke
+   test, can fail it and is then solved as a symmetric or a general one.
+   Which method runs therefore depends on the matrix properties torch-sla
+   detects and on the backends available. To pick a solver explicitly,
+   pass ``backend=...`` / ``method=...`` to ``solve`` — see
+   :doc:`../user_guide/linear_solvers`.
 
 Every sparse-solver backend is provided by ``torch-sla`` — TensorMesh
 adds none of its own. Backends reported as ``not available`` are not a
