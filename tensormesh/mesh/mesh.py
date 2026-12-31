@@ -124,8 +124,8 @@ class Mesh(nn.Module):
         
     
         if reorder:
-            # check every block before any is converted in place, so that a rejected
-            # call leaves the caller's meshio mesh unchanged
+            # look for unsupported Gmsh orderings in every block before any is converted
+            # in place, so that rejecting them leaves the caller's meshio mesh unchanged
             for cell in mesh.cells:
                 E.element_type2element(cell.type)._check_gmsh_ordering(cell.data)
         for i, cell in enumerate(mesh.cells):

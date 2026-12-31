@@ -157,8 +157,9 @@ class Element:
         """Raise ``ValueError`` if :meth:`reorder` cannot convert these cells.
 
         ``elements`` is a connectivity array (torch or NumPy) of shape ``[..., n_nodes]``.
-        A block without cells passes, whatever its width. :class:`~tensormesh.Mesh` calls
-        this for every block before it converts any of them.
+        A block without cells passes, whatever its width. With ``reorder=True``,
+        :class:`~tensormesh.Mesh` and :meth:`~tensormesh.Mesh.to_meshio` call this for every
+        block before they convert any of them.
         """
         shape = tuple(elements.shape)
         if shape[-1] in cls._gmsh_unsupported and 0 not in shape[:-1]:
@@ -205,9 +206,10 @@ class Element:
             both directions, so :class:`~tensormesh.Mesh` with ``reorder=True``
             (:meth:`~tensormesh.Mesh.read`, :meth:`~tensormesh.Mesh.from_meshio`)
             and :meth:`~tensormesh.Mesh.to_meshio` with ``reorder=True`` raise
-            for such cells as well. Both check every block before they convert
-            any, so a rejected ``Mesh(..., reorder=True)`` leaves the meshio mesh
-            it was given unchanged. A block without cells is not rejected.
+            for such cells as well. Both look for such cells in every block
+            before they convert any, so a ``Mesh(..., reorder=True)`` rejected for
+            them leaves the meshio mesh it was given unchanged. A block without
+            cells is not rejected.
         """
         cls._check_gmsh_ordering(elements)
         n_nodes = elements.shape[-1]
