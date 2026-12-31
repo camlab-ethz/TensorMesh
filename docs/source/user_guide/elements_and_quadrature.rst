@@ -45,8 +45,8 @@ linear and higher-order variants for each:
      - 2D
      - ``"quad"``
      - ``"quad8"``, ``"quad9"``, ``"quad16"``, …, ``"quad121"`` (from Gmsh:
-       ``"quad9"`` and ``"quad16"`` only; the constructor rejects ``"quad25"``
-       to ``"quad121"``)
+       ``"quad9"`` and ``"quad16"`` only; for ``"quad25"`` to ``"quad121"`` the
+       conversion from and to the Gmsh node order raises ``ValueError``)
    * - :class:`~tensormesh.Tetrahedron`
      - 3D
      - ``"tetra"``
@@ -58,7 +58,9 @@ linear and higher-order variants for each:
    * - :class:`~tensormesh.Prism` (wedge)
      - 3D
      - ``"wedge"``
-     - ``"wedge18"``, ``"wedge40"``, ``"wedge75"``, …
+     - ``"wedge18"``, ``"wedge40"``, ``"wedge75"``, … (for ``"wedge126"`` to
+       ``"wedge550"`` the conversion from and to the Gmsh node order raises
+       ``ValueError``)
    * - :class:`~tensormesh.Pyramid`
      - 3D
      - ``"pyramid"``
