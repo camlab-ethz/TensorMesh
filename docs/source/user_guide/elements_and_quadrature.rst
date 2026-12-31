@@ -68,11 +68,12 @@ linear and higher-order variants for each:
 .. note::
 
    Generating, reading, writing and converting meshes of these element types
-   work as before at every order, but the shape functions, and with them
-   assembly, accept only the orders that are accurate in the dtype of the
-   mesh, for example up to 7 for quadrilaterals in float64 and 3 in float32;
-   higher orders raise ``ValueError``. :ref:`basis-order-limits` lists the limits of every element
-   and the errors below them, which are larger for coordinates large compared
+   work as before at every order. Building their shape functions, which an
+   assembler does in the dtype of the mesh, raises ``ValueError`` above the
+   highest order that is accurate in that dtype, for example 7 for
+   quadrilaterals in float64 and 3 in float32. :ref:`basis-order-limits`
+   lists the limits of every element, when the assemblers raise, and the
+   errors below the limits, which are larger for coordinates large compared
    with the cell size.
 
 The mapping between strings and dimensions / orders is exposed as two

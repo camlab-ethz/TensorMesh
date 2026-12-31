@@ -125,13 +125,31 @@ Accurate orders
 
 ``get_basis_fns`` computes the shape functions by inverting the
 Vandermonde matrix of the element's monomials at its nodes, in the
-dtype it is given; during assembly that is the dtype of the mesh.
-The rounding errors of this computation grow with the order, so each
+dtype it is given; an assembler gives it the dtype of the mesh. The
+rounding errors of this computation grow with the order, so each
 element accepts the orders up to a limit that depends on the dtype.
-Above it, ``get_basis_fns`` and ``get_basis_grad_fns`` raise
-``ValueError``, and so does assembly. Generating, reading, writing and
-converting meshes do not evaluate the shape functions and work as
-before at every order; only the shape functions are refused.
+Above the highest accepted order, ``get_basis_fns`` and
+``get_basis_grad_fns`` raise ``ValueError``, and so does every
+computation that builds the shape functions through them.
+:class:`~tensormesh.ElementAssembler`,
+:class:`~tensormesh.NodeAssembler` and
+:class:`~tensormesh.FacetAssembler` build them at their first call
+(``from_mesh`` works), and :class:`~tensormesh.MixedElementAssembler`
+builds them in ``from_mesh``.
+
+The limit applies to the dtype in which the shape functions are built.
+An assembler that has already built its tables in float64 keeps them
+when it is cast to float32 (``assembler.float()``), and its results
+agree with float64 up to float32 rounding; an assembler that builds
+them in float32 raises.
+
+Generating, reading, writing and converting meshes do not evaluate the
+shape functions and work as before at every order. The plotting
+functions of ``tensormesh.element.plot`` take the shape functions from
+the caller and do not check them. ``tensormesh.space`` and
+``Mesh.make_periodic`` build their tables of triangles and tetrahedra
+in float64, where these elements have no limit, and the pyramid has its
+own construction, without a limit.
 
 .. list-table:: Highest order at which the shape functions are accurate
    :header-rows: 1
@@ -164,11 +182,24 @@ before at every order; only the shape functions are refused.
 
 Each limit is the highest order whose errors on the reference cell stay
 within :math:`10^{-6}` in float64 and :math:`10^{-3}` in float32,
-measured on a CPU with PyTorch 2.16. The errors are those of the
-Kronecker delta property (each shape function is 1 at its own node and
-0 at the others), of the partition of unity (the shape functions sum to
-1 and their gradients to 0), and of the measure of the cell and the
-integral over it of a polynomial of the element's full degree.
+measured on a CPU with PyTorch 2.16. For an order :math:`p`, five
+errors are measured, each the largest over its points:
+
+- the error of the Kronecker delta property at the nodes: each shape
+  function is 1 at its own node and 0 at the others;
+- the error of the partition of unity: the shape functions sum to 1;
+- the sum of the gradients, which is 0, divided by the largest
+  absolute value of a gradient component;
+- the relative error of the measure of the cell;
+- the relative error of the integral over the cell of the interpolant
+  of a monomial of the element's full degree.
+
+All but the first are taken at the points of the quadrature rule of
+order :math:`2p+2` (:math:`p+3` for hexahedra and prisms). The measure
+and the integral use the Jacobian built from the gradients of the shape
+functions, as assembly does. The shape functions are evaluated in the
+dtype of the limit, and the errors are computed in float64.
+
 ``torch.complex128`` has the float64 limits, and every other
 floating-point or complex dtype (``torch.float16``,
 ``torch.bfloat16``, ``torch.complex64``) has the float32 limits. If an
@@ -192,7 +223,7 @@ accepted orders:
   Triangles of orders 9 and 10 are 2 to 3 digits short:
   :math:`1.4\times10^{-10}` and :math:`7.7\times10^{-10}` on 42 cells,
   against :math:`5.5\times10^{-13}` and :math:`8.7\times10^{-13}` with
-  exact shape functions.
+  shape functions in closed form.
 - In float32 the errors exceed :math:`10^{-6}` from order 2
   (quadrilaterals, hexahedra, prisms) or 3 (lines, triangles,
   tetrahedra), and reach :math:`6\times10^{-5}` to
@@ -215,7 +246,15 @@ accepted orders:
   :math:`5.0\times10^{-4}` in 1020 tries each); lines, triangles and
   tetrahedra were not tried in float64. TensorMesh's tests check every
   accepted order against :math:`10^{-5}` in float64 and
-  :math:`3\times10^{-3}` in float32.
+  :math:`3\times10^{-3}` in float32. These tries and the tests measure
+  two of the five errors: the Kronecker delta property and the
+  partition of unity.
+- In such tries the construction itself sometimes failed: for
+  hexahedra in float64 the SVD inside ``torch.linalg.pinv`` did not
+  converge, once in 128 tries at order 4 and twice in about 2100 tries
+  at order 5. With TensorMesh's node order it converges, but under
+  other rounding ``get_basis_fns`` could raise
+  ``torch.linalg.LinAlgError`` at these accepted orders.
 - The limits are measured on the reference cell. On a cell far from the
   origin compared with its size, the Jacobian and the integrals lose
   more digits: on the reference square moved to :math:`[1000, 1001]^2`,

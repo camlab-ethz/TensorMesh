@@ -210,19 +210,21 @@ msgid "``\"pyramid14\"``"
 msgstr "``\"pyramid14\"``"
 
 #: ../../source/user_guide/elements_and_quadrature.rst:70
-#: 07b811e1b6584fb6bf3f3575e997e872
+#: b324ef86d0e448c18fb4c3d105f2f4d3
 msgid ""
 "Generating, reading, writing and converting meshes of these element types"
-" work as before at every order, but the shape functions, and with them "
-"assembly, accept only the orders that are accurate in the dtype of the "
-"mesh, for example up to 7 for quadrilaterals in float64 and 3 in float32;"
-" higher orders raise ``ValueError``. :ref:`basis-order-limits` lists the "
-"limits of every element and the errors below them, which are larger for "
-"coordinates large compared with the cell size."
+" work as before at every order. Building their shape functions, which an "
+"assembler does in the dtype of the mesh, raises ``ValueError`` above the "
+"highest order that is accurate in that dtype, for example 7 for "
+"quadrilaterals in float64 and 3 in float32. :ref:`basis-order-limits` "
+"lists the limits of every element, when the assemblers raise, and the "
+"errors below the limits, which are larger for coordinates large compared "
+"with the cell size."
 msgstr ""
-"生成、读取、写入和转换这些单元类型的网格在任意阶数下都与以前一样可用，但形函数（以及依赖形函数的装配）只接受在网格的 dtype "
-"下精确的阶数，例如四边形在 float64 下最高 7 阶、在 float32 下最高 3 阶；更高的阶数会引发 ``ValueError``\\"
-" 。\\ :ref:`basis-order-limits` 列出了每种单元的上限以及上限以下的误差；当坐标相对于单元尺寸很大时，这些误差会更大。"
+"生成、读取、写入和转换这些单元类型的网格在任意阶数下都与以前一样可用。构建它们的形函数（装配器以网格的 dtype 构建）时，若阶数高于在该 "
+"dtype 下保持精确的最高阶数，则会引发 ``ValueError``\\ ，例如四边形在 float64 下的最高阶数为 7，在 "
+"float32 下为 3。\\ :ref:`basis-order-limits` "
+"列出了每种单元的上限、各装配器何时引发错误，以及上限以下的误差；当坐标相对于单元尺寸很大时，这些误差会更大。"
 
 #: ../../source/user_guide/elements_and_quadrature.rst:64
 #: 7b31c851408541d78167f4e04f40d0f1
@@ -393,8 +395,8 @@ msgstr ""
 msgid "Step 3 — Hat functions (``get_basis_fns``, ``get_basis_grad_fns``)"
 msgstr "步骤 3 —— 帽函数（\\ ``get_basis_fns``\\ 、\\ ``get_basis_grad_fns``\\ ）"
 
-#: ../../source/user_guide/elements_and_quadrature.rst:262
-#: 73fb7ddce4b24ddca61c79a887ab452b
+#: ../../source/user_guide/elements_and_quadrature.rst:263
+#: 59ff5c02e0ff45a3a071dde2a3219723
 #, python-brace-format
 msgid ""
 ":meth:`~tensormesh.Element.get_basis_fns` combines the previous two — "
