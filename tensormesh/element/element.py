@@ -1920,7 +1920,11 @@ class Quadrilateral(Element):
     differs from the Gmsh/VTK boundary-spiral order, so loading external
     high-order quads must go through :meth:`Element.reorder`. The facets
     are line segments. Type strings: ``"quad"`` (linear), ``"quad8"``,
-    ``"quad9"``, ``"quad16"``, …, ``"quad121"``.
+    ``"quad9"``, ``"quad16"``, …, ``"quad121"``. Of the higher-order
+    types, Gmsh meshes of ``"quad9"`` and ``"quad16"`` load with
+    ``reorder=True``; TensorMesh does not support the Gmsh node order of
+    ``"quad25"`` to ``"quad121"`` yet, and the :class:`~tensormesh.Mesh`
+    constructor raises a :class:`ValueError` for such a mesh.
     """
 
     points = torch.tensor([[0.0, 0.0],[1.0, 0.0],[0.0, 1.0],[1.0, 1.0]]) # 4x2
@@ -2021,6 +2025,11 @@ class Quadrilateral(Element):
     def get_gmsh_permutation(cls, n_nodes: int, device: torch.device = torch.device("cpu")) -> torch.Tensor:
         """
         Permutation mapping Gmsh/VTK ordering -> TensorMesh internal ordering for Quadrilateral elements.
+
+        Right up to order 3 (``n_nodes`` 4, 9, 16). For orders 4 to 10 it puts
+        most interior nodes in the wrong slots: TensorMesh does not support the
+        Gmsh node order of these quads yet, and
+        :meth:`tensormesh.Mesh.check_node_ordering` rejects a mesh read with it.
         """
         side = int(math.isqrt(n_nodes))
         if side * side != n_nodes:

@@ -39,11 +39,14 @@ linear and higher-order variants for each:
    * - :class:`~tensormesh.Triangle`
      - 2D
      - ``"triangle"``
-     - ``"triangle6"``, ``"triangle10"``, …, ``"triangle66"``
+     - ``"triangle6"``, ``"triangle10"``, …, ``"triangle66"`` (all load from
+       Gmsh with ``reorder=True``)
    * - :class:`~tensormesh.Quadrilateral`
      - 2D
      - ``"quad"``
-     - ``"quad8"``, ``"quad9"``, ``"quad16"``, …, ``"quad121"``
+     - ``"quad8"``, ``"quad9"``, ``"quad16"``, …, ``"quad121"`` (from Gmsh:
+       ``"quad9"`` and ``"quad16"`` only; the constructor rejects ``"quad25"``
+       to ``"quad121"``)
    * - :class:`~tensormesh.Tetrahedron`
      - 3D
      - ``"tetra"``
