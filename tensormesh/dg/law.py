@@ -1485,7 +1485,8 @@ class ConservationLaw(nn.Module):
             not exact for degree ``2p`` (``quadrature_order < 2p``): the
             modal coefficients of an indicator in ``P_p`` are then not exact
             in general. Those of an indicator of higher degree (a callable
-            or a nonlinear named indicator) are not exact at ``2p`` either.
+            or a nonlinear named indicator) are in general not exact at
+            ``2p`` either.
         """
         if value is not None:
             if not isinstance(value, ArtificialViscosity):
