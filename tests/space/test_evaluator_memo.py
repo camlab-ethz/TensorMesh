@@ -474,6 +474,21 @@ def test_a_result_is_kept_only_if_its_label_holds_once_computed(kind, monkeypatc
     assert obj._cached_geometry(), "control: kept by the next reads"
 
 
+def _a_mode_sees_indexing():
+    """Whether a TorchFunctionMode is called for ``Tensor.__getitem__`` with a tensor index, as in
+    ``points[elements]`` (torch 2.0.1 does not call it)."""
+    names, points, index = [], torch.zeros(2, 1, dtype=DT), torch.tensor([0])
+
+    class Log(TorchFunctionMode):
+        def __torch_function__(self, func, types, args=(), kwargs=None):
+            names.append(getattr(func, "__name__", ""))
+            return func(*args, **(kwargs or {}))
+
+    with Log():
+        _ = points[index]
+    return "__getitem__" in names
+
+
 # catches: a result that carries a graph kept for the reads without grad -- the points begin to require
 # grad during the read (here at their first indexing, under a TorchFunctionMode: the same tensor at the
 # same version), once the lookup found nothing to bypass. Nothing that carries a graph is kept: a read
@@ -481,6 +496,8 @@ def test_a_result_is_kept_only_if_its_label_holds_once_computed(kind, monkeypatc
 @pytest.mark.parametrize("name", ["x", "measure"])
 @pytest.mark.parametrize("kind", KINDS)
 def test_points_that_begin_to_require_grad_during_a_read(name, kind):
+    if not _a_mode_sees_indexing():
+        pytest.skip("this torch does not call a TorchFunctionMode for Tensor.__getitem__")
     obj = _square(kind)
     points, version = obj.points, obj.points._version
 
