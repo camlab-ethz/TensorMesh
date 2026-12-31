@@ -10,7 +10,6 @@ from .coloring import graph_coloring
 from .partition import graph_partition
 from .entities import MeshEntities, _components
 from . import _periodic
-from ._node_ordering import interior_error, interior_violations
 from .. import element as E
 from .. import sparse
 from ..nn import BufferDict
@@ -1230,33 +1229,14 @@ class Mesh(nn.Module):
         carry no edge nodes and are not checked (a linear quad/hex in
         Gmsh/VTK order is a twisted cell that this check cannot see).
 
-        The other nodes, on faces and inside cells (``"interior"`` in
-        :meth:`tensormesh.Element.classify_nodes`), are checked in the same
-        way in cells with two or more of them: each must be closer to its
-        own expected position than to that of any other such node of its
-        cell. The expected positions follow from the vertices and edge
-        nodes of the cell (its vertex map, plus a quadratic fit of how far
-        the edge nodes are from it), so that curved cells pass. Gmsh cells
-        of the types whose Gmsh node order TensorMesh does not support yet,
-        ``quad25`` to ``quad121`` and ``wedge126`` to ``wedge550``, fail
-        here with a :class:`ValueError` that says so.
-
-        Not checked: linear cells; serendipity cells (``quad8``,
-        ``hexahedron20``); the interior nodes of cells with fewer than two of
-        them (``triangle10``, ``quad9``, ``pyramid14``); and a mesh that does
-        not go through the constructor, such as one restored with
-        :func:`torch.load`. Constructing a mesh with ``reorder=False`` runs
-        the check on the connectivity as given.
-
         Parameters
         ----------
         raise_on_error : bool, optional
             If :obj:`True` (default), raise :class:`ValueError` when at least
-            half of the cells of some element type have their edge nodes, or
-            their interior nodes, out of place (the signature of a wrong
-            permutation) and emit a :class:`RuntimeWarning` when only a few
-            do (badly distorted cells). If :obj:`False`, only return the
-            counts.
+            half of the cells of some element type violate the ordering
+            (the signature of a wrong permutation) and emit a
+            :class:`RuntimeWarning` when only a few do (badly distorted
+            cells). If :obj:`False`, only return the counts.
 
         Returns
         -------
@@ -1287,31 +1267,24 @@ class Mesh(nn.Module):
             actual = points[cells[:, [i for i, _, _ in edge_slots]]]           # [E, n_es, D]
             dist = torch.cdist(actual, expected)                                # [E, n_es, n_es]
             own = dist.argmin(dim=2) == torch.arange(len(edge_slots))
-            edge_bad = (~own).any(dim=1)
-            inner_bad = interior_violations(points, cells, elem_cls, order)   # None: < 2 interior nodes
-            n_edge = int(edge_bad.sum())
-            n_inner = 0 if inner_bad is None else int(inner_bad.sum())
-            n_bad = n_edge if inner_bad is None else int((edge_bad | inner_bad).sum())
+            n_bad = int((~own).any(dim=1).sum())
             violations[element_type] = n_bad
             if n_bad == 0 or not raise_on_error:
                 continue
             n = cells.shape[0]
-            if 2 * n_edge >= n:
+            if 2 * n_bad >= n:
                 raise ValueError(
                     f"'{element_type}' connectivity does not follow TensorMesh's node "
-                    f"ordering: in {n_edge}/{n} cells the edge nodes sit at other edges' "
+                    f"ordering: in {n_bad}/{n} cells the edge nodes sit at other edges' "
                     f"positions. This is what a Gmsh/VTK mesh looks like when it is "
                     f"loaded without reordering — pass reorder=True to Mesh.read / "
                     f"Mesh.from_meshio / Mesh(...), or convert the connectivity with "
                     f"{elem_cls.__name__}.reorder(cells, to_gmsh=False)."
                 )
-            if 2 * n_inner >= n:
-                raise ValueError(interior_error(element_type, elem_cls, order, n_inner, n))
             warnings.warn(
                 f"{n_bad}/{n} '{element_type}' cells have an edge node closer to "
-                f"another edge's chord than to its own, or an interior node closer to "
-                f"another interior node's expected position than to its own — badly "
-                f"distorted cells or a partially mis-ordered connectivity; inspect the mesh.",
+                f"another edge's chord than to its own — badly distorted cells or a "
+                f"partially mis-ordered connectivity; inspect the mesh.",
                 RuntimeWarning, stacklevel=2,
             )
         return violations
