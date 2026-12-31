@@ -111,7 +111,7 @@ def _dense(K):
 
 
 def _cached(tr):
-    return [name for name in GEO if name in tr._buffers]
+    return [name for name in GEO if tr._buffers.get(name) is not None]
 
 
 class Mass(SpaceFacetAssembler):

@@ -104,7 +104,7 @@ def _mesh(dim, order=1, n=2, seed=0, curved=False):
 
 
 def _cached(tr):
-    return [name for name in GEO if name in tr._buffers]
+    return [name for name in GEO if tr._buffers.get(name) is not None]
 
 
 # ----------------------------------------------------------------------------
@@ -232,7 +232,7 @@ def test_subset_geometry_and_the_sorted_jacobian(family):
     sub = tr._map_geometry("minus", pos)                  # per-facet tables, the cache is not written
     assert not _cached(tr)
     full = tr._map_geometry("minus")
-    assert "_geo_minus_det" in tr._buffers
+    assert "_geo_minus_det" in _cached(tr)
     for a, b in zip(sub, full):
         _close(a, b[pos], 1e-14)
     for a, b in zip(tr._map_geometry("minus", pos), full):   # now read from the cache
@@ -259,9 +259,9 @@ def test_no_plus_side_with_boundary_facets():
         tr = V.trace(torch.cat([ent.interior_facets, ent.boundary_facets[-1:]]), 2)
         assert not tr._has_plus
         assert "dofs_plus" not in tr._plans and "nodes_plus" not in tr._plans
-        assert not [name for name in tr._buffers if "plus" in name]
+        assert not [name for name, buffer in tr._buffers.items() if "plus" in name and buffer is not None]
         for name, buffer in tr._buffers.items():
-            if buffer.dtype == torch.long:
+            if buffer is not None and buffer.dtype == torch.long:
                 assert bool((buffer >= 0).all()), name
         with pytest.raises(ValueError):
             tr.value(torch.zeros(V.n_dofs, dtype=DT), "plus")
@@ -280,11 +280,11 @@ def test_cache_sharing_and_inference_mode():
     dg = FunctionSpace(mesh, "DG", 0).trace(ent.interior_facets, 2)
     dg.FxW
     assert {"_geo_FxW", "_geo_normal", "_geo_orientation", "_geo_minus_det"} <= set(_cached(dg))
-    assert "_geo_x" not in dg._buffers and "_geo_plus_det" not in dg._buffers
+    assert "_geo_x" not in _cached(dg) and "_geo_plus_det" not in _cached(dg)
     dg.value(u, "plus")                                  # identity: values need no geometry
-    assert "_geo_plus_det" not in dg._buffers
+    assert "_geo_plus_det" not in _cached(dg)
     dg.grad(u, "plus")
-    assert "_geo_plus_det" in dg._buffers
+    assert "_geo_plus_det" in _cached(dg)
     # sorted frame: the frame is derived from J̃, the geometry that maps the values
     V = FunctionSpace(mesh, "RT", 1)
     rt = V.trace(ent.interior_facets, 2)
@@ -393,7 +393,7 @@ def test_tensors_kept_under_inference_mode_keep_the_kind_of_their_source():
     u = torch.randn(V.n_dofs, dtype=DT, generator=torch.Generator().manual_seed(17))
 
     def kinds(module):
-        return {name: b.is_inference() for name, b in module._buffers.items()}
+        return {name: b.is_inference() for name, b in module._buffers.items() if b is not None}
 
     with torch.inference_mode():
         tr, ev = V.trace(ent.interior_facets, 2), V.evaluator(2)
@@ -422,7 +422,7 @@ def test_tensors_kept_under_inference_mode_keep_the_kind_of_their_source():
             assert module.points.is_inference() and module.points is not q
             module.float()
             assert module.points.is_inference()
-        assert not any(b.is_inference() for name, b in module._buffers.items() if name != "points")
+        assert not any(b.is_inference() for name, b in module._buffers.items() if name != "points" and b is not None)
         module.double()
         assert module.points.is_inference()
         module.update_points(mesh.points)

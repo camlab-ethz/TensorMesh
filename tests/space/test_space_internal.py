@@ -439,7 +439,7 @@ _GEO = ("_geo_Jt", "_geo_K", "_geo_det", "_geo_x", "_geo_JxW")
 
 
 def _cached(ev):
-    return [name for name in _GEO if name in ev._buffers]
+    return [name for name in _GEO if ev._buffers.get(name) is not None]
 
 
 def test_geometry_cache_rules():
@@ -449,9 +449,9 @@ def test_geometry_cache_rules():
     p = mesh.points.clone()
     ev.update_points(p)
     jxw = ev.JxW.clone()
-    assert "_geo_JxW" in ev._buffers and "_geo_det" in ev._buffers
+    assert {"_geo_JxW", "_geo_det"} <= set(_cached(ev))
     ev.update_points(p)                              # the same unmodified tensor keeps the cache
-    assert "_geo_JxW" in ev._buffers
+    assert "_geo_JxW" in _cached(ev)
     p.mul_(2.0)                                      # an in-place change is noticed on the next read
     _close(ev.JxW, 4 * jxw, 1e-14)
     q = p.clone().requires_grad_()
@@ -462,7 +462,7 @@ def test_geometry_cache_rules():
     ev.JxW.sum().backward()                          # so a second graph can be built and run
     with torch.no_grad():
         ev.JxW
-    assert "_geo_JxW" in ev._buffers                 # cached again without grad mode
+    assert "_geo_JxW" in _cached(ev)                 # cached again without grad mode
     _close(ev.JxW, 4 * jxw, 1e-14)
     # a chunked basis() neither needs nor writes the full geometry
     ev.update_points(p.clone())
@@ -470,7 +470,7 @@ def test_geometry_cache_rules():
     part = ev.basis(torch.tensor([3, 0]))
     assert not _cached(ev)
     full = ev.basis()
-    assert "_geo_det" in ev._buffers
+    assert "_geo_det" in _cached(ev)
     for key in part:
         _close(part[key], full[key][torch.tensor([3, 0])], 1e-15)
     # inference tensors cannot be tracked: nothing is cached, in-place changes are seen

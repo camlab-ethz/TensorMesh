@@ -341,7 +341,7 @@ class TraceEvaluator(EvaluatorBase):
         read if present but never written.
         """
         names = (f"_geo_{side}_Jt", f"_geo_{side}_K", f"_geo_{side}_det")
-        if self._is_cached(names[2]):
+        if self._is_cached(*names):
             geo = Geometry(*(self._buffers[name] for name in names))
             return geo if positions is None else geo.select(positions)
         Jt = self._jacobians(side, positions)
@@ -381,7 +381,7 @@ class TraceEvaluator(EvaluatorBase):
         ``m = p[k]``, outward onto outward), and ``det J̃`` is read directly.
         """
         names = ("_geo_FxW", "_geo_normal", "_geo_orientation")
-        if self._is_cached(names[2]):
+        if self._is_cached(*names):
             return tuple(self._buffers[name] for name in names)
         frame = self._frame_of(self._map_geometry("minus"))
         for name, value in zip(names, frame):
@@ -441,7 +441,7 @@ class TraceEvaluator(EvaluatorBase):
     def _frame_at(self, positions: torch.Tensor) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
         """``(FxW [n, Qf], normal [n, Qf, D], orientation [n])`` of the facets at ``positions``."""
         names = ("_geo_FxW", "_geo_normal", "_geo_orientation")
-        if self._is_cached(names[2]):
+        if self._is_cached(*names):
             return tuple(self._buffers[name][positions] for name in names)
         return self._frame_of(self._map_geometry("minus", positions), positions)
 

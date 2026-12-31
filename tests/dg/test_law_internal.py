@@ -216,7 +216,7 @@ def test_positive_order_from_the_rules():
 # derived state
 # ----------------------------------------------------------------------------
 def _geometry_of(evaluator):
-    return [name for name in GEO if name in evaluator._buffers]
+    return [name for name in GEO if evaluator._buffers.get(name) is not None]
 
 
 def _euler_state(V, dim, seed=0):
@@ -464,13 +464,42 @@ def test_type_keeps_index_tensors():
     assert law.type(torch.float32) is law
     assert law.dtype == torch.float32 and law.gamma.dtype == torch.float32
     for evaluator in law._all_evaluators():
-        assert all(not b.is_floating_point() for name, b in evaluator._buffers.items() if name != "points")
+        assert all(not b.is_floating_point() for name, b in evaluator._buffers.items()
+                   if name != "points" and b is not None)
     _close(law.rhs(u.float()).double(), reference, 1e-4)
     law.type(torch.complex128)                                  # the state stays real
     assert law.dtype == DT and not law.evaluator.points.is_complex()
     for bad in (torch.int64, torch.bool, "torch.FloatTensor"):
         with pytest.raises(ValueError):
             law.type(bad)
+
+
+# catches: derived state of a law (mass factors, h) or the cached geometry beneath it served for other
+# points when torch.func.functional_call is given all named buffers of the law, twice (the geometry
+# buffers go in and come back with the points): the right-hand side inside each call is that of the law
+# at the points given, and after the calls that of the points held.
+def test_derived_state_under_functional_call():
+    mesh = _mesh(2, order=2, n=2, seed=5, curved=0.1)
+    law = LinearAdvection.from_space(FunctionSpace(mesh, "DG", 1), [1.0, 0.5])
+    u = torch.randn(law.n_dofs, 1, generator=torch.Generator().manual_seed(2), dtype=DT)
+    other = 1.5 * law.evaluator.points.detach()
+    reference = LinearAdvection.from_space(FunctionSpace(mesh, "DG", 1), [1.0, 0.5])
+    reference.update_points(other.clone())
+    expected, before = reference.rhs(u), law.rhs(u)
+
+    class Rhs(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.law = law
+
+        def forward(self):
+            return self.law.rhs(u)
+
+    run = Rhs()
+    for _ in range(2):
+        given = {**dict(run.named_buffers()), "law.evaluator.points": other}
+        _close(torch.func.functional_call(run, given, (), strict=True), expected)
+    _close(law.rhs(u), before)
 
 
 def test_copies_recompute_geometry():
@@ -488,11 +517,11 @@ def test_copies_recompute_geometry():
                 for _ in range(version):
                     p.add_(0.0)
             before = ev.x.clone()                                # cached at the version a copy will have
-            assert ev._points_version == version
+            assert ev.points._version == version
             with torch.no_grad():
                 p.add_(1.0)
             other = copier(ev)
-            assert not [k for k in ev._GEOMETRY_BUFFERS if k in other._buffers]
+            assert not [k for k in ev._GEOMETRY_BUFFERS if other._buffers[k] is not None]
             _close(other.x, before + 1.0, 1e-13)
         law_version = copier(LinearAdvection.from_space(FunctionSpace(mesh, "DG", 1), [1.0, 0.5])).evaluator.points._version
         law = LinearAdvection.from_space(FunctionSpace(mesh, "DG", 1), [1.0, 0.5])
