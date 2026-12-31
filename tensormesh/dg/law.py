@@ -125,8 +125,12 @@ def _default(method):
 def _own_loaded_points(module, state_dict, prefix, local_metadata, strict, missing_keys, unexpected_keys,
                        error_msgs):
     # Without assign=True a load copies into the points buffer in place, which may be mesh.points or a
-    # tensor given to update_points: the copy lands in a tensor of the law's own instead.
-    if not local_metadata.get("assign_to_params_buffers", False):
+    # tensor given to update_points: the copy lands in a tensor of the law's own instead. A load that swaps
+    # tensors (torch.__future__.set_swap_module_params_on_conversion) writes into that buffer with
+    # assign=True too, and torch.utils.swap_tensors refuses a tensor with weak references (the memos of
+    # the mass factors and h, of the limiters): such a load swaps a fresh tensor of the law's own.
+    if (not local_metadata.get("assign_to_params_buffers", False)
+            or torch.__future__.get_swap_module_params_on_conversion()):
         module._own_points()
 
 
