@@ -5,6 +5,7 @@ torch-sla sparse-solver backends available on this machine.
 Exits with status 1, without the final line, when the relative error of
 a Poisson solve is not finite or above MAX_RELATIVE_ERROR."""
 
+import inspect
 import math
 import os
 import sys
@@ -25,17 +26,22 @@ def unit_square_mesh():
     temporary directory, so that neither the user's gmsh options nor a
     mesh cached in the working directory can change it. If gmsh is
     already initialized in this process, it raises RuntimeError and
-    leaves that session as it is."""
+    leaves that session as it is (gmsh 4.9.4 and later; older bindings
+    cannot tell). With gmsh 4.12.0 and later it keeps the SIGINT handler
+    of the process."""
     import gmsh
     from tensormesh import Mesh
 
-    if gmsh.isInitialized():
+    # gmsh.isInitialized exists from gmsh 4.9.4 on; without it the check goes on
+    is_initialized = getattr(gmsh, "isInitialized", lambda: False)
+    # interruptible=False (gmsh 4.12.0 on): keep the process's SIGINT handler (gmsh.finalize() does not restore it)
+    options = {"interruptible": False} if "interruptible" in inspect.signature(gmsh.initialize).parameters else {}
+    if is_initialized():
         raise RuntimeError("the install check needs a process without an open Gmsh session, and gmsh is "
                            "initialized in this one; run python -m tensormesh.verify_install instead")
     with tempfile.TemporaryDirectory() as tmp:
         path = os.path.join(tmp, "unit_square.msh")
-        # interruptible=False: keep the process's SIGINT handler (gmsh.finalize() does not restore it)
-        gmsh.initialize(readConfigFiles=False, interruptible=False)
+        gmsh.initialize(readConfigFiles=False, **options)
         try:
             gmsh.option.setNumber("General.Terminal", 0)
             gmsh.option.setNumber("Mesh.MshFileVersion", 4.1)  # readable by meshio

@@ -119,6 +119,30 @@ def test_the_check_keeps_the_sigint_handler():
     assert result.returncode == 0, result.stdout + result.stderr
 
 
+# catches: the check failing before it meshes when the gmsh bindings are older than the features it uses, which
+# the requirements allow (they name gmsh without a version). gmsh.initialize takes interruptible from gmsh 4.12.0
+# on, and gmsh.isInitialized exists from 4.9.4 on. The child gives the installed bindings the interface of the
+# older ones: gmsh.initialize with the signature of gmsh 4.11, or no gmsh.isInitialized.
+@pytest.mark.parametrize("binding", ["initialize_of_4_11", "no_isInitialized"])
+def test_the_check_runs_with_older_gmsh_bindings(binding):
+    result = run("-c", textwrap.dedent(f"""\
+        import gmsh
+        from tensormesh import verify_install
+        if "{binding}" == "initialize_of_4_11":
+            initialize = gmsh.initialize
+            def initialize_of_4_11(argv=[], readConfigFiles=True, run=False):
+                initialize(argv, readConfigFiles, run)
+            gmsh.initialize = initialize_of_4_11
+        else:
+            del gmsh.isInitialized
+        verify_install.main()
+        """))
+    assert result.returncode == 0, result.stdout + result.stderr
+    line = next(line for line in result.stdout.splitlines() if line.startswith("[CPU ] Poisson 2D"))
+    assert " OK " in line and float(line.split("L2 error = ")[1].split()[0]) < 0.02, line
+    assert result.stdout.rstrip().endswith(FINAL_LINE)
+
+
 # catches: a NaN or a large error reported as OK, with the final line and exit status 0
 @pytest.mark.parametrize("error, passes", [(1.185e-2, True), (0.05, True), (0.06, False), (math.inf, False),
                                            (math.nan, False)])
