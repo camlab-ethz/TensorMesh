@@ -11,7 +11,8 @@ import meshio
 import pytest
 import torch
 
-from tensormesh import LaplaceElementAssembler, Mesh, NodeAssembler
+from tensormesh import (FacetAssembler, Field, LaplaceElementAssembler, Mesh,
+                        MixedElementAssembler, NodeAssembler)
 from tensormesh.element import (Hexahedron, Line, Prism, Pyramid, Quadrilateral, Tetrahedron,
                                 Triangle)
 
@@ -166,12 +167,110 @@ def test_integer_dtypes_are_not_checked():
     Quadrilateral._check_basis_order(10, torch.int64)
 
 
+# the names and the classes of tensor types, which Tensor.type and so get_basis_fns take, and the
+# dtype each one stands for (None: torch.Tensor stands for the default dtype)
+SPELLINGS = [("torch.FloatTensor", torch.float32), (torch.FloatTensor, torch.float32),
+             ("torch.DoubleTensor", torch.float64), (torch.DoubleTensor, torch.float64),
+             ("torch.HalfTensor", torch.float16), (torch.HalfTensor, torch.float16),
+             ("torch.BFloat16Tensor", torch.bfloat16), (torch.BFloat16Tensor, torch.bfloat16),
+             ("torch.ComplexFloatTensor", torch.complex64),
+             ("torch.ComplexDoubleTensor", torch.complex128),
+             ("torch.Tensor", None), (torch.Tensor, None)]
+REAL_SPELLINGS = [(s, d) for s, d in SPELLINGS if d in (torch.float32, torch.float64, None)]
+
+
+def _spelling_params(spellings):
+    return [pytest.param(s, d, id=s if isinstance(s, str) else f"class-{s.__name__}")
+            for s, d in spellings]
+
+
+@pytest.mark.parametrize("spelling, dtype", _spelling_params(SPELLINGS))
+def test_tensor_type_spellings_are_checked_as_their_dtype(spelling, dtype):
+    dtype = dtype or torch.get_default_dtype()
+    reference = torch.float64 if dtype in (torch.float64, torch.complex128) else torch.float32
+    name = repr(spelling) if isinstance(spelling, str) else f"torch.{spelling.__name__}"
+    for cls in ORDERS:
+        highest = LIMITS[cls][reference]
+        if highest is None:
+            continue
+        for method in (cls.get_basis_fns, cls.get_basis_grad_fns):       # values and gradients
+            with pytest.raises(ValueError) as error:
+                method(highest + 1, spelling)
+            message = str(error.value)
+            assert f"order {highest + 1} are not accurate in {dtype} (dtype={name})" in message
+            assert f"the highest accurate order in {reference} is {highest}" in message
+        cls._check_basis_order(highest, spelling)                         # the order below passes
+
+
+@pytest.mark.parametrize("spelling, dtype", _spelling_params(REAL_SPELLINGS))
+def test_tensor_type_spellings_give_the_same_basis_at_accepted_orders(spelling, dtype):
+    # at the highest accepted (or, without a limit, measured) order a spelling computes exactly
+    # what its dtype does, values and gradients
+    dtype = dtype or torch.get_default_dtype()
+    for cls in (Line, Triangle, Quadrilateral, Tetrahedron, Hexahedron, Prism):
+        order = LIMITS[cls][dtype] or max(ORDERS[cls])
+        nodes = cls.get_basis(order, dtype, CPU)[:4]
+        for method in (cls.get_basis_fns, cls.get_basis_grad_fns):       # values and gradients
+            mine, theirs = method(order, spelling), method(order, dtype)
+            assert torch.equal(mine.map(nodes), theirs.map(nodes))
+            # the same polynomials: every buffer (coefficients and exponents) bit for bit
+            a, b = mine.state_dict(), theirs.state_dict()
+            assert a.keys() == b.keys() and all(torch.equal(a[k], b[k]) for k in a)
+
+
+def test_complex_type_names_still_build_orders_1_and_2():
+    for order in (1, 2):
+        Quadrilateral.get_basis_fns(order, "torch.ComplexFloatTensor")
+        Quadrilateral.get_basis_grad_fns(order, "torch.ComplexDoubleTensor")
+
+
+def test_arguments_that_give_no_dtype_are_not_checked():
+    # None (Tensor.type then returns a name), strings Tensor.type does not take and integer types
+    # pass the check, and the computation fails on them as it did before the limits
+    for argument in (None, "float32", "torch.float32", "torch.LongTensor", torch.LongTensor):
+        Quadrilateral._check_basis_order(10, argument)
+    with pytest.raises(AttributeError):
+        Quadrilateral.get_basis_fns(10, None)
+    with pytest.raises(ValueError, match="invalid type: 'float32'"):
+        Quadrilateral.get_basis_fns(10, "float32")
+
+
+def test_float64_advice_only_for_measured_orders():
+    # lines and triangles have no float64 limit, but their errors were measured up to order 10:
+    # the float32 error says order 10 is accurate in float64, and promises nothing above
+    with pytest.raises(ValueError, match="compute in torch.float64, where order 10 is accurate"):
+        Line.get_basis_fns(10, torch.float32)
+    for cls, order in ((Line, 11), (Line, 14), (Triangle, 14)):
+        with pytest.raises(ValueError) as error:
+            cls.get_basis_fns(order, torch.float32)
+        message = str(error.value)
+        assert "is accurate:" not in message
+        assert (f"compute in torch.float64 (call mesh.double() before assembling, or pass "
+                f"dtype=torch.float64), where {cls.__name__} basis functions have no limit but "
+                f"were measured only up to order 10.") in message
+
+
 # ---------------------------------------------------------------------------
 # meshes: only the evaluation of the shape functions is refused
 
 class _Area(NodeAssembler):
     def forward(self, v):
         return v
+
+
+class _Perimeter(FacetAssembler):
+    def forward(self, v):
+        return v
+
+
+class _Mass(MixedElementAssembler):
+    fields = [Field(trial="u", test="v", order=4)]
+
+    def forward(self, u, v):
+        return u * v
+
+
+FLOAT32_ORDER4 = r"Quadrilateral basis functions of order 4 are not accurate in torch\.float32"
 
 
 def _unit_square(tmp_path, order):
@@ -208,8 +307,8 @@ def test_order7_float64_quad_mesh_assembles(tmp_path):
     mesh, _ = _unit_square(tmp_path, 7)
     area = _Area.from_mesh(mesh, quadrature_order=16)(mesh.points).sum().item()
     K = LaplaceElementAssembler.from_mesh(mesh, quadrature_order=16)(mesh.points)
-    u = mesh.points[:, 0] ** 2 * mesh.points[:, 1] ** 3                       # in the Q7 space
-    energy = (u @ (K @ u)).item()                                             # integral of |grad u|^2
+    u = mesh.points[:, 0] ** 2 * mesh.points[:, 1] ** 3                    # in the Q7 space
+    energy = (u @ (K @ u)).item()                                          # integral of |grad u|^2
     # errors of 4e-8 on the machine the limits were measured on
     assert area == pytest.approx(1.0, rel=1e-6)
     assert energy == pytest.approx(4 / 21 + 9 / 25, rel=1e-6)
@@ -220,15 +319,20 @@ def test_order4_float32_quad_mesh_assembles_after_double(tmp_path):
     mesh.float()
     assert mesh.points.dtype == torch.float32
     assert mesh.check_node_ordering() == {"quad25": 0}
-    assembler = LaplaceElementAssembler.from_mesh(mesh)
-    with pytest.raises(ValueError, match=r"order 4 are not accurate in torch\.float32.*mesh\.double\(\)"):
-        assembler(mesh.points)
-    with pytest.raises(ValueError, match=r"order 4 are not accurate in torch\.float32"):
-        _Area.from_mesh(mesh)(mesh.points)
+    # the element, node and facet assemblers build the shape functions at their first call, the
+    # mixed assembler at construction
+    for cls in (LaplaceElementAssembler, _Area, _Perimeter):
+        assembler = cls.from_mesh(mesh)
+        with pytest.raises(ValueError, match=FLOAT32_ORDER4 + r".*mesh\.double\(\)"):
+            assembler(mesh.points)
+    with pytest.raises(ValueError, match=FLOAT32_ORDER4):
+        _Mass.from_mesh(mesh)
     mesh.double()
     area = _Area.from_mesh(mesh, quadrature_order=10)(mesh.points).sum().item()
     assert area == pytest.approx(1.0, rel=1e-10)
     LaplaceElementAssembler.from_mesh(mesh)(mesh.points)
+    _Perimeter.from_mesh(mesh)(mesh.points)
+    _Mass.from_mesh(mesh)()
 
 
 def test_high_order_mesh_converts_without_the_shape_functions():
@@ -240,3 +344,59 @@ def test_high_order_mesh_converts_without_the_shape_functions():
         assert mesh.check_node_ordering(raise_on_error=False) == {"quad121": 0}
         back = Mesh(mesh.to_meshio(reorder=True), reorder=True)
         assert torch.equal(back.cells["quad121"], mesh.cells["quad121"])
+
+
+# ---------------------------------------------------------------------------
+# assemblers: the limit applies to the dtype the shape functions are built in
+
+def _dense(result):
+    return result.to_dense() if hasattr(result, "to_dense") else result
+
+
+def _relative(result, reference):
+    result, reference = result.double(), reference.double()
+    return ((result - reference).norm() / reference.norm()).item()
+
+
+def test_a_cast_keeps_the_tables_built_in_float64(tmp_path):
+    # an assembler that has built its tables in float64 keeps them when it is cast to float32: its
+    # results are those tables rounded to float32 (relative differences from float64 of 6e-8 to
+    # 4e-7 on the machine the limits were measured on, where the float32 construction the limits
+    # refuse is off by 0.08 to 0.75)
+    mesh, _ = _unit_square(tmp_path, 4)
+    laplace = LaplaceElementAssembler.from_mesh(mesh, quadrature_order=10)
+    area = _Area.from_mesh(mesh, quadrature_order=10)
+    perimeter = _Perimeter.from_mesh(mesh, quadrature_order=6)
+    mass = _Mass.from_mesh(mesh)                              # builds its tables here, in float64
+    runs = [(laplace, {}), (area, {"batch_size": -1}), (perimeter, {}), (mass, {})]
+    before = [_dense(assembler(**kwargs)) for assembler, kwargs in runs]
+    for assembler, _ in runs:
+        assembler.float()
+    after = [_dense(assembler()) for assembler, _ in runs] + [_dense(mass(mesh.points.float()))]
+    for result, reference in zip(after, before + before[-1:]):    # the mass twice: new points
+        assert result.dtype == torch.float32
+        assert _relative(result, reference) < 1e-5
+    K, A, P, M, M_new = (result.double() for result in after)
+    u = mesh.points[:, 0] ** 2 * mesh.points[:, 1] ** 3                    # in the Q4 space
+    energy = (u @ (K @ u)).item()                                          # integral of |grad u|^2
+    assert energy == pytest.approx(4 / 21 + 9 / 25, rel=1e-5)
+    assert A.sum().item() == pytest.approx(1.0, rel=1e-5)
+    assert P.sum().item() == pytest.approx(4.0, rel=1e-5)
+    for each in (M, M_new):
+        assert (u @ (each @ u)).item() == pytest.approx(1 / 35, rel=1e-5)   # integral of u^2
+
+
+def test_a_cast_before_the_tables_are_built_raises(tmp_path):
+    # the same assemblers cast before their first call build the tables in float32
+    mesh, _ = _unit_square(tmp_path, 4)
+    for cls in (LaplaceElementAssembler, _Area, _Perimeter):
+        assembler = cls.from_mesh(mesh)
+        assembler.float()
+        with pytest.raises(ValueError, match=FLOAT32_ORDER4):
+            assembler()
+    # with new points the element assembler builds its tables again, now in float32
+    laplace = LaplaceElementAssembler.from_mesh(mesh)
+    laplace()
+    laplace.float()
+    with pytest.raises(ValueError, match=FLOAT32_ORDER4):
+        laplace(mesh.points.float())
