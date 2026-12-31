@@ -19,7 +19,6 @@ from typing import Dict, List, Optional, Sequence, Tuple
 
 import torch
 import torch.nn as nn
-from torch.utils.weak import WeakIdKeyDictionary
 
 from .tables import (Geometry, geometry, jacobian, perms, positive_order, pull_derivative, pull_value,
                      push_derivative, push_value, select_cells)
@@ -40,7 +39,7 @@ def _drop_after_load(module, incompatible_keys):
     # torch.__future__.set_swap_module_params_on_conversion(True) it swaps the loaded data into that
     # tensor (torch.utils.swap_tensors), with the version counter of the loaded tensor if assign=True.
     # Every geometry tensor cached before is forgotten, wherever it is held, whatever the load did.
-    module._forget_geometry()
+    module._drop_geometry()
     points = module._buffers.get("points")
     if points is not None and not points.is_contiguous():
         with torch.inference_mode(points.is_inference()):
@@ -62,17 +61,32 @@ class EvaluatorBase(nn.Module):
       the current dtype and on the current device, never buffers.
     * Geometry is cached in the non-persistent buffers named in
       ``_GEOMETRY_BUFFERS`` (registered at construction, ``None`` while
-      empty) with :meth:`_store`, and served through :meth:`_is_cached`. Each
-      cached tensor is recorded, by weak reference to it, with its buffer,
-      the points tensor it was computed from (``points``, a buffer or a
-      parameter) and that tensor's version counter; a buffer is served only
-      if it holds a tensor recorded for the points tensor held now, not
-      modified in place since. The record goes with the geometry tensor, so
-      this holds whatever :func:`torch.func.functional_call` swaps in and
-      puts back (the points, the geometry or both, all or some of it):
-      anything else in a geometry buffer is not served, and such buffers are
-      emptied, never removed (the call puts its buffers back by assignment).
-      Nothing is cached while the points require grad with grad mode on
+      empty) with :meth:`_store`, and served through :meth:`_is_cached`.
+      Each filled buffer has one record: the tensor stored there, the points
+      tensor it was computed from (``points``, a buffer or a parameter) and
+      that tensor's version counter. A buffer is served only if it holds the
+      tensor of its record and the evaluator holds that points tensor, not
+      modified in place since; a read checks every buffer it uses. So
+      whatever :func:`torch.func.functional_call` swaps in and puts back
+      (the points, the geometry or both, all or some of it), a buffer that
+      holds any other tensor is not served: it is emptied, never removed
+      (the call puts its buffers back by assignment), and the geometry is
+      computed again. A call with other points that reads geometry
+      therefore computes it once inside the call and once more at the first
+      read after it, whether it is given the points alone or all named
+      buffers.
+    * A record is dropped whenever the evaluator empties or overwrites its
+      buffer, however long the geometry tensor lives elsewhere: at a read
+      that does not find all it needs (which empties every buffer not of the
+      current points), at a read made without the cache (below), at
+      :meth:`update_points` unless it is given the points held, unchanged,
+      at a load and at every cast or move. All records name one points
+      tensor, the one held when the last of them was made. Besides what its
+      buffers hold, an evaluator therefore keeps alive at most one geometry
+      tensor per buffer and one other points tensor, with its autograd
+      graph, until its next read of geometry, :meth:`update_points`, a load
+      or a cast. It takes no weak reference to the points.
+    * Nothing is cached while the points require grad with grad mode on
       (every call then builds its own graph, the rule of
       :class:`~tensormesh.Transformation`, #68), nor for points whose
       in-place modifications cannot be tracked (inference tensors); under
@@ -81,8 +95,8 @@ class EvaluatorBase(nn.Module):
       in-place modification of the points, and by every cast or move of the
       module (``.float()``, ``.double()``, ``.to(...)``, ``.cuda()``, …),
       which also drops the working tables: derived state is recomputed from
-      the cast points, never converted. ``load_state_dict`` forgets every
-      geometry tensor cached before: under
+      the cast points, never converted. ``load_state_dict`` empties the cache
+      and drops every record, whatever it loaded: under
       ``torch.__future__.set_swap_module_params_on_conversion(True)`` it
       swaps the loaded data into the points tensor held; with the default
       ``assign=False`` it copies into that tensor, which is ``mesh.points``
@@ -106,12 +120,11 @@ class EvaluatorBase(nn.Module):
         self._n_points = space.mesh.n_points
         self._work: Dict[Tuple[torch.dtype, torch.device], Dict[str, torch.Tensor]] = {}
         self._plans: Dict[str, Tuple[str, List[Tuple[int, int, int]], bool]] = {}
-        # What each cached geometry tensor belongs to: the tensor (by weak reference: the entry goes
-        # with it) -> (its buffer, the points tensor it was computed from, that tensor's version).
-        # The points are held strongly: they cannot be freed, and no other tensor can take their
-        # address, while geometry computed from them exists, and they are released with the last of
-        # it (a geometry buffer keeps it until a read finds it stale, update_points, a load or a cast).
-        self._owners: WeakIdKeyDictionary = WeakIdKeyDictionary()
+        # The record of each geometry buffer the evaluator filled: name -> (the tensor stored there, the
+        # points tensor it was computed from, that tensor's version counter). One per buffer at most,
+        # dropped whenever the evaluator empties or overwrites the buffer, however long the geometry
+        # tensor itself lives elsewhere (see _drop_stale).
+        self._records: Dict[str, Tuple[torch.Tensor, torch.Tensor, Optional[int]]] = {}
         self.register_load_state_dict_post_hook(_drop_after_load)
 
     # ------------------------------------------------------------------ #
@@ -178,22 +191,18 @@ class EvaluatorBase(nn.Module):
                 self.register_buffer(name, None, persistent=False)
 
     def _drop_geometry(self) -> None:
-        """Empty every geometry buffer."""
+        """Empty every geometry buffer and drop every record: nothing cached so far is served again."""
         for name in self._GEOMETRY_BUFFERS:
             if self._buffers.get(name) is not None:
                 self._buffers[name] = None
-
-    def _forget_geometry(self) -> None:
-        """Empty every geometry buffer and forget every geometry tensor cached so far, wherever it is held."""
-        self._drop_geometry()
-        self._owners = WeakIdKeyDictionary()
+        self._records = {}
 
     def _apply(self, fn, recurse: bool = True):
         # Derived state is dropped before the cast or move, never converted: it
         # is recomputed from the cast points on the next use. A cast of points
         # that are a parameter can keep the tensor and change its data
         # (swap_module_params_on_conversion): nothing cached before is served.
-        self._forget_geometry()
+        self._drop_geometry()
         self._work = {}
 
         def real_only(t):
@@ -214,19 +223,19 @@ class EvaluatorBase(nn.Module):
         return module
 
     def __getstate__(self):
-        # A copy (deepcopy, pickling) starts without cached geometry and working tables: its points
-        # are a new tensor, and the record of the cached geometry (weak references) does not pickle.
+        # A copy (deepcopy, pickling) starts without cached geometry, records and working tables: its
+        # points are a new tensor.
         state = super().__getstate__()
         buffers = state["_buffers"]
         state["_buffers"] = type(buffers)((name, None if name in self._GEOMETRY_BUFFERS else value)
                                           for name, value in buffers.items())
         state["_work"] = {}
-        state["_owners"] = None
+        state["_records"] = {}
         return state
 
     def __setstate__(self, state):
         super().__setstate__(state)
-        self._owners = WeakIdKeyDictionary()
+        self._records = {}                     # also for an evaluator pickled by an earlier version
         self._register_geometry()              # an evaluator pickled by an earlier version has no empty buffers
 
     # ------------------------------------------------------------------ #
@@ -244,39 +253,52 @@ class EvaluatorBase(nn.Module):
         return _version_counter(self.points) is not None
 
     def _owned(self, name: str, points: torch.Tensor, version) -> bool:
-        """Whether the geometry buffer ``name`` holds a tensor stored there for ``points`` at ``version``."""
-        value = self._buffers.get(name)
-        if value is None:
-            return False
-        owner = self._owners.get(value)
-        return owner is not None and owner[0] == name and owner[1] is points and owner[2] == version
+        """Whether the geometry buffer ``name`` holds the tensor of its record, computed from ``points`` at
+        ``version``."""
+        record = self._records.get(name)
+        return (record is not None and record[0] is self._buffers.get(name) and record[1] is points
+                and record[2] == version)
 
     def _drop_stale(self) -> None:
-        """Empty every geometry buffer that does not hold geometry of the current points (see :meth:`_owned`)."""
+        """Empty every geometry buffer that does not hold geometry of the current points (see :meth:`_owned`)
+        and drop its record.
+
+        Every record that survives names the current points tensor and version, and :meth:`_store` only
+        adds records of them: all records of an evaluator name one points tensor.
+        """
         points = self.points
         version = _version_counter(points)
+        buffers, records = self._buffers, self._records
         for name in self._GEOMETRY_BUFFERS:
-            if self._buffers.get(name) is not None and not self._owned(name, points, version):
-                self._buffers[name] = None
+            if not self._owned(name, points, version):
+                if buffers.get(name) is not None:
+                    buffers[name] = None
+                records.pop(name, None)
 
     def _is_cached(self, *names: str) -> bool:
         """Whether the geometry buffers ``names`` all hold geometry of the current points (see :meth:`_owned`).
 
-        If not, every geometry buffer holding anything else is emptied: other
-        points, the points before an in-place change, or a tensor put there by
-        ``torch.func.functional_call``.
+        If not, and whenever nothing may be served (:meth:`_caching`), every
+        geometry buffer holding anything else is emptied and its record
+        dropped: geometry of other points, of the points before an in-place
+        change, or a tensor put there by ``torch.func.functional_call``.
         """
-        if not self._caching():
-            return False
         points = self.points
         version = _version_counter(points)
-        if all(self._owned(name, points, version) for name in names):
-            return True
+        if version is not None and not (points.requires_grad and torch.is_grad_enabled()):  # _caching()
+            records, buffers = self._records, self._buffers
+            for name in names:
+                record = records.get(name)
+                if (record is None or record[0] is not buffers.get(name) or record[1] is not points
+                        or record[2] != version):
+                    break
+            else:
+                return True
         self._drop_stale()
         return False
 
     def _store(self, name: str, value: torch.Tensor) -> None:
-        """Cache ``value``, computed from the current points, in the geometry buffer ``name``.
+        """Cache ``value``, computed from the current points, in the geometry buffer ``name``, with its record.
 
         Nothing is stored under :func:`torch.inference_mode`: its results are
         inference tensors, which autograd could not use afterwards.
@@ -284,8 +306,8 @@ class EvaluatorBase(nn.Module):
         if not self._caching() or torch.is_inference_mode_enabled():
             return
         points = self.points
-        self._owners[value] = (name, points, _version_counter(points))
         self.register_buffer(name, value, persistent=False)
+        self._records[name] = (value, points, _version_counter(points))
 
     def _working(self) -> Dict[str, torch.Tensor]:
         """Working copies of the canonical tables in the current dtype and on the current device."""

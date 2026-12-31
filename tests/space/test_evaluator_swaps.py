@@ -197,6 +197,91 @@ def test_points_given_to_functional_call_are_released(all_buffers, kind):
     check_any(kind, obj, V, mesh, family, 1, facets, u, "after the call")
 
 
+def _alive(refs):
+    gc.collect()
+    return sum(ref() is not None for ref in refs)
+
+
+# catches: records of cached geometry that outlive their buffers -- a record that holds the points
+# the geometry was computed from, kept for as long as the geometry tensor lives, never lets go of
+# points whose autograd graph holds that geometry: each step reads the measure under no_grad and
+# makes the next points a differentiable function of it (written into the points tensor, or as new
+# points), so every earlier step's points, measure and leaf would stay alive.
+@pytest.mark.parametrize("in_place", [True, False], ids=["written-into-the-points", "new-points"])
+@pytest.mark.parametrize("kind", KINDS)
+def test_points_made_from_their_own_geometry_are_released(in_place, kind):
+    name, family = CASES[0]
+    mesh, V, facets, u, obj = _setup(kind, name, family, 500)
+    start = R.points_buffer(obj, mesh).detach().clone()
+    leaves, points, measures = [], [], []
+    for _ in range(20):
+        if in_place:
+            p = start.clone()
+            obj.update_points(p)
+        with torch.no_grad():
+            w = _read(kind, obj, u, "measure")
+        a = torch.ones_like(w, requires_grad=True)
+        scaled = start * ((a * w).sum() / w.sum())
+        if in_place:
+            p.copy_(scaled)
+        else:
+            p = scaled
+            obj.update_points(p)
+        leaves.append(weakref.ref(a))
+        points.append(weakref.ref(p))
+        measures.append(weakref.ref(w))
+        del a, w, p, scaled
+    # the last step's points are held, and with them its graph (its leaf and measure)
+    assert [_alive(refs) for refs in (leaves, points, measures)] == [1, 1, 1], "earlier steps are still alive"
+    obj.update_points(start)
+    assert [_alive(refs) for refs in (leaves, points, measures)] == [0, 0, 0], "steps alive after other points"
+    check_any(kind, obj, V, mesh, family, 1, facets, u, "after the steps")
+
+
+# catches: records of more than one earlier points tensor -- a call given the points alone leaves
+# the geometry it computed in the module, and a second call given other points (with all named
+# buffers) and reading other geometry leaves its own: the records of both would keep both points
+# tensors alive, though nothing computed from them is held outside the module.
+@pytest.mark.parametrize("kind", KINDS)
+def test_two_partial_calls_keep_at_most_one_earlier_points_tensor(kind):
+    name, family = CASES[0]
+    mesh, V, facets, u, obj = _setup(kind, name, family, 510)
+    run = _Call(obj)
+    held = R.points_buffer(obj, mesh)
+    touch_any(kind, obj, V, u)
+    first, second = _other(held), 1.5 * _other(held)
+    refs = [weakref.ref(first), weakref.ref(second)]
+    torch.func.functional_call(run, {"obj.points": first}, (lambda: _read(kind, obj, u, "x").sum(),))
+    given = {**dict(run.named_buffers()), "obj.points": second}
+    torch.func.functional_call(run, given, (lambda: _read(kind, obj, u, "measure").sum(),))
+    del first, second, given
+    assert _alive(refs) <= 1, "the records keep the points of both calls alive"
+    check_any(kind, obj, V, mesh, family, 1, facets, u, "after the calls")
+    assert _alive(refs) == 0, "points of a call alive after a read of the points held"
+
+
+# catches: a read that computes geometry without the cache (points that require grad, grad mode on)
+# and leaves the records of other points alone -- a call under no_grad cached geometry of points
+# made from a leaf that requires grad, and its record keeps those points, their graph and the leaf
+# alive while every later read is made with grad mode on.
+@pytest.mark.parametrize("kind", KINDS)
+def test_a_read_with_grad_drops_the_records_of_other_points(kind):
+    name, family = CASES[0]
+    mesh, V, facets, u, obj = _setup(kind, name, family, 520)
+    run = _Call(obj)
+    held = R.points_buffer(obj, mesh)
+    held.requires_grad_()
+    leaf = _other(held).requires_grad_()
+    given = 1.0 * leaf
+    refs = [weakref.ref(given), weakref.ref(leaf)]
+    with torch.no_grad():
+        torch.func.functional_call(run, {"obj.points": given}, (lambda: touch_any(kind, obj, V, u),))
+    del given, leaf
+    _read(kind, obj, u, "measure").sum().backward()
+    assert held.grad is not None, "control: the read with grad mode on reaches the points held"
+    assert _alive(refs) == 0, "the points of the call under no_grad and their graph are still alive"
+
+
 def _mass_assembler(V):
     """An assembler of the mass matrix of ``V`` (its geometry comes from its evaluators)."""
     SpaceAssembler, SpaceField = api("SpaceAssembler"), api("SpaceField")
