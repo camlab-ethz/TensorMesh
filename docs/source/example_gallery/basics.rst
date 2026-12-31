@@ -124,24 +124,17 @@ Accurate orders
 ~~~~~~~~~~~~~~~
 
 ``get_basis_fns`` computes the shape functions by inverting the
-Vandermonde matrix of the element's monomials at its nodes, in the
-dtype it is given; an assembler gives it the dtype of the mesh. The
-rounding errors of this computation grow with the order, so each
-element accepts the orders up to a limit that depends on the dtype.
-Above the highest accepted order, ``get_basis_fns`` and
-``get_basis_grad_fns`` raise ``ValueError``, and so does every
-computation that builds the shape functions through them.
-:class:`~tensormesh.ElementAssembler`,
+Vandermonde matrix of the element's monomials at its nodes; an
+assembler gives it the dtype of the mesh. The rounding errors of this
+inversion grow with the order, so no shape functions are built above
+the limit, listed below, of the dtype they are computed in:
+``get_basis_fns`` and ``get_basis_grad_fns`` raise ``ValueError``
+instead, and so does every computation that builds the shape functions
+through them. :class:`~tensormesh.ElementAssembler`,
 :class:`~tensormesh.NodeAssembler` and
 :class:`~tensormesh.FacetAssembler` build them at their first call
 (``from_mesh`` works), and :class:`~tensormesh.MixedElementAssembler`
 builds them in ``from_mesh``.
-
-The limit applies to the dtype in which the shape functions are built.
-An assembler that has already built its tables in float64 keeps them
-when it is cast to float32 (``assembler.float()``), and its results
-agree with float64 up to float32 rounding; an assembler that builds
-them in float32 raises.
 
 Generating, reading, writing and converting meshes do not evaluate the
 shape functions and work as before at every order. The plotting
@@ -204,12 +197,13 @@ dtype of the limit, and the errors are computed in float64.
 floating-point or complex dtype (``torch.float16``,
 ``torch.bfloat16``, ``torch.complex64``) has the float32 limits. If an
 order is refused in float32 but accepted in float64, compute in
-float64: call ``mesh.double()`` before assembling, or pass
+float64: call ``mesh.double()`` before building the assembler,
+building it again if it was built before, or pass
 ``dtype=torch.float64``. Otherwise use a lower order.
 
-Below the limits the shape functions are accurate, not exact. Their
-errors grow with the order and come close to the bounds at the highest
-accepted orders:
+At the accepted orders of the mesh types the shape functions are
+accurate, not exact. Their errors grow with the order, and at the
+highest accepted orders of some elements they come close to the bounds:
 
 - In float64 the errors stay below :math:`10^{-10}` up to order 8 for
   lines, 7 for triangles, 4 for quadrilaterals, tetrahedra and prisms,
@@ -245,27 +239,37 @@ accepted orders:
   elements stayed below :math:`10^{-3}` (at most
   :math:`5.0\times10^{-4}` in 1020 tries each); lines, triangles and
   tetrahedra were not tried in float64. TensorMesh's tests check every
-  accepted order against :math:`10^{-5}` in float64 and
-  :math:`3\times10^{-3}` in float32. These tries and the tests measure
-  two of the five errors: the Kronecker delta property and the
-  partition of unity.
+  accepted order up to the highest order of the mesh types against
+  :math:`10^{-5}` in float64 and :math:`3\times10^{-3}` in float32.
+  These tries and the tests measure two of the five errors: the
+  Kronecker delta property and the partition of unity.
 - In such tries the construction itself sometimes failed: for
   hexahedra in float64 the SVD inside ``torch.linalg.pinv`` did not
   converge, once in 128 tries at order 4 and twice in about 2100 tries
   at order 5. With TensorMesh's node order it converges, but under
   other rounding ``get_basis_fns`` could raise
   ``torch.linalg.LinAlgError`` at these accepted orders.
+- At some accepted orders ``get_basis_fns`` still logs the warning
+  ``basis functions are not accurate``: in float64 for quadrilaterals
+  of order 7, hexahedra of order 5, prisms of orders 6 and 7 and
+  triangles of order 10; in float32 from order 3, for every element
+  but the hexahedron and the pyramid.
 - The limits are measured on the reference cell. On a cell far from the
   origin compared with its size, the Jacobian and the integrals lose
   more digits: on the reference square moved to :math:`[1000, 1001]^2`,
   the area of a quadrilateral is off by :math:`1.3\times10^{-5}` at
   order 1 and :math:`4.1\times10^{-2}` at order 3 in float32, and by
   :math:`2.6\times10^{-5}` at order 7 in float64.
-- At some accepted orders ``get_basis_fns`` still logs the warning
-  ``basis functions are not accurate``: in float64 for quadrilaterals
-  of order 7, hexahedra of order 5, prisms of orders 6 and 7 and
-  triangles of order 10; in float32 from order 3, for every element
-  but the hexahedron and the pyramid.
+
+An assembler that has built its tables in float64 keeps them when it
+is cast to float32 (``assembler.float()``), even at an order that
+float32 refuses. For points that are not changed afterwards, on cells
+near the origin, its results then stay accurate: on a unit square of
+quadrilaterals of order 4 they agree with float64 up to float32
+rounding, and far from the origin they lose digits as in the item
+above. Shape functions built in float32 still raise at such an order,
+so an assembler that had built only part of its tables, such as a node
+assembler called with ``batch_size=1``, may raise after the cast.
 
 
 1D and 2D shape functions

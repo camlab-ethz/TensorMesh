@@ -210,20 +210,19 @@ msgid "``\"pyramid14\"``"
 msgstr "``\"pyramid14\"``"
 
 #: ../../source/user_guide/elements_and_quadrature.rst:70
-#: b324ef86d0e448c18fb4c3d105f2f4d3
+#: 3e55249220ae444c9ccf20b78bb1c7ac
 msgid ""
 "Generating, reading, writing and converting meshes of these element types"
 " work as before at every order. Building their shape functions, which an "
 "assembler does in the dtype of the mesh, raises ``ValueError`` above the "
-"highest order that is accurate in that dtype, for example 7 for "
-"quadrilaterals in float64 and 3 in float32. :ref:`basis-order-limits` "
-"lists the limits of every element, when the assemblers raise, and the "
-"errors below the limits, which are larger for coordinates large compared "
-"with the cell size."
+"limit of that dtype, for example 7 for quadrilaterals in float64 and 3 in"
+" float32. :ref:`basis-order-limits` lists the limits of every element, "
+"when the assemblers raise, and the errors below the limits, which are "
+"larger for coordinates large compared with the cell size."
 msgstr ""
-"生成、读取、写入和转换这些单元类型的网格在任意阶数下都与以前一样可用。构建它们的形函数（装配器以网格的 dtype 构建）时，若阶数高于在该 "
-"dtype 下保持精确的最高阶数，则会引发 ``ValueError``\\ ，例如四边形在 float64 下的最高阶数为 7，在 "
-"float32 下为 3。\\ :ref:`basis-order-limits` "
+"生成、读取、写入和转换这些单元类型的网格在任意阶数下都与以前一样可用。构建它们的形函数（装配器以网格的 dtype 构建）时，若阶数高于该 "
+"dtype 的上限，则会引发 ``ValueError``\\ ，例如四边形在 float64 下的上限为 7，在 float32 下为 3。\\"
+" :ref:`basis-order-limits` "
 "列出了每种单元的上限、各装配器何时引发错误，以及上限以下的误差；当坐标相对于单元尺寸很大时，这些误差会更大。"
 
 #: ../../source/user_guide/elements_and_quadrature.rst:64
@@ -396,7 +395,7 @@ msgid "Step 3 — Hat functions (``get_basis_fns``, ``get_basis_grad_fns``)"
 msgstr "步骤 3 —— 帽函数（\\ ``get_basis_fns``\\ 、\\ ``get_basis_grad_fns``\\ ）"
 
 #: ../../source/user_guide/elements_and_quadrature.rst:263
-#: 59ff5c02e0ff45a3a071dde2a3219723
+#: c1e3d809f75c4c06adab8e610f5d7637
 #, python-brace-format
 msgid ""
 ":meth:`~tensormesh.Element.get_basis_fns` combines the previous two — "
@@ -406,16 +405,19 @@ msgid ""
 "coefficients into a :class:`~tensormesh.element.Polynomials` (batched "
 "polynomial) object. The output satisfies the Lagrange property "
 ":math:`\\phi_b(\\boldsymbol{\\xi}_{b'}) = \\delta_{bb'}` up to rounding "
-"errors that grow with the order, so each element accepts only the orders "
-"at which these errors are small in the requested dtype and raises "
-"``ValueError`` above them (see :ref:`basis-order-limits`)."
+"errors that grow with the order. No shape functions are built above the "
+"limit of the dtype they are computed in, where ``get_basis_fns`` raises "
+"``ValueError`` instead, and up to the highest order of the mesh types the"
+" shape functions it returns have small errors (see :ref:`basis-order-"
+"limits`)."
 msgstr ""
 ":meth:`~tensormesh.Element.get_basis_fns` "
 "将前两者——拉格朗日节点与多项式空间——组合成基函数集合。在内部，TensorMesh 会在基节点处求值多项式空间的各项，对所得的 "
 "Vandermonde 矩阵求逆，并将系数压入一个 :class:`~tensormesh.element.Polynomials`\\ "
 "（批量多项式）对象。其输出在舍入误差范围内满足拉格朗日性质 :math:`\\phi_b(\\boldsymbol{\\xi}_{b'}) = "
-"\\delta_{bb'}`\\ ，而舍入误差随阶数增长；因此每种单元只接受在所请求的 dtype 下这些误差足够小的阶数，更高的阶数会引发 "
-"``ValueError``\\ （参见 :ref:`basis-order-limits`\\ ）。"
+"\\delta_{bb'}`\\ ，而舍入误差随阶数增长。高于计算形函数所用 dtype 的上限时，不会构建任何形函数，\\ "
+"``get_basis_fns`` 会改为引发 ``ValueError``\\ ；直到网格类型的最高阶数，它返回的形函数误差都很小（参见 "
+":ref:`basis-order-limits`\\ ）。"
 
 #: ../../source/user_guide/elements_and_quadrature.rst:272
 #: 25fb443faf0f4b468e23fb0670531b54

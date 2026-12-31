@@ -345,8 +345,8 @@ def test_empty_unsupported_block_is_converted(element_type, n_nodes):
                                                  (element_type, empty)]), reorder=True)
     assert mesh.cells[element_type].shape == (0, n_nodes)
     if element_type == "wedge550":
-        # assembly evaluates the shape functions of every block, an empty one too, and
-        # those of order-9 prisms are not accurate in float64 (prisms accept orders up to 7)
+        # from_mesh assembles every block of the highest dimension, an empty one too, and the
+        # shape functions of order-9 prisms are not accurate in float64 (prisms accept up to 7)
         with pytest.raises(ValueError, match="Prism basis functions of order 9 are not accurate"):
             _Area.from_mesh(mesh, quadrature_order=2)(mesh.points)
     else:
