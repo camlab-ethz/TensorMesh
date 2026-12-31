@@ -96,32 +96,33 @@ class EvaluatorBase(nn.Module):
       the space; :meth:`_working` derives copies of them in the current dtype
       and on the current device, never buffers.
     * Geometry is cached outside the module state, in one memo labelled with
-      the points tensor it was computed from (the tensor itself, compared
-      with ``is``), its version counter and the connectivity buffer. A read
-      serves the memo only for the tensors the module holds at that moment,
-      and otherwise computes from them and releases a memo it cannot serve:
-      points that an assignment or :func:`torch.func.functional_call` puts in
-      the buffer get their own geometry, and no read changes the registered
-      names. Nothing is kept while the points require grad with grad mode on
-      (every call then builds its own graph, the rule of
-      :class:`~tensormesh.Transformation`, #68), for inference tensors (whose
-      in-place changes cannot be tracked), for :mod:`torch.func` and dual
-      tensors, or if the points change during the computation; under
-      :func:`torch.inference_mode` the memo is read but not written. It is
-      dropped by :meth:`update_points` with other points, by
+      the points tensor it was computed from (the tensor itself, compared with
+      ``is``), its version counter and the connectivity buffer. A read serves
+      the memo only for the tensors the module holds at that moment, and
+      otherwise computes from them and releases a memo it cannot serve: points
+      that an assignment or :func:`torch.func.functional_call` puts in the
+      buffer get their own geometry, and no read changes the registered names.
+      Nothing is kept while the points require grad with grad mode on (every
+      call then builds its own graph, the rule of
+      :class:`~tensormesh.Transformation`, #68), checked again once a result
+      is computed, and no result that carries a graph; nothing for inference
+      tensors (whose in-place changes cannot be tracked), for
+      :mod:`torch.func` and dual tensors, or if the points change during the
+      computation; under :func:`torch.inference_mode` the memo is read but not
+      written. It is dropped by :meth:`update_points` with other points, by
       ``load_state_dict`` and by every cast or move of the module
       (``.float()``, ``.double()``, ``.to(...)``, ``.cuda()``, …), which also
       drops the working tables: derived state is recomputed from the cast
-      points, never converted. With the default ``assign=False`` a load
-      copies into the points tensor held, which is ``mesh.points`` itself
-      until ``update_points``, a cast or a move. Copies (``copy``,
-      ``deepcopy``, pickling) and :class:`~torch.nn.DataParallel` replicas
-      start without cached geometry. After a call that read geometry of other
-      points without grad, the memo keeps them (with any graph behind them)
-      until the next geometry read, ``update_points``, load or cast. Not
-      noticed: changes no version counter records (``points.data`` edits),
-      in-place changes of returned geometry (a read may return the cached
-      tensor itself), reads that overlap a call of another thread.
+      points, never converted. With the default ``assign=False`` a load copies
+      into the points tensor held, which is ``mesh.points`` itself until
+      ``update_points``, a cast or a move. Copies (``copy``, ``deepcopy``,
+      pickling) and :class:`~torch.nn.DataParallel` replicas start without
+      cached geometry. After a call that read geometry of other points without
+      grad, the memo keeps them (with any graph behind them) until the next
+      geometry read, ``update_points``, load or cast. Not noticed: changes no
+      version counter records (``points.data`` edits), in-place changes of
+      returned geometry (a read may return the cached tensor itself), reads
+      that overlap a call of another thread.
     * Under :func:`torch.inference_mode`, the tensors an evaluator keeps stay
       usable by autograd afterwards: index buffers are built outside inference
       mode, and a copy of the points (contiguous, moved or cast) keeps the
@@ -301,9 +302,13 @@ class EvaluatorBase(nn.Module):
 
     def _keep(self, memo, name: str, value) -> None:
         """Keep ``value`` (a tensor or a tuple of them, whole), computed from ``memo.points``, in ``memo``: not
-        under inference mode (inference tensors), if the label no longer holds, or a part is not keepable."""
+        under inference mode (inference tensors), if the label no longer holds, while the points require grad
+        with grad mode on (checked again: either may have changed since the lookup), or if a part carries a
+        graph or is not keepable."""
+        parts = value if isinstance(value, tuple) else (value,)
         if (memo is not None and not torch.is_inference_mode_enabled() and self._current(memo)
-                and _keepable(*(value if isinstance(value, tuple) else (value,)))):
+                and not (memo.points.requires_grad and torch.is_grad_enabled())
+                and not any(t is not None and t.requires_grad for t in parts) and _keepable(*parts)):
             memo.values[name] = value
 
     def _cached_geometry(self) -> Tuple[str, ...]:

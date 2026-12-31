@@ -366,6 +366,38 @@ def test_a_result_is_kept_only_if_its_label_holds_once_computed(kind, monkeypatc
     assert obj._cached_geometry(), "control: kept by the next reads"
 
 
+# catches: a result that carries a graph kept for the reads without grad -- the points begin to require
+# grad during the read (here at their first indexing, under a TorchFunctionMode: the same tensor at the
+# same version), once the lookup found nothing to bypass. Nothing that carries a graph is kept: a read
+# without grad afterwards gets a tensor without one, and a backward through a later read works.
+@pytest.mark.parametrize("name", ["x", "measure"])
+@pytest.mark.parametrize("kind", KINDS)
+def test_points_that_begin_to_require_grad_during_a_read(name, kind):
+    obj = _square(kind)
+    points, version = obj.points, obj.points._version
+
+    def read():
+        return obj.x if name == "x" else _measure(obj)
+
+    class Flip(TorchFunctionMode):
+        def __torch_function__(self, func, types, args=(), kwargs=None):
+            if getattr(func, "__name__", "") == "__getitem__" and args and args[0] is points:
+                points.requires_grad_()
+            return func(*args, **(kwargs or {}))
+
+    with Flip():
+        built = read()
+    assert points.requires_grad and built.requires_grad and points._version == version, "control: a graph"
+    built.sum().backward()
+    kept = [t for value in obj._memo.values.values() for t in (value if isinstance(value, tuple) else (value,))]
+    assert not any(t.requires_grad for t in kept), "a result that carries a graph was kept"
+    with torch.no_grad():
+        assert read().grad_fn is None, "the read without grad was served a graph"
+    points.requires_grad_(False)
+    scale = torch.tensor(1.0, dtype=DT, requires_grad=True)
+    (scale * read().sum()).backward()
+    assert float(scale.grad) == pytest.approx(_exact(kind)[1 if name == "x" else 0]), "a backward afterwards"
+
 # catches: a warm read that computes again or returns another tensor -- once read, x and the measure
 # (and the frame of a trace) are the tensors kept, and map geometry was built once for all of them.
 @pytest.mark.parametrize("kind", KINDS)
