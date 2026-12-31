@@ -502,6 +502,37 @@ def test_derived_state_under_functional_call():
     _close(law.rhs(u), before)
 
 
+# catches: the geometry buffers of a law emptied by a right-hand side under inference mode (which reads
+# the geometry without storing it) after a call given a copy of all named buffers of the law, other
+# points and another velocity: the names leave the module, and the same dictionary given to the next
+# strict call fails ("Unexpected key(s)").
+@pytest.mark.parametrize("inference", [False, True], ids=["ordinary-rhs", "inference-rhs"])
+def test_one_dictionary_given_to_two_strict_calls_of_a_law(inference):
+    mesh = _mesh(2, order=2, n=2, seed=5, curved=0.1)
+    law = LinearAdvection.from_space(FunctionSpace(mesh, "DG", 1), [1.0, 0.5])
+    u = torch.randn(law.n_dofs, 1, generator=torch.Generator().manual_seed(2), dtype=DT)
+    other = 1.5 * law.evaluator.points.detach()
+    reference = LinearAdvection.from_space(FunctionSpace(mesh, "DG", 1), [2.0, 1.0])
+    reference.update_points(other.clone())
+    expected, before = reference.rhs(u), law.rhs(u)
+
+    class Rhs(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.law = law
+
+        def forward(self):
+            return self.law.rhs(u)
+
+    run = Rhs()
+    given = {name: value.clone() for name, value in run.named_buffers()}
+    given["law.evaluator.points"], given["law.velocity"] = other, 2 * given["law.velocity"]
+    for _ in range(2):
+        _close(torch.func.functional_call(run, given, (), strict=True), expected)
+        with torch.inference_mode(inference):
+            _close(law.rhs(u), before)
+
+
 def test_copies_recompute_geometry():
     """A copy whose points start with the version recorded before an in-place change recomputes its geometry."""
     mesh = _mesh(2, order=2, n=2, seed=9, curved=0.1)

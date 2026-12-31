@@ -8,7 +8,11 @@ moment (inside the call, in a later call and after the call) and never fails. A 
 ``torch.__future__.set_swap_module_params_on_conversion(True)`` swaps the loaded data into the
 points tensor held (``torch.utils.swap_tensors``, which refuses a tensor that has a weak
 reference). Points assigned as a parameter are cached like points in a buffer, and points given
-to a call are not kept alive once the geometry computed from them is gone.
+to a call are not kept alive once the geometry computed from them is gone. No read and no call
+takes a geometry buffer out of the named buffers, so a call writes a tensor back for every buffer
+it was given and one dictionary can be given to several strict calls, of an evaluator or of an
+assembler; what a call leaves in the records of the evaluator only lives until it next computes
+geometry, update_points, a load or a cast.
 
 Every expected value comes from ``_reference.py`` (my own geometry and bases at the points the
 evaluator holds), for the cell and the trace evaluator.
@@ -292,6 +296,122 @@ def test_a_read_with_grad_drops_the_records_of_other_points(kind):
     assert _alive(refs) == 0, "the points of the call under no_grad and their graph are still alive"
 
 
+# catches: a read inside a call that empties the geometry buffers it was given and does not compute
+# again (here all but those of what it reads) -- functional_call writes what the module holds at the
+# end of the call back into the dictionary it was given, so the caller got None for those buffers,
+# a dictionary it can neither clone nor give to another call.
+@pytest.mark.parametrize("what", ["x", "measure", "value"])
+@pytest.mark.parametrize("kind", KINDS)
+def test_a_call_gives_back_a_tensor_for_every_buffer_it_was_given(what, kind):
+    name, family = CASES[0]
+    mesh, V, facets, u, obj = _setup(kind, name, family, 530)
+    run = _Call(obj)
+    held = R.points_buffer(obj, mesh)
+    touch_any(kind, obj, V, u)
+    for points in (held.clone(), _other(held)):
+        given = {**dict(run.named_buffers()), "obj.points": points}
+        names = set(given)
+        torch.func.functional_call(run, given, (lambda: _read(kind, obj, u, what),), strict=True)
+        assert set(given) == names, "control: the call wrote back the names it was given"
+        not_tensors = sorted(n for n, value in given.items() if not isinstance(value, torch.Tensor))
+        assert not not_tensors, "the call gave back no tensor for %s" % not_tensors
+        assert set(dict(run.named_buffers())) == names, "a buffer left the module during the call"
+    check_any(kind, obj, V, mesh, family, 1, facets, u, "after the calls")
+
+
+BETWEEN = ["nothing", "full read", "partial read", "inference pass", "read with grad", "call that raises",
+           "update_points with the points held"]
+
+
+def _between(step, kind, obj, V, u, mesh, other):
+    """One use of the evaluator between two calls (see :data:`BETWEEN`)."""
+    held = R.points_buffer(obj, mesh)
+    if step == "full read":
+        touch_any(kind, obj, V, u)
+    elif step == "partial read":
+        _read(kind, obj, u, "x")
+    elif step == "inference pass":                  # reads the cache, stores nothing
+        with torch.inference_mode():
+            touch_any(kind, obj, V, u)
+    elif step == "read with grad":                  # points that require grad, grad mode on: no cache
+        held.requires_grad_()
+        _read(kind, obj, u, "measure").sum().backward()
+        held.requires_grad_(False)
+    elif step == "call that raises":                # given other points alone, reads, then raises
+
+        def body():
+            _read(kind, obj, u, "measure")
+            raise ValueError("raised inside the call")
+
+        with pytest.raises(ValueError, match="raised inside the call"):
+            torch.func.functional_call(_Call(obj), {"obj.points": 1.5 * other}, (body,))
+    elif step == "update_points with the points held":
+        obj.update_points(held)
+    else:
+        assert step == "nothing", step
+
+
+# catches: a read, a miss or a call that empties a geometry buffer of the points held -- the name
+# leaves named_buffers(), so functional_call(..., strict=True) given the same dictionary of named
+# buffers again fails ("Unexpected key(s)"): after a call with other points the buffers hold the
+# geometry put back by the call, whose records the call replaced, and a read that does not find
+# all it needs, under inference mode or not, with grad or not, emptied every one it did not compute
+# again, as did update_points with the points held. A buffer not served must still hold a tensor.
+@pytest.mark.parametrize("between", BETWEEN)
+@pytest.mark.parametrize("kind", KINDS)
+def test_one_dictionary_given_to_two_strict_calls(between, kind):
+    name, family = CASES[0]
+    mesh, V, facets, u, obj = _setup(kind, name, family, 540)
+    run = _Call(obj)
+    other = _other(R.points_buffer(obj, mesh))
+    touch_any(kind, obj, V, u)
+    given = {**dict(run.named_buffers()), "obj.points": other}
+    names = set(given)
+    for call in (1, 2):
+        torch.func.functional_call(run, given, (
+            lambda: check_any(kind, obj, V, mesh, family, 1, facets, u, "inside call %d" % call),), strict=True)
+        assert set(dict(run.named_buffers())) == names, "a buffer left the module during call %d" % call
+        if call == 1:
+            _between(between, kind, obj, V, u, mesh, other)
+            assert set(dict(run.named_buffers())) == names, "a buffer left the module: %s" % between
+    check_any(kind, obj, V, mesh, family, 1, facets, u, "after both calls")
+
+
+# catches: a stated lifetime that is not the true one -- a tensor that a call computes and leaves in
+# the record of a buffer only (x, computed inside a call given a copy of x with the points held,
+# while the call puts the x cached before back) stays alive while every later read is served from
+# the cache, and is released when the evaluator next computes geometry, at update_points, at a load
+# or at a cast.
+@pytest.mark.parametrize("release", ["read that computes", "update_points", "load", "cast"])
+@pytest.mark.parametrize("kind", KINDS)
+def test_a_tensor_a_call_leaves_in_a_record_lives_until_geometry_is_computed(release, kind):
+    name, family = CASES[0]
+    mesh, V, facets, u, obj = _setup(kind, name, family, 550)
+    run = _Call(obj)
+    touch_any(kind, obj, V, u)
+    x = obj.x
+    assert any(b is x for b in run.buffers()), "control: x is the tensor cached in a buffer"
+    given = {n: (b.clone() if b is x else b) for n, b in run.named_buffers()}
+    computed = weakref.ref(torch.func.functional_call(run, given, (lambda: obj.x,), strict=True))
+    del given, x
+    measure = _read(kind, obj, u, "measure")
+    for _ in range(3):
+        assert _read(kind, obj, u, "measure") is measure, "control: the measure is served from the cache"
+    gc.collect()
+    assert computed() is not None, "control: reads served from the cache keep it alive (the stated bound)"
+    if release == "read that computes":
+        _read(kind, obj, u, "x")
+    elif release == "update_points":
+        obj.update_points(R.points_buffer(obj, mesh))
+    elif release == "load":
+        obj.load_state_dict(obj.state_dict())
+    else:
+        obj.double()
+    gc.collect()
+    assert computed() is None, "the x computed inside the call is alive after %s" % release
+    check_any(kind, obj, V, mesh, family, 1, facets, u, "after %s" % release)
+
+
 def _mass_assembler(V):
     """An assembler of the mass matrix of ``V`` (its geometry comes from its evaluators)."""
     SpaceAssembler, SpaceField = api("SpaceAssembler"), api("SpaceField")
@@ -303,6 +423,19 @@ def _mass_assembler(V):
             return torch.sum(u * v)
 
     return Mass.from_spaces({"u": V})
+
+
+def _facet_mass_assembler(V):
+    """An assembler of the mass matrix of ``V`` on the boundary facets (its geometry comes from a trace)."""
+    SpaceFacetAssembler, SpaceField = api("SpaceFacetAssembler"), api("SpaceField")
+
+    class FacetMass(SpaceFacetAssembler):
+        fields = [SpaceField(trial="u", test="v")]
+
+        def forward(self, u, v):
+            return torch.sum(u * v)
+
+    return FacetMass.from_spaces({"u": V})
 
 
 def _dense(K):
@@ -340,3 +473,28 @@ def test_an_assembler_whose_points_a_load_swaps(swap_on_conversion, assign, name
     reference.update_points(_other(R.points_buffer(asm, mesh)))
     asm.load_state_dict(state, assign=assign)
     close(_dense(asm()), _dense(reference()), what="mass matrix after a load that swapped the points")
+
+
+# catches: the buffers emptied under an assembler (cell or facet) given the same dictionary of its
+# named buffers in two strict calls with a pass of the assembler in between: under inference mode
+# the pass reads the geometry without storing it, and emptied every buffer the dictionary names, so
+# the second call failed ("Unexpected key(s)").
+@pytest.mark.parametrize("inference", [False, True], ids=["ordinary-pass", "inference-pass"])
+@pytest.mark.parametrize("facet", [False, True], ids=["cells", "facets"])
+@pytest.mark.parametrize("name, family", CASES)
+def test_one_dictionary_given_to_two_strict_calls_of_an_assembler(inference, facet, name, family):
+    mesh, V = fresh_space(name, family, 1)
+    make = _facet_mass_assembler if facet else _mass_assembler
+    asm = make(V)
+    held = R.points_buffer(asm, mesh)
+    key = next(n for n, b in asm.named_buffers() if b is held)
+    other = _other(held)
+    reference = make(V)
+    reference.update_points(other.clone())
+    expected, before = _dense(reference()), _dense(asm())
+    given = {**{n: b.clone() for n, b in asm.named_buffers()}, key: other}
+    for call in (1, 2):
+        close(_dense(torch.func.functional_call(asm, given, (), strict=True)), expected,
+              what="matrix inside call %d" % call)
+        with torch.inference_mode(inference):
+            close(_dense(asm()), before, what="matrix after call %d" % call)
