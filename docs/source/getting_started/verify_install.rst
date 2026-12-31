@@ -23,20 +23,70 @@ The script
 
    """Verify a TensorMesh install: print the core versions, solve a tiny
    Poisson problem on CPU (and on GPU if available), and report the
-   torch-sla sparse-solver backends available on this machine."""
+   torch-sla sparse-solver backends available on this machine.
 
+   Exits with status 1, without the final line, when the relative error of
+   a Poisson solve is not finite or above MAX_RELATIVE_ERROR."""
+
+   import inspect
    import math
+   import os
+   import sys
+   import tempfile
    import time
 
    import torch
    import torch_sla
    import tensormesh
 
+   # The mesh of the check gives a relative error of about 1.2e-2.
+   MAX_RELATIVE_ERROR = 0.05
+
+
+   def unit_square_mesh():
+       """The mesh of Mesh.gen_rectangle(chara_length=0.1), made in a gmsh
+       session that reads no gmsh configuration files and written to a
+       temporary directory, so that neither the user's gmsh options nor a
+       mesh cached in the working directory can change it. If gmsh is
+       already initialized in this process, it raises RuntimeError and
+       leaves that session as it is (gmsh 4.9.4 and later; older bindings
+       cannot tell). With gmsh 4.12.0 and later it keeps the SIGINT handler
+       of the process. It must not run while another thread uses gmsh."""
+       import gmsh
+       from tensormesh import Mesh
+
+       # gmsh.isInitialized exists from gmsh 4.9.4 on; without it the check goes on
+       is_initialized = getattr(gmsh, "isInitialized", lambda: False)
+       # interruptible=False (gmsh 4.12.0 on): keep the process's SIGINT handler (gmsh.finalize() does not restore it)
+       options = {"interruptible": False} if "interruptible" in inspect.signature(gmsh.initialize).parameters else {}
+       with tempfile.TemporaryDirectory() as tmp:
+           path = os.path.join(tmp, "unit_square.msh")
+           # the check directly before gmsh.initialize, which reuses an open session with only a warning
+           if is_initialized():
+               raise RuntimeError("the install check needs a process without an open Gmsh session, and gmsh is "
+                                  "initialized in this one; run python -m tensormesh.verify_install instead")
+           gmsh.initialize(readConfigFiles=False, **options)
+           try:
+               gmsh.option.setNumber("General.Terminal", 0)
+               gmsh.option.setNumber("Mesh.MshFileVersion", 4.1)  # readable by meshio
+               gmsh.option.setNumber("Mesh.ElementOrder", 1)
+               square = gmsh.model.occ.addRectangle(0, 0, 0, 1, 1)
+               gmsh.model.occ.synchronize()
+               gmsh.model.mesh.setSize(gmsh.model.getEntities(0), 0.1)
+               boundary = gmsh.model.getBoundary([(2, square)], oriented=False)
+               gmsh.model.addPhysicalGroup(1, [tag for _, tag in boundary])
+               gmsh.model.addPhysicalGroup(2, [square])
+               gmsh.model.mesh.generate(2)
+               gmsh.write(path)
+           finally:
+               gmsh.finalize()
+           return Mesh.from_file(path, reorder=True)
+
 
    def solve_poisson(device):
-       from tensormesh import ElementAssembler, NodeAssembler, Mesh, Condenser
+       from tensormesh import ElementAssembler, NodeAssembler, Condenser
 
-       mesh = Mesh.gen_rectangle(chara_length=0.1).to(device)
+       mesh = unit_square_mesh().to(device)
 
        class Laplace(ElementAssembler):
            def forward(self, gradu, gradv):
@@ -60,6 +110,15 @@ The script
        return float((u - u_exact).norm() / u_exact.norm())
 
 
+   def check_poisson(label, device):
+       t0 = time.perf_counter()
+       err = solve_poisson(device)
+       ok = math.isfinite(err) and err <= MAX_RELATIVE_ERROR
+       print(f"[{label}] Poisson 2D ... {'OK' if ok else 'FAILED'}   L2 error = {err:.3e}   "
+             f"{time.perf_counter() - t0:.2f} s")
+       return ok
+
+
    def main():
        print("TensorMesh smoke test")
        print("=" * 40)
@@ -69,14 +128,10 @@ The script
        print(f"cuda       : {torch.version.cuda or 'not available'}")
        print()
 
-       t0 = time.perf_counter()
-       err = solve_poisson("cpu")
-       print(f"[CPU ] Poisson 2D ... OK   L2 error = {err:.3e}   {time.perf_counter() - t0:.2f} s")
+       ok = check_poisson("CPU ", "cpu")
 
        if torch.cuda.is_available():
-           t0 = time.perf_counter()
-           err = solve_poisson("cuda")
-           print(f"[CUDA] Poisson 2D ... OK   L2 error = {err:.3e}   {time.perf_counter() - t0:.2f} s")
+           ok = check_poisson("CUDA", "cuda") and ok
        else:
            print("[CUDA] not available, skipping GPU test")
 
@@ -85,6 +140,9 @@ The script
        torch_sla.show_backends()
 
        print()
+       if not ok:
+           print(f"FAILED: a Poisson L2 error is not finite or above {MAX_RELATIVE_ERROR}.", file=sys.stderr)
+           sys.exit(1)
        print("All required checks passed.")
 
 
@@ -127,7 +185,9 @@ backends listed as optional extras to install.
 
 The exact L2 error depends on the mesh, but should be on the order of
 :math:`10^{-2}` — anything more than a few percent indicates a numerical
-problem.
+problem. The script then fails: when an error is not finite or above
+``MAX_RELATIVE_ERROR`` (0.05), its line reads ``FAILED`` instead of ``OK``,
+the final line is not printed and the exit status is 1.
 
 .. note::
 
@@ -146,23 +206,29 @@ problem.
    **Which solver does ``A.solve(b)`` actually use by default?**
    ``SparseMatrix.solve`` is inherited from ``torch_sla.SparseTensor``
    and called with ``backend="auto"``, ``method="auto"``. torch-sla's
-   auto-selector then picks, based on device and problem size:
+   auto-selector then picks the backend from the device, the problem
+   size and the installed backends, and the method from the properties
+   it detects in the matrix:
 
    * **CPU** → SciPy / **SuperLU** (``backend="scipy"``, ``method="lu"``) —
      a direct factorization, fast and machine-precision for the sizes
      reachable on CPU.
-   * **CUDA, DOF < 2M** → **cuDSS** if available
-     (``method="cholesky"`` when SPD, else ``ldlt`` / ``lu``); falls
-     back to the PyTorch-native iterative CG otherwise.
-   * **CUDA, DOF ≥ 2M** → PyTorch-native iterative solver
-     (``backend="pytorch"``, ``method="cg"`` for SPD or
-     ``bicgstab`` otherwise) with Jacobi preconditioning, to stay
+   * **CUDA, DOF ≤ 2M** → **cuDSS** if available (``method="cholesky"``
+     for a matrix detected as SPD, ``ldlt`` for one detected as
+     symmetric, ``lu`` otherwise); without cuDSS, the PyTorch-native
+     iterative solvers of the next item.
+   * **CUDA, DOF > 2M** → PyTorch-native iterative solver
+     (``backend="pytorch"``, ``method="cg"`` for a matrix detected as
+     SPD, ``bicgstab`` otherwise) with Jacobi preconditioning, to stay
      within GPU memory.
 
-   So the smoke test above runs **SuperLU on CPU** and **cuDSS Cholesky
-   on GPU** (Poisson is SPD), not an iterative solver. To pick a
-   different solver explicitly, pass ``backend=...`` / ``method=...``
-   to ``solve`` — see :doc:`../user_guide/linear_solvers`.
+   torch-sla's SPD test (Gershgorin circles) is fast but only
+   sufficient: an SPD matrix, such as the Poisson matrix of the smoke
+   test, can fail it and is then solved as a symmetric or a general one.
+   Which method runs therefore depends on the matrix properties torch-sla
+   detects and on the backends available. To pick a solver explicitly,
+   pass ``backend=...`` / ``method=...`` to ``solve`` — see
+   :doc:`../user_guide/linear_solvers`.
 
 Every sparse-solver backend is provided by ``torch-sla`` — TensorMesh
 adds none of its own. Backends reported as ``not available`` are not a
@@ -198,8 +264,14 @@ with ``pip install "torch-sla>=0.5.2"``. torch-sla is a hard,
 import-time dependency: :mod:`tensormesh.sparse` refuses to import
 without it, and every sparse-solver backend is provided through it.
 
-**Stuck on ``[CPU ] Poisson 2D``** — your PyTorch build may be downloading
-``gmsh`` cache files on first use; subsequent runs are instant.
+**No** ``[CPU ] Poisson 2D`` **line after the versions** — that line is
+printed when the CPU solve has returned, which takes well under a second
+on a working install. The check downloads nothing: on every run it
+meshes its unit square with gmsh in a temporary directory, and it leaves
+no files behind. If the solve does not return, open an issue at
+`github.com/camlab-ethz/TensorMesh/issues
+<https://github.com/camlab-ethz/TensorMesh/issues>`_ with the output
+printed so far.
 
 **``L2 error`` ≫ ``1e-2``** — likely an issue with the mesh or PyTorch
 build. Open an issue at
