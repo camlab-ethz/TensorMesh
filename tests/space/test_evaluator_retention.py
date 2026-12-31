@@ -5,20 +5,27 @@ Working tables are built once per dtype and device, also by an evaluator read on
 reference tables, and kept; where that cannot be done (no such switch in torch, or reference
 tables a transform could wrap) they are built inside every read and not kept, as before. Either
 way the values are those of tables built outside any transform, and casts and moves rebuild
-them.
+them. A read begins no memo for points that carry a graph (a ``grad_fn``): a call that gives
+them, without grad, leaves neither them nor their graph behind; ``update_points`` begins one for
+the points it is given, which are cached until a call reads other points or they change in place;
+a leaf is still cached.
 
 Exact values: on the unit square of 2 x 2 cells (8 triangles), "Lagrange" 1, the cell evaluator
 has the sums (JxW, x) = (s^2, 24 s) at s times its points and the trace of the 8 boundary facets
 (FxW, x) = (4 s, 16 s).
 """
+import weakref
+
 import pytest
 import torch
+from torch import nn
 
 import tensormesh.space.evaluate as evaluate_module
+import tensormesh.space.trace as trace_module
 
 from ._reference import DT
-from .test_evaluator_memo import _building, _exact, _kept_tensors, _measure, _square, _sums, _wrapped
-from .test_evaluator_swaps import KINDS, _Call
+from .test_evaluator_memo import _building, _counting, _exact, _kept_tensors, _measure, _square, _sums, _wrapped
+from .test_evaluator_swaps import KINDS, _alive, _Call
 
 #: the transforms over the points given to functional_call, or over the DOF vector at the points held ("-u")
 OPS = ["grad", "jacrev", "jvp", "jacfwd", "hessian", "grad-u", "vmap-u"]
@@ -220,3 +227,118 @@ def test_the_switch_of_this_torch():
 
     assert float(torch.func.grad(f)(torch.tensor(3.0, dtype=DT))) == 24.0
     assert float(torch.func.grad(lambda z: (z * z).sum())(torch.tensor(3.0, dtype=DT))) == 6.0
+
+
+# ======================================================================================
+# points with a graph
+# ======================================================================================
+def _points_with_a_graph(points, scale):
+    """``scale`` times ``points``, through a graph from a leaf that saves a 512 KB activation: the points, the
+    leaf and weak references to the points, the leaf and the activation."""
+    leaf = torch.tensor(float(scale), dtype=DT, requires_grad=True)
+    heavy = leaf * torch.ones(256, 256, dtype=DT)
+    q = (leaf + 0.0 * (heavy ** 3).mean()) * points.detach()               # pow saves heavy for its backward
+    assert q.grad_fn is not None
+    return q, leaf, [weakref.ref(q), weakref.ref(leaf), weakref.ref(heavy)]
+
+
+# catches: a memo labelled with points that carry a graph, which kept them and their graph alive
+# after the call that gave them, until the next geometry read -- calls without grad given such
+# points read their geometry, computed at each call, and after the caller drops them nothing of
+# theirs is alive; the evaluator reads its own points afterwards.
+@pytest.mark.parametrize("kind", KINDS)
+def test_points_with_a_graph_given_to_calls_without_grad_are_not_held(kind, monkeypatch):
+    obj = _square(kind)
+    _sums(obj)
+    run = _Call(obj)
+    q, leaf, refs = _points_with_a_graph(obj.points, 2.0)
+    builds, counts = _counting(monkeypatch, trace_module if kind == "trace" else evaluate_module), []
+    with torch.no_grad():
+        for call in (1, 2):
+            assert torch.func.functional_call(run, {"obj.points": q}, (lambda: _sums(obj),)) == \
+                pytest.approx(_exact(kind, 2.0)), "call %d" % call
+            counts.append(len(builds))
+    assert counts[1] == 2 * counts[0] > 0, "the geometry is computed at each call"
+    assert obj._memo is evaluate_module._UNBOUND, "a memo after the calls"
+    del q, leaf
+    assert _alive(refs) == 0, "the evaluator kept the points of the call, or their graph"
+    assert _sums(obj) == pytest.approx(_exact(kind)), "its own points after the calls"
+
+
+# catches: a rule that also stops caching leaves -- a leaf that requires grad (a parameter) or a
+# plain tensor given to calls without grad is computed once and served to the second call.
+@pytest.mark.parametrize("leaf", ["parameter", "plain"])
+@pytest.mark.parametrize("kind", KINDS)
+def test_a_leaf_given_to_calls_without_grad_is_cached(leaf, kind, monkeypatch):
+    obj = _square(kind)
+    run = _Call(obj)
+    z = 2 * obj.points.detach()
+    if leaf == "parameter":
+        z = nn.Parameter(z)
+    builds, counts = _counting(monkeypatch, trace_module if kind == "trace" else evaluate_module), []
+    with torch.no_grad():
+        for call in (1, 2):
+            assert torch.func.functional_call(run, {"obj.points": z}, (lambda: _sums(obj),)) == \
+                pytest.approx(_exact(kind, 2.0)), "call %d" % call
+            counts.append(len(builds))
+    assert counts[1] == counts[0] > 0, "built by the first call, served to the second"
+    assert obj._memo.points is z, "control: the memo of the call (kept until the next geometry read)"
+
+
+# catches: points held with a graph read without a memo (computed at every read without grad: a
+# law holding such points took 3.6 times as long for its right-hand side), and a memo of theirs that
+# keeps anything once the evaluator lets go of them -- given to update_points, they are computed once
+# and served to the reads without grad; with grad the reads reach the leaf and the memo stays for
+# the reads without grad; after update_points with other points nothing of theirs is alive.
+@pytest.mark.parametrize("kind", KINDS)
+def test_points_held_with_a_graph_are_cached_from_update_points(kind, monkeypatch):
+    obj = _square(kind)
+    q, leaf, refs = _points_with_a_graph(obj.points, 1.5)
+    obj.update_points(q)
+    assert obj.points is q and obj._memo.points is q, "update_points began no memo for the points it was given"
+    builds, counts = _counting(monkeypatch, trace_module if kind == "trace" else evaluate_module), []
+    with torch.no_grad():
+        for read in (1, 2):
+            assert _sums(obj) == pytest.approx(_exact(kind, 1.5)), "read %d without grad" % read
+            counts.append(len(builds))
+    assert counts[1] == counts[0] > 0, "computed once, then served"
+    _measure(obj).sum().backward()
+    assert float(leaf.grad) == pytest.approx(3.0 if kind == "cell" else 4.0), "d measure / d scale with grad"
+    before = len(builds)
+    with torch.no_grad():
+        assert _sums(obj) == pytest.approx(_exact(kind, 1.5)) and len(builds) == before, "served after the grad"
+    obj.update_points(q.detach().clone())
+    del q, leaf
+    assert _alive(refs) == 0, "the points with their graph are kept after update_points with other points"
+
+
+# catches: a read that begins a memo for points with a graph, which would keep the points of a call
+# and their graph -- after a call without grad given other such points, or an in-place change of
+# the points held, the points held (with a graph) are computed at every read without grad, nothing
+# of the points of the call is alive, and update_points given the points held caches them again.
+@pytest.mark.parametrize("change", ["call", "edit"])
+@pytest.mark.parametrize("kind", KINDS)
+def test_points_held_with_a_graph_after_a_call_or_an_in_place_change(change, kind, monkeypatch):
+    obj = _square(kind)
+    other, other_leaf, refs = _points_with_a_graph(obj.points, 2.0)
+    q = _points_with_a_graph(obj.points, 1.5)[0]
+    obj.update_points(q)
+    with torch.no_grad():
+        _sums(obj)
+        if change == "call":
+            assert torch.func.functional_call(_Call(obj), {"obj.points": other}, (lambda: _sums(obj),)) == \
+                pytest.approx(_exact(kind, 2.0)), "the call"
+        else:
+            q.mul_(2.0)
+    del other, other_leaf
+    assert _alive(refs) == 0, "the points of the call, or their graph, are kept"
+    scale = 1.5 if change == "call" else 3.0
+    builds, counts = _counting(monkeypatch, trace_module if kind == "trace" else evaluate_module), []
+    with torch.no_grad():
+        for read in (1, 2):
+            assert _sums(obj) == pytest.approx(_exact(kind, scale)), "read %d after the %s" % (read, change)
+            counts.append(len(builds))
+        assert counts[1] == 2 * counts[0] > 0 and not obj._cached_geometry(), "computed at every read"
+        obj.update_points(obj.points)
+        assert _sums(obj) == pytest.approx(_exact(kind, scale)) and _sums(obj) == pytest.approx(_exact(kind, scale))
+    assert len(builds) == 3 * counts[0] and obj._cached_geometry(), "after update_points: computed once, then served"
