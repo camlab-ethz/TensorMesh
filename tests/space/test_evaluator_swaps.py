@@ -163,6 +163,25 @@ def test_a_load_that_swaps_the_points(swap_on_conversion, cached_before, assign,
     check_any(kind, obj, V, mesh, family, 1, facets, u, "after a load that swapped the points")
 
 
+# catches: a read of the version counter of points that a load made an inference tensor, which has
+# none -- under inference mode, a load with assign=True swaps the data of an inference tensor into the
+# points tensor held, here shared with a warm peer (update_points with that tensor). The peer computes
+# from the points loaded, as the evaluator that loaded them does, and keeps nothing.
+@pytest.mark.parametrize("kind", KINDS)
+def test_a_peer_of_points_that_a_load_makes_an_inference_tensor(swap_on_conversion, kind):
+    name, family = CASES[0]
+    mesh, V, facets, u, obj = _setup(kind, name, family, 480)
+    peer = build(kind, V, facets)
+    peer.update_points(R.points_buffer(obj, mesh))
+    touch_any(kind, peer, V, u)
+    with torch.inference_mode():
+        obj.load_state_dict({"points": _other(R.points_buffer(obj, mesh)).clone()}, assign=True)
+    held = R.points_buffer(peer, mesh)
+    assert held is R.points_buffer(obj, mesh) and held.is_inference(), "control: the peer holds the loaded tensor"
+    for evaluator in (peer, obj):
+        check_any(kind, evaluator, V, mesh, family, 1, facets, u, "after the load")
+    assert not peer._memo.values, "geometry kept for an inference tensor"
+
 # catches: a cache that looks for the points among the buffers only -- assigning a parameter moves
 # the points out of the buffers, and then nothing is ever served from the cache under no_grad (a
 # cost, not an error); and geometry served for the parameter that is not its own.

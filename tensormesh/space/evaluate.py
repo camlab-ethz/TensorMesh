@@ -272,9 +272,12 @@ class EvaluatorBase(nn.Module):
             points = self.points                                      # assigned as an nn.Parameter
         memo = self._memo
         if (memo.points is points and memo.index is buffers.get(self._GEOMETRY_INDEX)
-                and not (points.requires_grad and torch.is_grad_enabled())
-                and memo.version == points._version):
-            return points, memo                                       # the warm read ends here
+                and not (points.requires_grad and torch.is_grad_enabled())):
+            try:
+                if memo.version == points._version:
+                    return points, memo                               # the warm read ends here
+            except RuntimeError:     # the same tensor, now an inference tensor (a load in swap mode)
+                pass
         return points, self._other(points)
 
     def _other(self, points: torch.Tensor):
