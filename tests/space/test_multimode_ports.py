@@ -461,6 +461,34 @@ def test_a_lossless_double_negative_medium_gets_the_backward_wave(material):
                 assert abs(gg.real) <= 1e-14 * abs(gg) and gg.imag > 0, (md.kind, md.index, f, gg)
 
 
+# catches: S-parameters through a lossless double-negative medium with the phase of a guide of positive eps and mu (the
+# root of the wave that comes in through the port): through the guide filled with eps = -2, mu = -1, ports in that
+# medium, they are those of the passive lossy medium in the limit (loss 1e-9) and the complex conjugates of those of
+# eps = 2, mu = 1 (the system is minus the conjugate of that one); TE10 propagates without loss, and its transmission
+# has the phase of the backward wave exp(+i |beta| L) to the discretisation error
+@needs_8a
+def test_scattering_through_a_double_negative_guide():
+    from tensormesh.sparse import SparseMatrix
+    st = guide(4, 1)
+    modes = pick(full_modes(), "TE10", "TE20")                  # at 10 GHz for eps mu = 2: TE10 propagates, TE20 decays
+    k0 = MR.k0_of(10e9)
+
+    def sparams(eps, mu):
+        ports = [MMWP(st.vol, name, modes, eps=eps, mu=mu) for name in ("port1", "port2")]
+        A = SparseMatrix(st.S.values / mu - (k0 * k0 * eps) * st.M.values, st.S.row_indices, st.S.col_indices,
+                         tuple(st.S.shape))
+        return feature_sparams(st, ports, k0, A=A)[0]
+
+    dng = sparams(-2.0, -1.0)
+    close(dng, sparams(-2.0 - 1e-9j, -1.0 - 1e-9j), rtol=1e-7, atol=0, what="S against the passive limit")
+    close(dng, sparams(2.0, 1.0).conj(), rtol=1e-12, atol=0, what="S against the mirror medium eps = 2, mu = 1")
+    block = dng[np.ix_([0, 2], [0, 2])]                                       # TE10 at port1 and at port2
+    close(block.conj().T @ block, np.eye(2, dtype=np.complex128), rtol=0, atol=1e-12, what="the TE10 block is lossless")
+    beta = -math.sqrt(2 * k0 * k0 - modes[0].kc ** 2)                        # the backward wave
+    off = cmath.phase(dng[2, 0] / cmath.exp(-1j * beta * PR.L))
+    assert abs(off) < 0.3, "S21 of TE10 is %s, %.3f rad off the backward wave" % (dng[2, 0], off)
+
+
 # catches: no ValueError when a TM mode is exactly at cut-off (beta = 0), and sparameters that do not raise
 # when some N_k = gamma_k is zero (a TE mode exactly at cut-off); k0 that is not real positive is refused
 @needs_8a
