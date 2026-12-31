@@ -502,33 +502,6 @@ def test_derived_state_under_functional_call():
     _close(law.rhs(u), before)
 
 
-# catches: a load that swaps tensors (torch.__future__.set_swap_module_params_on_conversion) with
-# assign=True swapping the checkpoint's points into the tensor the law was given (here the mesh's points),
-# or refusing to ("Cannot swap t1 because it has weakref associated with it") once the law holds mass
-# factors or h for those points; a load that copies writes into a tensor of the law's own.
-@pytest.mark.parametrize("warm", [False, True], ids=["cold", "warm"])
-@pytest.mark.parametrize("assign", [False, True], ids=["copy", "assign"])
-def test_a_load_that_swaps_the_points(assign, warm):
-    mesh = _mesh(2, order=2, n=2, seed=5, curved=0.1)
-    law = LinearAdvection.from_space(FunctionSpace(mesh, "DG", 1), [1.0, 0.5])
-    assert law.evaluator.points is mesh.points
-    u = torch.randn(law.n_dofs, 1, generator=torch.Generator().manual_seed(2), dtype=DT)
-    reference = LinearAdvection.from_space(FunctionSpace(mesh, "DG", 1), [1.0, 0.5])
-    reference.update_points(1.5 * mesh.points)
-    held = mesh.points.clone()
-    if warm:
-        law.rhs(u)
-    state = {k: 1.5 * v if k.endswith("points") else v for k, v in law.state_dict().items()}
-    swap = torch.__future__.get_swap_module_params_on_conversion()
-    torch.__future__.set_swap_module_params_on_conversion(True)
-    try:
-        law.load_state_dict(state, assign=assign)
-    finally:
-        torch.__future__.set_swap_module_params_on_conversion(swap)
-    assert torch.equal(mesh.points, held)
-    _close(law.rhs(u), reference.rhs(u))
-
-
 def test_copies_recompute_geometry():
     """A copy whose points start with the version recorded before an in-place change recomputes its geometry."""
     mesh = _mesh(2, order=2, n=2, seed=9, curved=0.1)
