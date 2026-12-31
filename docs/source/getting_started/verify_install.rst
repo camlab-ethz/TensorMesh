@@ -51,7 +51,7 @@ The script
        already initialized in this process, it raises RuntimeError and
        leaves that session as it is (gmsh 4.9.4 and later; older bindings
        cannot tell). With gmsh 4.12.0 and later it keeps the SIGINT handler
-       of the process."""
+       of the process. It must not run while another thread uses gmsh."""
        import gmsh
        from tensormesh import Mesh
 
@@ -59,11 +59,12 @@ The script
        is_initialized = getattr(gmsh, "isInitialized", lambda: False)
        # interruptible=False (gmsh 4.12.0 on): keep the process's SIGINT handler (gmsh.finalize() does not restore it)
        options = {"interruptible": False} if "interruptible" in inspect.signature(gmsh.initialize).parameters else {}
-       if is_initialized():
-           raise RuntimeError("the install check needs a process without an open Gmsh session, and gmsh is "
-                              "initialized in this one; run python -m tensormesh.verify_install instead")
        with tempfile.TemporaryDirectory() as tmp:
            path = os.path.join(tmp, "unit_square.msh")
+           # the check directly before gmsh.initialize, which reuses an open session with only a warning
+           if is_initialized():
+               raise RuntimeError("the install check needs a process without an open Gmsh session, and gmsh is "
+                                  "initialized in this one; run python -m tensormesh.verify_install instead")
            gmsh.initialize(readConfigFiles=False, **options)
            try:
                gmsh.option.setNumber("General.Terminal", 0)
