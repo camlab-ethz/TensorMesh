@@ -19,6 +19,7 @@ import functools
 import inspect
 import pickle
 import threading
+import weakref
 from concurrent.futures import ThreadPoolExecutor
 
 import pytest
@@ -34,8 +35,8 @@ from tensormesh.space import FunctionSpace
 
 from . import _reference as R
 from ._reference import DT, close
-from .test_evaluator_swaps import (CASES, KINDS, _Call, _dense, _facet_mass_assembler, _mass_assembler, _other, _read,
-                                   _setup)
+from .test_evaluator_swaps import (CASES, KINDS, _alive, _Call, _dense, _facet_mass_assembler, _mass_assembler, _other,
+                                   _read, _setup)
 from .test_trace_state import check_any, touch_any, warm_up
 
 
@@ -378,6 +379,46 @@ def test_a_warm_read_returns_the_kept_tensor_and_builds_nothing(kind, monkeypatc
         for name, value in first.items():
             assert getattr(obj, name) is value, "%s computed again" % name
     assert len(builds) == 1, "a warm read built map geometry"
+
+
+# catches: a read with grad that leaves a memo it cannot serve -- one of the points held at an older
+# version (after an in-place edit), or one labelled with a connectivity tensor that a call was given.
+# Neither is served again, but the memo would keep its tensors, and the connectivity of the call,
+# until the next read without grad. A memo of the tensors held now is left for the reads without grad.
+@pytest.mark.parametrize("change", ["edit", "connectivity"])
+@pytest.mark.parametrize("kind", KINDS)
+def test_a_read_with_grad_releases_a_memo_it_cannot_serve(change, kind, monkeypatch):
+    obj = _square(kind)
+    points = obj.points.requires_grad_()
+    with torch.no_grad():
+        _sums(obj)
+    _measure(obj).sum().backward()
+    assert obj._cached_geometry(), "control: a read with grad leaves the memo of the tensors held"
+    scale = 2.0 if change == "edit" else 1.0
+    if change == "edit":
+        with torch.no_grad():
+            points.mul_(scale)
+        refs = [weakref.ref(t) for value in obj._memo.values.values()
+                for t in (value if isinstance(value, tuple) else (value,))]
+    else:
+        index = obj._GEOMETRY_INDEX
+        given = getattr(obj, index).clone()
+        refs = [weakref.ref(given)]
+        with torch.no_grad():
+            torch.func.functional_call(_Call(obj), {"obj." + index: given}, (lambda: _sums(obj),))
+        del given
+    assert _alive(refs) == len(refs) > 0, "control: the memo keeps what it was computed from"
+    measure = _measure(obj)
+    assert float(measure.sum()) == pytest.approx(_exact(kind, scale)[0]), "the read with grad"
+    assert obj._memo is evaluate_module._UNBOUND, "a read with grad left a memo it cannot serve"
+    assert _alive(refs) == 0, "a read with grad left the tensors of a memo it cannot serve alive"
+    measure.sum().backward()
+    assert points.grad is not None, "control: the read with grad reaches the points"
+    builds = _counting(monkeypatch, trace_module if kind == "trace" else evaluate_module)
+    with torch.no_grad():
+        assert _sums(obj) == pytest.approx(_exact(kind, scale)), "the reads without grad"
+        assert _sums(obj) == pytest.approx(_exact(kind, scale))
+    assert len(builds) == 1, "the reads without grad built %d times (once, then served)" % len(builds)
 
 
 # ======================================================================================

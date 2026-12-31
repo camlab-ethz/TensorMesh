@@ -99,7 +99,7 @@ class EvaluatorBase(nn.Module):
       the points tensor it was computed from (the tensor itself, compared
       with ``is``), its version counter and the connectivity buffer. A read
       serves the memo only for the tensors the module holds at that moment,
-      and otherwise computes from them and releases the memo of other ones:
+      and otherwise computes from them and releases a memo it cannot serve:
       points that an assignment or :func:`torch.func.functional_call` puts in
       the buffer get their own geometry, and no read changes the registered
       names. Nothing is kept while the points require grad with grad mode on
@@ -277,11 +277,11 @@ class EvaluatorBase(nn.Module):
         return points, self._other(points)
 
     def _other(self, points: torch.Tensor):
-        """A new memo for ``points``, or ``None`` if nothing may be kept. A memo of other tensors is released
-        either way; one of these points is left while they require grad, for the reads without grad."""
-        memo = self._memo
+        """A new memo for ``points``, or ``None`` if nothing may be kept. A memo that this read cannot serve is
+        released either way; one of the tensors held now is left while the points require grad, for the reads
+        without grad."""
         if points.requires_grad and torch.is_grad_enabled():
-            if memo.points is not points:
+            if not self._current(self._memo):
                 self._memo = _UNBOUND
             return None
         version, index = _version_counter(points), self._buffers.get(self._GEOMETRY_INDEX)
