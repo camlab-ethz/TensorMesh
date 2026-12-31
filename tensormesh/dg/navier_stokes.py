@@ -357,8 +357,8 @@ class CompressibleNavierStokes(CompressibleEuler):
         """Warn when the constant wall velocity of group ``i`` (numbers) has a component normal to its facets.
 
         The normals are those of the trace of the group, from an evaluator of the check's own on its facets, rule
-        and points: the evaluators of the law keep nothing of the check (cached geometry would be served for
-        other points given through ``torch.func.functional_call``, which have the same version counter).
+        and points, released with it: construction leaves the evaluators of the law without cached geometry, which
+        they compute at their first reads, for the points they hold then.
         """
         trace = self._boundary_traces[i]
         if trace.facets.numel() == 0:

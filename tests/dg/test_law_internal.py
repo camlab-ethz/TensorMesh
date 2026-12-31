@@ -51,7 +51,6 @@ from tensormesh.space.families import DGFamily
 from tensormesh.space.tables import Geometry, geometry, pull_derivative, pull_value, push_derivative, push_value
 
 DT = torch.float64
-GEO = ("_geo_Jt", "_geo_K", "_geo_det", "_geo_x", "_geo_JxW")
 
 
 def _close(a, b, tol=1e-12):
@@ -216,7 +215,8 @@ def test_positive_order_from_the_rules():
 # derived state
 # ----------------------------------------------------------------------------
 def _geometry_of(evaluator):
-    return [name for name in GEO if name in evaluator._buffers]
+    """The names of all geometry ``evaluator`` keeps in its memo, of whatever tensors."""
+    return set(evaluator._memo.values)
 
 
 def _euler_state(V, dim, seed=0):
@@ -473,6 +473,130 @@ def test_type_keeps_index_tensors():
             law.type(bad)
 
 
+# catches: derived state of a law (mass factors, h) or the cached geometry beneath it served for other
+# points when torch.func.functional_call is given all named buffers of the law, twice (the points go in
+# and come back, the geometry kept for the points held stays): the right-hand side inside each call is
+# that of the law at the points given, and after the calls that of the points held.
+def test_derived_state_under_functional_call():
+    mesh = _mesh(2, order=2, n=2, seed=5, curved=0.1)
+    law = LinearAdvection.from_space(FunctionSpace(mesh, "DG", 1), [1.0, 0.5])
+    u = torch.randn(law.n_dofs, 1, generator=torch.Generator().manual_seed(2), dtype=DT)
+    other = 1.5 * law.evaluator.points.detach()
+    reference = LinearAdvection.from_space(FunctionSpace(mesh, "DG", 1), [1.0, 0.5])
+    reference.update_points(other.clone())
+    expected, before = reference.rhs(u), law.rhs(u)
+
+    class Rhs(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.law = law
+
+        def forward(self):
+            return self.law.rhs(u)
+
+    run = Rhs()
+    for _ in range(2):
+        given = {**dict(run.named_buffers()), "law.evaluator.points": other}
+        _close(torch.func.functional_call(run, given, (), strict=True), expected)
+    _close(law.rhs(u), before)
+
+
+# catches: buffers of a law added or emptied by a right-hand side, also under inference mode (which reads
+# the geometry without storing it), after a call given a copy of all named buffers of the law, other
+# points and another velocity: a name that leaves the module or joins it makes the same dictionary fail
+# in the next strict call ("Unexpected key(s)", "Missing key(s)").
+@pytest.mark.parametrize("inference", [False, True], ids=["ordinary-rhs", "inference-rhs"])
+def test_one_dictionary_given_to_two_strict_calls_of_a_law(inference):
+    mesh = _mesh(2, order=2, n=2, seed=5, curved=0.1)
+    law = LinearAdvection.from_space(FunctionSpace(mesh, "DG", 1), [1.0, 0.5])
+    u = torch.randn(law.n_dofs, 1, generator=torch.Generator().manual_seed(2), dtype=DT)
+    other = 1.5 * law.evaluator.points.detach()
+    reference = LinearAdvection.from_space(FunctionSpace(mesh, "DG", 1), [2.0, 1.0])
+    reference.update_points(other.clone())
+    expected, before = reference.rhs(u), law.rhs(u)
+
+    class Rhs(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.law = law
+
+        def forward(self):
+            return self.law.rhs(u)
+
+    run = Rhs()
+    given = {name: value.clone() for name, value in run.named_buffers()}
+    given["law.evaluator.points"], given["law.velocity"] = other, 2 * given["law.velocity"]
+    for _ in range(2):
+        _close(torch.func.functional_call(run, given, (), strict=True), expected)
+        with torch.inference_mode(inference):
+            _close(law.rhs(u), before)
+
+
+# catches: a use of a law that adds buffers to its evaluators or removes some (the geometry they read):
+# the names a law has when it is built stay through right-hand sides, under inference mode, calls with
+# other points and update_points, so that the names collected at any time serve a strict call.
+def test_no_use_changes_the_named_buffers_of_a_law():
+    mesh = _mesh(2, order=2, n=2, seed=5, curved=0.1)
+    law = LinearAdvection.from_space(FunctionSpace(mesh, "DG", 1), [1.0, 0.5])
+    u = torch.randn(law.n_dofs, 1, generator=torch.Generator().manual_seed(2), dtype=DT)
+    names = sorted(name for name, _ in law.named_buffers())
+    other = law.evaluator.points.detach() * torch.tensor([2.0, 1.5], dtype=DT)
+
+    class Rhs(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.law = law
+
+        def forward(self):
+            return self.law.rhs(u)
+
+    run = Rhs()
+    uses = {"a right-hand side": lambda: law.rhs(u), "the geometry": lambda: (law.evaluator.x, law.interior.FxW),
+            "an inference pass": lambda: _under_inference(lambda: law.rhs(u)),
+            "a call with other points": lambda: torch.func.functional_call(run, {"law.evaluator.points": other}, ()),
+            "a strict call": lambda: torch.func.functional_call(
+                run, {**dict(run.named_buffers()), "law.evaluator.points": other}, (), strict=True),
+            "update_points": lambda: (law.update_points(other.clone()), law.rhs(u))}
+    for use, fn in uses.items():
+        fn()
+        assert sorted(name for name, _ in law.named_buffers()) == names, "the named buffers changed: %s" % use
+
+
+def _under_inference(fn):
+    with torch.inference_mode():
+        fn()
+
+
+# catches: geometry a fresh law read once (as a check while it is built does) served inside its first
+# call with other points, given all named buffers (strict) or the points alone: the right-hand side of
+# the call is that of a law built on those points, and the read changed no name.
+@pytest.mark.parametrize("strict", [True, False])
+def test_a_law_read_once_before_its_first_call_with_other_points(strict):
+    mesh = _mesh(2, order=2, n=2, seed=5, curved=0.1)
+    law = LinearAdvection.from_space(FunctionSpace(mesh, "DG", 1), [1.0, 0.5])
+    names = sorted(name for name, _ in law.named_buffers())
+    _ = law.evaluator.JxW, law.interior.normal, [trace.normal for trace in law._boundary_traces]
+    assert sorted(name for name, _ in law.named_buffers()) == names, "control: the read changed no name"
+    u = torch.randn(law.n_dofs, 1, generator=torch.Generator().manual_seed(2), dtype=DT)
+    other = law.evaluator.points.detach() * torch.tensor([2.0, 1.5], dtype=DT)
+    reference = LinearAdvection.from_space(FunctionSpace(mesh, "DG", 1), [1.0, 0.5])
+    reference.update_points(other.clone())
+
+    class Rhs(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.law = law
+
+        def forward(self):
+            return self.law.rhs(u)
+
+    run = Rhs()
+    given = {**dict(run.named_buffers()), "law.evaluator.points": other} if strict else {"law.evaluator.points": other}
+    _close(torch.func.functional_call(run, given, (), strict=strict), reference.rhs(u))
+    built = LinearAdvection.from_space(FunctionSpace(mesh, "DG", 1), [1.0, 0.5])
+    _close(law.rhs(u), built.rhs(u))
+
+
 def test_copies_recompute_geometry():
     """A copy whose points start with the version recorded before an in-place change recomputes its geometry."""
     mesh = _mesh(2, order=2, n=2, seed=9, curved=0.1)
@@ -488,11 +612,11 @@ def test_copies_recompute_geometry():
                 for _ in range(version):
                     p.add_(0.0)
             before = ev.x.clone()                                # cached at the version a copy will have
-            assert ev._points_version == version
+            assert ev._cached_geometry() == ("x",) and ev._memo.version == version
             with torch.no_grad():
                 p.add_(1.0)
             other = copier(ev)
-            assert not [k for k in ev._GEOMETRY_BUFFERS if k in other._buffers]
+            assert not _geometry_of(other)
             _close(other.x, before + 1.0, 1e-13)
         law_version = copier(LinearAdvection.from_space(FunctionSpace(mesh, "DG", 1), [1.0, 0.5])).evaluator.points._version
         law = LinearAdvection.from_space(FunctionSpace(mesh, "DG", 1), [1.0, 0.5])

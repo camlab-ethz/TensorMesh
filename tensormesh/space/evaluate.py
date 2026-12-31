@@ -19,6 +19,7 @@ from typing import Dict, List, Optional, Sequence, Tuple
 
 import torch
 import torch.nn as nn
+from torch.autograd import forward_ad
 
 from .tables import (Geometry, geometry, jacobian, perms, positive_order, pull_derivative, pull_value,
                      push_derivative, push_value, select_cells)
@@ -34,46 +35,99 @@ def _version_counter(tensor: torch.Tensor):
         return None
 
 
+#: the probes of torch.func: whether a tensor is wrapped by a transform, whether any transform is active
+_WRAPPED = getattr(getattr(torch._C, "_functorch", None), "is_functorch_wrapped_tensor", None)
+_ACTIVE = getattr(torch._C, "_are_functorch_transforms_active", None)
+
+
+def _keepable(*tensors) -> bool:
+    """Whether ``tensors`` may outlive the read that made them: none (``None`` skipped) is wrapped by a
+    :mod:`torch.func` transform or a forward-mode dual tensor. Where torch cannot tell wrapped tensors, only
+    while no transform is active; with neither probe, never."""
+    if _WRAPPED is None:
+        if _ACTIVE is None or _ACTIVE():
+            return False
+    elif any(t is not None and _WRAPPED(t) for t in tensors):
+        return False
+    return not any(t is not None and forward_ad.unpack_dual(t).tangent is not None for t in tensors)
+
+
+class _Memo:
+    """Geometry of one points tensor at one version and one connectivity: the label holds the tensors themselves
+    (compared with ``is``: neither is freed and its address reused meanwhile), never changes; ``values`` only grows."""
+
+    __slots__ = ("index", "points", "values", "version")
+
+    def __init__(self, points, version, index):
+        self.points, self.version, self.index, self.values = points, version, index, {}
+
+
+#: the memo of an evaluator that has nothing cached: it names no tensor and is never written
+_UNBOUND = _Memo(None, None, None)
+
+#: the geometry buffers of earlier versions, which kept the cache in the module state (left in their pickles)
+_OLD_BUFFERS = frozenset(f"_geo_{name}" for name in ("Jt", "K", "det", "x", "JxW", "FxW", "normal", "orientation",
+                                                      "minus_Jt", "minus_K", "minus_det", "plus_Jt", "plus_K",
+                                                      "plus_det"))
+
+
 def _drop_after_load(module, incompatible_keys):
-    # load_state_dict(assign=True) replaces the points buffer by another tensor, whose version
-    # counter can equal the recorded one: the cache is dropped whatever the load did
+    # A load can give the points held other data at a version seen before (assign=True, or a swap under
+    # torch.__future__.set_swap_module_params_on_conversion(True)): the cache is dropped whatever it did.
+    # torch runs this hook once the module is loaded, before it raises for any error the load collected;
+    # an exception raised during the load skips it (EvaluatorBase._load_from_state_dict drops it first).
     module._drop_geometry()
     points = module._buffers.get("points")
-    if points is not None:
-        if not points.is_contiguous():
-            with torch.inference_mode(points.is_inference()):
-                points = module._buffers["points"] = points.contiguous()
-        module._points_version = _version_counter(points)
+    if points is not None and not points.is_contiguous():
+        with torch.inference_mode(points.is_inference()):
+            module._buffers["points"] = points.contiguous()
 
 
 class EvaluatorBase(nn.Module):
     r"""Machinery shared by the evaluators of :mod:`tensormesh.space` (experimental).
 
     A subclass registers its index buffers on the device of ``mesh.points``,
-    lists its cached geometry buffers in ``_GEOMETRY_BUFFERS``, implements
-    :meth:`_make_working`, plans its contractions with
-    :meth:`_register_groups` and calls :meth:`update_points` at the end of
-    its constructor.
+    names in ``_GEOMETRY_INDEX`` the connectivity buffer its geometry is
+    computed from, implements :meth:`_make_working`, plans its contractions
+    with :meth:`_register_groups` and calls :meth:`update_points` at the end
+    of its constructor.
 
-    * ``points`` is the only floating-point buffer besides cached geometry,
-      and it is always a contiguous real tensor. Reference tables are float64
-      tables cached on the space; :meth:`_working` derives copies of them in
-      the current dtype and on the current device, never buffers.
-    * Geometry is cached with :meth:`_store` and read back through
-      :meth:`_is_cached`. Nothing is cached while the points require grad
-      with grad mode on (every call then builds its own graph, the rule of
-      :class:`~tensormesh.Transformation`, #68), nor for points whose
-      in-place modifications cannot be tracked (inference tensors); under
-      :func:`torch.inference_mode` the cache is read but not written. The cache
-      is dropped by :meth:`update_points` with other points, after an
-      in-place modification of the points, and by every cast or move of the
-      module (``.float()``, ``.double()``, ``.to(...)``, ``.cuda()``, …),
+    * ``points`` is the only floating-point buffer, and it is always a
+      contiguous real tensor. Reference tables are float64 tables cached on
+      the space; :meth:`_working` derives copies of them in the current dtype
+      and on the current device, never buffers.
+    * Geometry is cached outside the module state, in one memo labelled with
+      the points tensor it was computed from (the tensor itself, compared with
+      ``is``), its version counter and the connectivity buffer. A read serves
+      the memo only for the tensors the module holds at that moment, and
+      otherwise computes from them and releases a memo it cannot serve: points
+      that an assignment or :func:`torch.func.functional_call` puts in the
+      buffer get their own geometry, and no read changes the registered names.
+      No new geometry is kept while the points require grad with grad mode
+      on (every call then builds its own graph, the rule of
+      :class:`~tensormesh.Transformation`, #68), checked again once a result
+      is computed, and no result that carries a graph; geometry kept before
+      for the tensors held, without grad, stays for the reads without grad.
+      Nothing is kept for points without a version counter (such as tensors
+      created under :func:`torch.inference_mode`, whose in-place changes
+      cannot be tracked), for :mod:`torch.func` and dual tensors, or if the
+      points change during the computation; under
+      :func:`torch.inference_mode` the memo is read but not written. It is
+      dropped by :meth:`update_points` with other points, by
+      ``load_state_dict`` (also one that raises) and by every cast or move of
+      the module (``.float()``, ``.double()``, ``.to(...)``, ``.cuda()``, …),
       which also drops the working tables: derived state is recomputed from
-      the cast points, never converted. ``load_state_dict`` drops the cache
-      as well; with the default ``assign=False`` it copies into the points
-      tensor held, which is ``mesh.points`` itself until ``update_points``, a
-      cast or a move. Copies made by ``deepcopy`` or pickling start without
-      cached geometry (the copied points have a version counter of their own).
+      the cast points, never converted. With the default ``assign=False`` a
+      load copies into the points tensor held, which is ``mesh.points`` itself
+      until ``update_points``, a cast or a move. Copies (``copy``,
+      ``deepcopy``, pickling) and :class:`~torch.nn.DataParallel` replicas
+      start without cached geometry. After a call that read geometry of other
+      points without grad, the memo keeps them (with any graph behind them)
+      until the next geometry read, ``update_points``, load or cast. Not
+      noticed: changes no version counter records (``points.data`` edits),
+      in-place changes of returned geometry (a read may return the cached
+      tensor itself). Calls and reads must be serialized: one that overlaps a
+      call of another thread can see the buffers of that call.
     * Under :func:`torch.inference_mode`, the tensors an evaluator keeps stay
       usable by autograd afterwards: index buffers are built outside inference
       mode, and a copy of the points (contiguous, moved or cast) keeps the
@@ -81,7 +135,8 @@ class EvaluatorBase(nn.Module):
       inference points.
     """
 
-    _GEOMETRY_BUFFERS: Tuple[str, ...] = ()
+    #: the connectivity buffer the geometry is computed from; its identity is part of the memo's label
+    _GEOMETRY_INDEX: str = ""
 
     def __init__(self, space, quadrature_order: int):
         super().__init__()
@@ -92,7 +147,7 @@ class EvaluatorBase(nn.Module):
         self._n_points = space.mesh.n_points
         self._work: Dict[Tuple[torch.dtype, torch.device], Dict[str, torch.Tensor]] = {}
         self._plans: Dict[str, Tuple[str, List[Tuple[int, int, int]], bool]] = {}
-        self._points_version = None
+        self._memo = _UNBOUND
         self.register_load_state_dict_post_hook(_drop_after_load)
 
     # ------------------------------------------------------------------ #
@@ -136,10 +191,9 @@ class EvaluatorBase(nn.Module):
             if held is not None and points.device != held.device:
                 points = points.to(held.device)
             points = points.contiguous()
-        version = _version_counter(points)
-        unchanged = (version is not None and points is held and version == self._points_version)
+        memo = self._memo
+        unchanged = points is held and memo.points is points and memo.version == _version_counter(points)
         self.register_buffer("points", points)
-        self._points_version = version
         if not unchanged:
             self._drop_geometry()
 
@@ -154,12 +208,20 @@ class EvaluatorBase(nn.Module):
         return self.points.device
 
     def _drop_geometry(self) -> None:
-        for name in self._GEOMETRY_BUFFERS:
-            self._buffers.pop(name, None)
+        """Release the cached geometry: nothing cached so far is served again."""
+        self._memo = _UNBOUND
 
-    def _apply(self, fn, recurse: bool = True):
+    def _load_from_state_dict(self, *args, **kwargs):
+        # The cache is dropped as the load of this module begins, and again once the load ends
+        # (_drop_after_load): an exception raised during the load (by a hook or a child) skips the post
+        # hooks. An override, not one more hook: nothing is added to the module state or its pickles.
+        self._drop_geometry()
+        super()._load_from_state_dict(*args, **kwargs)
+
+    def _apply(self, fn, *args, **kwargs):
         # Derived state is dropped before the cast or move, never converted: it
-        # is recomputed from the cast points on the next use.
+        # is recomputed from the cast points on the next use. Other arguments
+        # (recurse, from torch 2.1 on) go to Module._apply as they come.
         self._drop_geometry()
         self._work = {}
 
@@ -173,73 +235,113 @@ class EvaluatorBase(nn.Module):
                     out = out.real.clone(memory_format=torch.contiguous_format)
             return out
 
-        module = super()._apply(real_only, recurse=recurse)
+        module = super()._apply(real_only, *args, **kwargs)
         points = self._buffers.get("points")
         if points is not None and not points.is_contiguous():
             with torch.inference_mode(points.is_inference()):
                 self._buffers["points"] = points.contiguous()
-        self._points_version = _version_counter(self.points) if points is not None else None
         return module
 
+    def _replicate_for_data_parallel(self):           # a replica shares no cache container: it starts cold
+        replica = super()._replicate_for_data_parallel()
+        replica._memo, replica._work = _UNBOUND, {}
+        return replica
+
     def __getstate__(self):
-        # A copy (deepcopy, pickling) starts without cached geometry and working tables. Its points
-        # are a new tensor with a version counter of its own, which could equal the version recorded
-        # here although the points were modified in place after the cache was filled: the copy would
-        # serve geometry of the points before the change. It recomputes it instead.
-        state = super().__getstate__()
-        buffers = state["_buffers"]
-        state["_buffers"] = type(buffers)((name, value) for name, value in buffers.items()
-                                          if name not in self._GEOMETRY_BUFFERS)
+        # A copy (copy, deepcopy, pickling) starts without cached geometry and working tables: the
+        # memo is never copied or saved. A shallow copy gets a buffer dict of its own, so
+        # update_points on it does not reach the original. _points_version lets a version that
+        # cached geometry in buffers read the pickle.
+        state = super().__getstate__() if "__getstate__" in vars(nn.Module) else self.__dict__.copy()  # torch 2.0
+        state["_buffers"] = type(state["_buffers"])(state["_buffers"])
         state["_work"] = {}
+        state.pop("_memo", None)
         state["_points_version"] = None
         return state
+
+    def __setstate__(self, state):
+        super().__setstate__(state)
+        self._memo = _UNBOUND
+        # pickled by a version that cached geometry in buffers: drop what is left of it
+        self.__dict__.pop("_points_version", None)
+        for name in _OLD_BUFFERS.intersection(self._buffers):
+            del self._buffers[name]
+        self._non_persistent_buffers_set.difference_update(_OLD_BUFFERS)
 
     # ------------------------------------------------------------------ #
     # geometry cache and working tables
     # ------------------------------------------------------------------ #
-    def _caching(self) -> bool:
-        """Whether cached geometry may be served (and, outside inference mode, stored).
+    def _lookup(self):
+        """``(points, memo)``: the points held now and the memo to read and fill for them (``None``: none may be).
 
-        Not while the points require grad with grad mode on, and not for points
-        without a version counter (inference tensors), whose in-place changes
-        cannot be detected.
+        A geometry method computes from these ``points``, keeps its result in
+        this ``memo`` and passes the pair to what it derives from: a read looks
+        once, and a memo holds only what was computed from its tensor.
         """
-        if torch.is_grad_enabled() and self.points.requires_grad:
-            return False
-        return _version_counter(self.points) is not None
+        buffers = self._buffers
+        points = buffers.get("points")
+        if points is None:
+            points = self.points                                      # assigned as an nn.Parameter
+        memo = self._memo
+        if (memo.points is points and memo.index is buffers.get(self._GEOMETRY_INDEX)
+                and not (points.requires_grad and torch.is_grad_enabled())):
+            try:
+                if memo.version == points._version:
+                    return points, memo                               # the warm read ends here
+            except RuntimeError:     # the same tensor, now an inference tensor (a load in swap mode)
+                pass
+        return points, self._other(points)
 
-    def _is_cached(self, name: str) -> bool:
-        if name not in self._buffers or not self._caching():
-            return False
-        version = _version_counter(self.points)
-        if version != self._points_version:                     # modified in place since
-            self._drop_geometry()
-            self._points_version = version
-            return False
-        return True
+    def _other(self, points: torch.Tensor):
+        """A new memo for ``points``, or ``None`` if nothing may be kept. A memo that this read cannot serve is
+        released either way; one of the tensors held now is left while the points require grad, for the reads
+        without grad."""
+        if points.requires_grad and torch.is_grad_enabled():
+            if not self._current(self._memo):
+                self._memo = _UNBOUND
+            return None
+        version, index = _version_counter(points), self._buffers.get(self._GEOMETRY_INDEX)
+        if version is None or torch.is_inference_mode_enabled() or not _keepable(points, index):
+            self._memo = _UNBOUND
+            return None
+        memo = self._memo = _Memo(points, version, index)
+        return memo
 
-    def _store(self, name: str, value: torch.Tensor) -> None:
-        """Cache ``value``, computed from the current points (stale buffers are dropped first).
+    def _current(self, memo: _Memo) -> bool:
+        """Whether the label of ``memo`` names the tensors held now (the points unchanged since)."""
+        points = self._buffers.get("points")
+        if points is None:
+            points = self.points
+        return (memo.points is points and memo.index is self._buffers.get(self._GEOMETRY_INDEX)
+                and memo.version == _version_counter(points))
 
-        Nothing is stored under :func:`torch.inference_mode`: its results are
-        inference tensors, which autograd could not use afterwards.
-        """
-        if not self._caching() or torch.is_inference_mode_enabled():
-            return
-        version = _version_counter(self.points)
-        if version != self._points_version:
-            self._drop_geometry()
-            self._points_version = version
-        self.register_buffer(name, value, persistent=False)
+    def _keep(self, memo, name: str, value) -> None:
+        """Keep ``value`` (a tensor or a tuple of them, whole), computed from ``memo.points``, in ``memo``: not
+        under inference mode (inference tensors), if the label no longer holds, while the points require grad
+        with grad mode on (checked again: either may have changed since the lookup), or if a part carries a
+        graph or is not keepable."""
+        parts = value if isinstance(value, tuple) else (value,)
+        if (memo is not None and not torch.is_inference_mode_enabled() and self._current(memo)
+                and not (memo.points.requires_grad and torch.is_grad_enabled())
+                and not any(t is not None and t.requires_grad for t in parts) and _keepable(*parts)):
+            memo.values[name] = value
+
+    def _cached_geometry(self) -> Tuple[str, ...]:
+        """The names of the geometry cached for the tensors held now (for tests and debugging)."""
+        return tuple(self._memo.values) if self._current(self._memo) else ()
 
     def _working(self) -> Dict[str, torch.Tensor]:
-        """Working copies of the canonical tables in the current dtype and on the current device."""
+        """Working copies of the canonical tables in the current dtype and on the current device.
+
+        Tables that a :mod:`torch.func` transform wraps are used, not kept.
+        """
         key = (self.points.dtype, self.points.device)
         work = self._work.get(key)
         if work is None:
             with torch.inference_mode(False):        # normal tensors, usable by autograd later
                 work = self._make_working(*key)
-            self._work = {key: work}
+            if _keepable(*work.values()):
+                self._work = {key: work}
         return work
 
     def _make_working(self, dtype: torch.dtype, device: torch.device) -> Dict[str, torch.Tensor]:
@@ -487,7 +589,7 @@ class SpaceEvaluator(EvaluatorBase):
         energy = (ev.value(u) ** 2).sum(-1).mul(ev.JxW).sum()     # u: [n_dofs] or [B, n_dofs]
     """
 
-    _GEOMETRY_BUFFERS = ("_geo_Jt", "_geo_K", "_geo_det", "_geo_x", "_geo_JxW")
+    _GEOMETRY_INDEX = "elements"
 
     def __init__(self, space, quadrature_order: Optional[int] = None):
         if quadrature_order is None:
@@ -530,39 +632,42 @@ class SpaceEvaluator(EvaluatorBase):
     # ------------------------------------------------------------------ #
     # geometry
     # ------------------------------------------------------------------ #
-    def _geometry(self, cells=None) -> Geometry:
+    def _geometry(self, cells=None, looked=None) -> Geometry:
         """Jacobians at the quadrature points (one point per cell on affine meshes).
 
         For a subset of ``cells`` the cache is read if present but never
         written: chunked evaluation does not compute the whole mesh.
+        ``looked`` is the ``(points, memo)`` of a read that looked up already.
         """
-        if self._is_cached("_geo_det"):
-            geo = Geometry(self._geo_Jt, self._geo_K, self._geo_det)
+        points, memo = self._lookup() if looked is None else looked
+        geo = memo.values.get("map") if memo is not None else None
+        if geo is not None:
             return geo if cells is None else geo.select(cells)
         elements = self.elements if cells is None else self.elements[cells]
-        geo = geometry(jacobian(self.points[elements], self._working()["dN"]))
+        geo = geometry(jacobian(points[elements], self._working()["dN"]))
         if cells is None:
-            self._store("_geo_Jt", geo.Jt)
-            self._store("_geo_K", geo.K)
-            self._store("_geo_det", geo.det)
+            self._keep(memo, "map", geo)                              # Jt, K and det together
         return geo
 
     @property
     def x(self) -> torch.Tensor:
         """``[E, Q, D]`` physical quadrature points ``F_K(ξ_q)``."""
-        if self._is_cached("_geo_x"):
-            return self._geo_x
-        x = torch.einsum("qb,ebd->eqd", self._working()["N"], self.points[self.elements])
-        self._store("_geo_x", x)
+        points, memo = self._lookup()
+        x = memo.values.get("x") if memo is not None else None
+        if x is None:
+            x = torch.einsum("qb,ebd->eqd", self._working()["N"], points[self.elements])
+            self._keep(memo, "x", x)
         return x
 
     @property
     def JxW(self) -> torch.Tensor:
         """``[E, Q]`` quadrature weights times ``|det J|``, as :attr:`Transformation.JxW`."""
-        if self._is_cached("_geo_JxW"):
-            return self._geo_JxW
-        jxw = self._working()["w"] * self._geometry().det.abs()       # [E, Q] (det is [E, 1] if affine)
-        self._store("_geo_JxW", jxw)
+        looked = self._lookup()
+        memo = looked[1]
+        jxw = memo.values.get("JxW") if memo is not None else None
+        if jxw is None:                                               # [E, Q] (det is [E, 1] if affine)
+            jxw = self._working()["w"] * self._geometry(looked=looked).det.abs()
+            self._keep(memo, "JxW", jxw)
         return jxw
 
     # ------------------------------------------------------------------ #

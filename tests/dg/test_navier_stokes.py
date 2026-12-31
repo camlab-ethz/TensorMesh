@@ -413,11 +413,10 @@ def test_the_wall_velocity_check_at_extreme_scales_in_float32():
 
 
 # catches: the check of a constant wall velocity (numbers) reading the normals through the trace of the group, which
-# then held the facet geometry of the points of construction: the first call of a fresh law through
-# torch.func.functional_call with other points (all parameters and buffers with strict=True, or the points alone) used
-# that geometry (the length of the lid and the RHS at the points of construction), also for a wall at rest. The call
-# gives what a law built on those points gives, and construction leaves the trace of the group with the buffers of a
-# trace built on its facets
+# then kept the facet geometry of the points of construction (served, once, in the first call of a fresh law through
+# torch.func.functional_call with other points). Construction leaves nothing cached in the trace of the group, and
+# that call (all parameters and buffers with strict=True, or the points alone) gives what a law built on its points
+# gives: the length of the lid and the RHS, also for a wall at rest
 @pytest.mark.parametrize("strict", [True, False])
 @pytest.mark.parametrize("velocity", [[0.3, 0.0], [0.0, 0.0]])
 def test_the_wall_velocity_check_caches_no_geometry(velocity, strict):
@@ -438,7 +437,7 @@ def test_the_wall_velocity_check_caches_no_geometry(velocity, strict):
 
     law, wide = law_on(1.5), law_on(3.0)
     lid = law.boundary["lid"]
-    names = sorted(name for name, _ in lid.named_buffers())                       # after construction, before use
+    assert lid._cached_geometry() == (), "construction kept geometry in the trace of the group"
     assert torch.equal(wide.boundary["lid"].facets, lid.facets), "control: the same facets"
     assert torch.equal(wide.evaluator.points, law.evaluator.points * torch.tensor([2.0, 1.0], dtype=DT)), \
         "control: the points of the wide law are those of the law with x stretched by 2"
@@ -450,8 +449,6 @@ def test_the_wall_velocity_check_caches_no_geometry(velocity, strict):
     rates, length = torch.func.functional_call(model, tensors, (U,), strict=strict)
     assert float(length) == pytest.approx(3.0), "the length of the lid at the points of the call"
     close(rates, wide.rhs(U), what="the RHS at the points of the call")
-    built = law.space.trace(lid.facets, lid.quadrature_order)
-    assert names == sorted(name for name, _ in built.named_buffers()), "construction caches no geometry"
 
 
 # catches: "wall" (the slip wall of the Euler law) or another string accepted

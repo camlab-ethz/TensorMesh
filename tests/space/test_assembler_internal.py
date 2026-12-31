@@ -746,7 +746,7 @@ def test_every_evaluator_at_the_loaded_points(separate, assign):
     asm.load_state_dict(state, assign=assign)
     first = asm._evaluators[0].points
     assert all(ev.points is first for ev in asm._evaluators)
-    assert all("_geo_det" not in ev._buffers and "_geo_JxW" not in ev._buffers for ev in asm._evaluators)
+    assert not any(ev._memo.values for ev in asm._evaluators)              # no geometry kept, of any points
     assert torch.equal(first, p0)
     reference = _WithField.from_spaces({"E": V})
     assert torch.allclose(asm.JxW, reference.JxW, rtol=0, atol=1e-15)
