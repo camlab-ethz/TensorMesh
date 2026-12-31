@@ -176,10 +176,11 @@ class ArtificialViscosity(nn.Module):
     independent of the vertex order on symmetric rules (all default rules
     for ``p <= 3``), not necessarily for ``p >= 4``. Setting shock capturing
     on a law with ``quadrature_order < 2p`` warns (:class:`UserWarning`):
-    the modal coefficients are then not exact, and the sensor can miss
-    jumps (at ``p = 1`` with ``quadrature_order = 1`` it is
-    ``log10(r_min)`` for every state) or switch the viscosity on in
-    smooth cells. On curved cells the
+    the modal coefficients of an indicator in ``P_p`` are then not exact in
+    general (those of an indicator of higher degree are not exact at ``2p``
+    either), and the sensor can miss jumps (at ``p = 1`` with
+    ``quadrature_order = 1`` it is ``log10(r_min)`` for every state) or
+    switch the viscosity on in smooth cells. On curved cells the
     sensor works in reference coordinates (a physical polynomial of degree
     ``< p`` has a top mode of the size of the curvature).
 

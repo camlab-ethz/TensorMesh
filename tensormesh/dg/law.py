@@ -1483,7 +1483,9 @@ class ConservationLaw(nn.Module):
         UserWarning
             When the cell rule of the residual, which the sensor uses, is
             not exact for degree ``2p`` (``quadrature_order < 2p``): the
-            modal coefficients of the indicator are then not exact.
+            modal coefficients of an indicator in ``P_p`` are then not exact
+            in general. Those of an indicator of higher degree (a callable
+            or a nonlinear named indicator) are not exact at ``2p`` either.
         """
         if value is not None:
             if not isinstance(value, ArtificialViscosity):
@@ -1501,8 +1503,8 @@ class ConservationLaw(nn.Module):
                                  f"{self.components} components")
             if self.quadrature_order < 2 * self.degree:
                 warnings.warn(f"{type(self).__name__}: the sensor of shock capturing needs a cell rule exact for "
-                              f"degree 2p = {2 * self.degree} (quadrature_order >= {2 * self.degree}; the modal "
-                              f"coefficients of the indicator are then exact), got quadrature_order = "
+                              f"degree 2p = {2 * self.degree} (quadrature_order >= {2 * self.degree}, which makes "
+                              f"the modal coefficients of an indicator in P_p exact), got quadrature_order = "
                               f"{self.quadrature_order}: the sensor can miss jumps or switch the viscosity on in "
                               f"smooth cells", UserWarning, stacklevel=_outside_stacklevel())
         self._modules["shock_capturing"] = value

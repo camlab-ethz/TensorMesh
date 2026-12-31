@@ -29,6 +29,7 @@
   space built on the CPU (no bincount, index_put or unique flagged under deterministic algorithms).
 """
 import copy
+import inspect
 import itertools
 import math
 import pickle
@@ -873,11 +874,18 @@ def _shock_warnings(caught):
     return [w for w in caught if issubclass(w.category, UserWarning) and "sensor of shock capturing" in str(w.message)]
 
 
+def _line_of(function, text):
+    """The line of this file on which ``text`` first appears in the source of ``function``."""
+    lines, start = inspect.getsourcelines(function)
+    return start + next(i for i, line in enumerate(lines) if text in line)
+
+
 # catches: shock capturing set without a warning on a law whose cell rule (the rule of the sensor) is not exact for
-# degree 2p, so that the modal coefficients of the indicator are not exact: at p = 1 with quadrature_order = 1 the top
-# modes vanish at the centroid and the sensor does not see a jump in the cells; at p = 2 with quadrature_order = 1 a
-# linear state, whose top modes are zero, gets viscosity in every cell. Built with such an order (also 2p - 1) and
-# assigned to such a law, at the caller's line; the default and orders >= 2p do not warn
+# degree 2p, so that the modal coefficients of an indicator in P_p are not exact: at p = 1 with quadrature_order = 1
+# the top modes vanish at the centroid and the sensor does not see a jump in the cells; at p = 2 with
+# quadrature_order = 1 a linear state, whose top modes are zero, gets viscosity in every cell. Built with such an
+# order (also 2p - 1) and assigned to such a law, at the caller's line (the line of the call or of the assignment);
+# the default and orders >= 2p do not warn
 def test_a_cell_rule_below_2p_warns():
     V1 = FunctionSpace(_mesh(2, n=4, seed=23), "DG", 1)
     V2 = FunctionSpace(V1.mesh, "DG", 2)
@@ -886,6 +894,7 @@ def test_a_cell_rule_below_2p_warns():
     def advection(V, order, av=True):
         return LinearAdvection.from_space(V, a, inflow=1.0, quadrature_order=order,
                                           shock_capturing=ArtificialViscosity(sensor=0) if av else None)
+    built = _line_of(advection, "LinearAdvection.from_space(")
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always")
         exact = [advection(V1, None), advection(V1, 2), advection(V2, None), advection(V2, 4), advection(V2, 5)]
@@ -894,13 +903,15 @@ def test_a_cell_rule_below_2p_warns():
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always")
         low1 = advection(V1, 1)
+        assigned = inspect.currentframe().f_lineno + 1
         plain.shock_capturing = ArtificialViscosity(sensor=0)
         low2 = [advection(V2, order) for order in (1, 2, 3)]
     found = _shock_warnings(caught)
     assert len(found) == 5, [str(w.message) for w in caught]
-    assert [w.filename for w in found] == [__file__] * 5                                  # the caller's line
+    assert [(w.filename, w.lineno) for w in found] == [(__file__, line) for line in (built, assigned) + (built,) * 3]
     for w, p, order in zip(found, (1, 1, 2, 2, 2), (1, 1, 1, 2, 3)):
         assert "2p = %d" % (2 * p) in str(w.message) and "quadrature_order = %d" % order in str(w.message)
+        assert "an indicator in P_p" in str(w.message)                    # exact only for indicators in P_p
     assert plain.shock_capturing is not None                                              # a warning, not a refusal
     # what the warning is about (controls)
     jump = exact[0].project(lambda x: (1.0 + (x[..., 0] > 0.47).to(x.dtype))[..., None])
