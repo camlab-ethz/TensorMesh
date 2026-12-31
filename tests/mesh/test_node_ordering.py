@@ -16,7 +16,7 @@ import numpy as np
 import pytest
 import torch
 
-from tensormesh import Mesh, Triangle
+from tensormesh import Mesh, Tetrahedron, Triangle
 
 
 def _square_triangle6(offset=(0.0, 0.0)):
@@ -105,3 +105,47 @@ def test_read_vtu_without_reorder_raises():
             Mesh.read(path, reorder=False)
         again = Mesh.read(path, reorder=True)
     assert again.check_node_ordering() == {"triangle6": 0}
+
+
+TETRA = {2: "tetra10", 3: "tetra20", 4: "tetra35"}
+
+
+def _gmsh_cube(tmp_path, order):
+    path = str(tmp_path / f"cube_{order}.msh")
+    return Mesh.gen_cube(chara_length=0.5, order=order, cache_path=path), path
+
+
+@pytest.mark.parametrize("order", [2, 3, 4])
+def test_gen_cube_nodes_sit_at_reference_positions(tmp_path, order):
+    # regression: the tetra35 table took 25 of the 35 Gmsh nodes for the wrong
+    # slots, so gen_cube(order=4) raised in check_node_ordering for every cell
+    mesh, _ = _gmsh_cube(tmp_path, order)
+    cell_type = TETRA[order]
+    assert mesh.check_node_ordering() == {cell_type: 0}
+    # straight cells: slot k sits at the affine image of get_basis(order)[k]
+    x = mesh.points[mesh.cells[cell_type]]                        # [E, nb, 3]
+    ref = Tetrahedron.get_basis(order, torch.float64)             # [nb, 3]
+    expected = x[:, :1] + ref @ (x[:, 1:4] - x[:, :1])
+    err = (x - expected).norm(dim=-1).amax(dim=0)                 # [nb]
+    off = ~(err <= 1e-11)                                         # a NaN counts as off
+    assert not off.any(), f"slots off their reference positions: {off.nonzero().flatten().tolist()}"
+
+
+@pytest.mark.parametrize("order", [2, 3, 4])
+def test_gen_cube_export_restores_the_gmsh_connectivity(tmp_path, order):
+    mesh, path = _gmsh_cube(tmp_path, order)
+    cell_type = TETRA[order]
+    exported = mesh.to_meshio(reorder=True)
+    assert np.array_equal(exported.cells_dict[cell_type], meshio.read(path).cells_dict[cell_type])
+    with pytest.raises(ValueError, match="does not follow TensorMesh"):
+        Mesh(exported, reorder=False)                             # Gmsh ordering is rejected
+    back = Mesh(exported, reorder=True)
+    assert torch.equal(back.cells[cell_type], mesh.cells[cell_type])
+
+
+def test_misordered_tetra35_is_rejected(tmp_path):
+    mesh, _ = _gmsh_cube(tmp_path, 4)
+    cells = mesh.cells["tetra35"].numpy().copy()
+    cells[:, 4:10] = cells[:, [7, 8, 9, 4, 5, 6]]                 # swap the nodes of edges 23 and 13
+    with pytest.raises(ValueError, match="does not follow TensorMesh"):
+        Mesh(meshio.Mesh(points=mesh.points.numpy(), cells=[("tetra35", cells)]))
