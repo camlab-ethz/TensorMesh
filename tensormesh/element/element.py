@@ -4,7 +4,7 @@ from logging import warning
 import torch
 import math
 from functools import wraps
-from typing import List, Tuple, Optional, Type, Sequence, Union
+from typing import Dict, List, Tuple, Optional, Type, Sequence, Union
 from .polynomial import Polynomial, \
                         Polynomials
 from .pyramid_basis import PyramidBasisFns
@@ -147,6 +147,29 @@ class Element:
     True indicates mixed facets (e.g. prism or pyramid).
     """
 
+    # Cells whose Gmsh node ordering TensorMesh does not support yet, by node count:
+    # n_nodes -> (element type, order). reorder() raises for them, in both directions,
+    # instead of applying a permutation that puts their nodes in the wrong slots.
+    _gmsh_unsupported: Dict[int, Tuple[str, int]] = {}
+
+    @classmethod
+    def _check_gmsh_ordering(cls, elements) -> None:
+        """Raise ``ValueError`` if :meth:`reorder` cannot convert these cells.
+
+        ``elements`` is a connectivity array (torch or NumPy) of shape ``[..., n_nodes]``.
+        A block without cells passes, whatever its width. With ``reorder=True``,
+        :class:`~tensormesh.Mesh` and :meth:`~tensormesh.Mesh.to_meshio` call this for every
+        block before they convert any of them.
+        """
+        shape = tuple(elements.shape)
+        if shape[-1] in cls._gmsh_unsupported and 0 not in shape[:-1]:
+            element_type, order = cls._gmsh_unsupported[shape[-1]]
+            raise ValueError(
+                f"TensorMesh does not support the Gmsh node ordering of '{element_type}' cells "
+                f"(order {order}) yet, so it cannot convert their connectivity from or to the "
+                f"Gmsh node order: the permutation it has for them would put most of the nodes "
+                f"that are neither vertices nor edge nodes in the wrong slots.")
+
     @classmethod
     def reorder(cls, elements: torch.Tensor, to_gmsh: bool = True) -> torch.Tensor:
         r"""
@@ -172,8 +195,25 @@ class Element:
         -------
         torch.Tensor
             Reordered connectivity tensor with the same shape/dtype/device as input.
+
+        Raises
+        ------
+        ValueError
+            If TensorMesh does not support the Gmsh node ordering of these cells
+            yet: quadrilaterals of order 4 to 10 (``"quad25"`` to ``"quad121"``)
+            and wedges of order 5 to 9 (``"wedge126"`` to ``"wedge550"``). This
+            depends on the cell type only, not on the coordinates, and holds for
+            both directions, so :class:`~tensormesh.Mesh` with ``reorder=True``
+            (:meth:`~tensormesh.Mesh.read`, :meth:`~tensormesh.Mesh.from_meshio`)
+            and :meth:`~tensormesh.Mesh.to_meshio` with ``reorder=True`` raise
+            for such cells as well. Both look for such cells in every block
+            before they convert any, so a ``Mesh(..., reorder=True)`` rejected for
+            them leaves the meshio mesh it was given unchanged. A block without
+            cells is not rejected.
         """
-        perm = cls.get_gmsh_permutation(elements.shape[-1], device=elements.device)
+        cls._check_gmsh_ordering(elements)
+        n_nodes = elements.shape[-1]
+        perm = cls.get_gmsh_permutation(n_nodes, device=elements.device)
         if to_gmsh:
             perm = torch.argsort(perm)
         return elements.index_select(-1, perm)
@@ -1783,6 +1823,8 @@ class Triangle(Element):
     Simplex ordering: vertex nodes first, then edge nodes, then interior
     nodes. The facets are line segments. Type strings: ``"triangle"``
     (linear), ``"triangle6"``, ``"triangle10"``, …, ``"triangle66"``.
+    Gmsh meshes of all these types load with ``reorder=True`` (see
+    :meth:`Element.reorder`).
     """
 
     points = torch.tensor([[0.0, 0.0],[1.0, 0.0],[0.0, 1.0]]) # 3x2
@@ -1873,36 +1915,43 @@ class Triangle(Element):
     def get_gmsh_permutation(cls, n_nodes: int, device: torch.device = torch.device("cpu")) -> torch.Tensor:
         """
         Permutation mapping Gmsh/VTK ordering -> TensorMesh internal ordering for Triangle elements.
+
+        Slot ``k`` of a TensorMesh cell takes Gmsh node ``perm[k]``, where
+        ``n_nodes = (n+1)(n+2)/2`` for a triangle of order ``n``. The permutation
+        is derived from the node order that Gmsh documents for high-order
+        triangles (see the comments in the code), not fitted to a mesh.
         """
         # n_nodes = (n+1)(n+2)/2  =>  n is polynomial order
         disc = 9 + 8 * n_nodes
         n = int((-3 + math.isqrt(disc)) // 2)
         if (n + 1) * (n + 2) // 2 != n_nodes:
             raise ValueError(f"Triangle.get_gmsh_permutation: invalid n_nodes={n_nodes}")
+        if n == 0:
+            return torch.zeros(1, dtype=torch.long, device=device)
 
-        def _reorder_list(p: List[int], order: int) -> List[int]:
-            # Inner recursion terminator: order-0 triangle has exactly one node
+        def _gmsh_lattice(order: int, i0: int = 0, j0: int = 0) -> List[Tuple[int, int]]:
+            # Gmsh's node order of a complete triangle of order `order` (Gmsh reference
+            # manual, "Node ordering"), as lattice points (i, j), the node at (x, y) = (i, j) / n
+            # of the reference triangle: the vertices 0, 1, 2; the order - 1 nodes of each of
+            # the edges 01, 12, 20, each counted from its first vertex; then the interior
+            # nodes, numbered in the same way as a triangle of order `order - 3` whose vertices
+            # are the interior nodes next to vertices 0, 1, 2 (a single node for order 0).
             if order == 0:
-                return p
-            idx0 = [p[0], p[1], p[2]]
-            if order <= 1:
-                return idx0
-            n_edge_nodes = order - 1
-            edges = p[3: 3 + 3 * n_edge_nodes]
-            e12 = edges[0:n_edge_nodes]
-            e23 = edges[n_edge_nodes:2 * n_edge_nodes]
-            e31 = edges[2 * n_edge_nodes:3 * n_edge_nodes]
-            e13 = list(reversed(e31))
-            idx1 = e23 + e13 + e12
-            if order <= 2:
-                return idx0 + idx1
-            inner = p[3 + 3 * n_edge_nodes:]
-            # For triangles, removing the boundary reduces the order by 3 (matches the legacy implementation)
-            idx2 = _reorder_list(inner, order - 3)
-            return idx0 + idx1 + idx2
+                return [(i0, j0)]
+            pts = [(i0, j0), (i0 + order, j0), (i0, j0 + order)]
+            pts += [(i0 + k, j0) for k in range(1, order)]
+            pts += [(i0 + order - k, j0 + k) for k in range(1, order)]
+            pts += [(i0, j0 + order - k) for k in range(1, order)]
+            if order >= 3:
+                pts += _gmsh_lattice(order - 3, i0 + 1, j0 + 1)
+            return pts
 
-        perm = torch.tensor(_reorder_list(list(range(n_nodes)), n), dtype=torch.long, device=device)
-        return perm
+        # Slot k of TensorMesh takes the Gmsh node at the lattice point of get_basis(n)[k]:
+        # the vertices, the edges 12, 02, 01, and the interior nodes row by row (tri_linspace).
+        gmsh_index = {p: k for k, p in enumerate(_gmsh_lattice(n))}
+        ref = cls.get_basis(n, torch.float64) * n
+        perm = [gmsh_index[(round(float(x)), round(float(y)))] for x, y in ref]
+        return torch.tensor(perm, dtype=torch.long, device=device)
 
 class Quadrilateral(Element):
     """2D quadrilateral reference element on :math:`[0, 1]^2`.
@@ -1911,7 +1960,11 @@ class Quadrilateral(Element):
     differs from the Gmsh/VTK boundary-spiral order, so loading external
     high-order quads must go through :meth:`Element.reorder`. The facets
     are line segments. Type strings: ``"quad"`` (linear), ``"quad8"``,
-    ``"quad9"``, ``"quad16"``, …, ``"quad121"``.
+    ``"quad9"``, ``"quad16"``, …, ``"quad121"``. Of the higher-order
+    types, Gmsh meshes of ``"quad9"`` and ``"quad16"`` load with
+    ``reorder=True``. TensorMesh does not support the Gmsh node ordering
+    of ``"quad25"`` to ``"quad121"`` yet: :meth:`Element.reorder` raises a
+    :class:`ValueError` for these cells, in both directions.
     """
 
     points = torch.tensor([[0.0, 0.0],[1.0, 0.0],[0.0, 1.0],[1.0, 1.0]]) # 4x2
@@ -1924,7 +1977,10 @@ class Quadrilateral(Element):
     n_face   = len(face)
     n_cell   = 0
 
-   
+    # get_gmsh_permutation puts most interior nodes of quads of order 4 to 10 in the
+    # wrong slots, so reorder() raises for them (see Element._gmsh_unsupported)
+    _gmsh_unsupported = {(p + 1) ** 2: (f"quad{(p + 1) ** 2}", p) for p in range(4, 11)}
+
     @classmethod
     @lru_cache()
     def get_basis(cls, 
@@ -2012,6 +2068,11 @@ class Quadrilateral(Element):
     def get_gmsh_permutation(cls, n_nodes: int, device: torch.device = torch.device("cpu")) -> torch.Tensor:
         """
         Permutation mapping Gmsh/VTK ordering -> TensorMesh internal ordering for Quadrilateral elements.
+
+        Right up to order 3 (``n_nodes`` 4, 9, 16). For orders 4 to 10 it puts
+        most interior nodes in the wrong slots: TensorMesh does not support the
+        Gmsh node ordering of these quads yet, and :meth:`Element.reorder`
+        raises a :class:`ValueError` instead of applying it.
         """
         side = int(math.isqrt(n_nodes))
         if side * side != n_nodes:
@@ -2493,6 +2554,12 @@ class Prism(Element):
     n_cell   = cell.shape[0]
 
     is_mix_facet = True
+
+    # get_gmsh_permutation is the identity for wedges of order 5 to 9, which puts most
+    # of their face and interior nodes in the wrong slots, so reorder() raises for them
+    # (see Element._gmsh_unsupported)
+    _gmsh_unsupported = {(p + 1) ** 2 * (p + 2) // 2: (f"wedge{(p + 1) ** 2 * (p + 2) // 2}", p)
+                         for p in range(5, 10)}
  
     @classmethod
     @lru_cache()
