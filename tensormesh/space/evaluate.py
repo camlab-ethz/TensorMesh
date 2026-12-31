@@ -123,7 +123,8 @@ class EvaluatorBase(nn.Module):
       until the next geometry read, ``update_points``, load or cast. Not
       noticed: changes no version counter records (``points.data`` edits),
       in-place changes of returned geometry (a read may return the cached
-      tensor itself), reads that overlap a call of another thread.
+      tensor itself). Calls and reads must be serialized: one that overlaps a
+      call of another thread can see the buffers of that call.
     * Under :func:`torch.inference_mode`, the tensors an evaluator keeps stay
       usable by autograd afterwards: index buffers are built outside inference
       mode, and a copy of the points (contiguous, moved or cast) keeps the
