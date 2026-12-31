@@ -4,7 +4,8 @@ The check used to print OK and "All required checks passed." and exit with statu
 the solve. An error that is not finite or above ``MAX_RELATIVE_ERROR`` now fails it: the solve line says
 FAILED, the final line is not printed and the exit status is 1. The mesh of the check must not depend on the
 user's gmsh options or on a mesh cached in the working directory. Each test runs in an empty temporary
-working directory.
+working directory, and gmsh runs only in child processes, so that its session and the SIGINT handler it sets
+stay out of the pytest process.
 """
 import math
 import os
@@ -44,24 +45,27 @@ def test_the_command_passes_with_status_0():
 
 # catches: a healthy install failing the check because of the user's gmsh options or of a mesh cached in the
 # working directory. With Mesh.MeshSizeFactor = 3 in ~/.gmsh-options, Mesh.gen_rectangle(chara_length=0.1) has
-# 30 nodes instead of 143 and the error is 7.2e-2, and its default cache keeps that mesh for later runs.
+# 30 nodes instead of 143 and the error is 7.2e-2, and its default cache keeps that mesh for later runs. The setup
+# and the check run in child processes with a temporary home, so that the gmsh options of whoever runs pytest
+# change neither.
 @pytest.mark.parametrize("disturbance", ["gmsh_options", "cached_mesh"])
 def test_the_command_ignores_gmsh_options_and_cached_meshes(tmp_path, disturbance):
-    from tensormesh import Mesh
-
-    env = None
+    home = tmp_path / "home"
+    home.mkdir()
+    env = {"HOME": str(home), "GMSH_HOME": str(home)}                        # gmsh reads its options from either
     if disturbance == "gmsh_options":
-        home = tmp_path / "home"
-        home.mkdir()
         (home / ".gmsh-options").write_text("Mesh.MeshSizeFactor = 3;\n")
-        env = {"HOME": str(home), "GMSH_HOME": str(home)}                    # gmsh reads its options from either
-        probe = run("-c", "import gmsh; gmsh.initialize(); print(gmsh.option.getNumber('Mesh.MeshSizeFactor')); "
-                          "gmsh.finalize()", env=env)
-        assert probe.stdout.split()[-1:] == ["3.0"], probe.stdout + probe.stderr   # gmsh reads that file
+        # gmsh reads that file
+        setup = run("-c", "import gmsh, sys; gmsh.initialize(); factor = gmsh.option.getNumber('Mesh.MeshSizeFactor'); "
+                          "gmsh.finalize(); sys.exit(0 if factor == 3 else f'Mesh.MeshSizeFactor = {factor}')", env=env)
     else:
-        # the mesh such a run leaves at the default cache path of Mesh.gen_rectangle(chara_length=0.1)
-        coarse = Mesh.gen_rectangle(chara_length=0.3, cache_path=".gmsh_cache/rectangle_0.0_1.0_0.0_1.0_0.1_1_tri.msh")
-        assert Mesh.gen_rectangle(chara_length=0.1).n_points == coarse.n_points        # the cache is read
+        # a coarse mesh at the default cache path of Mesh.gen_rectangle(chara_length=0.1), as such a run leaves it,
+        # and gen_rectangle reads it back
+        setup = run("-c", "from tensormesh import Mesh; coarse = Mesh.gen_rectangle(chara_length=0.3, "
+                          "cache_path='.gmsh_cache/rectangle_0.0_1.0_0.0_1.0_0.1_1_tri.msh').n_points; "
+                          "cached = Mesh.gen_rectangle(chara_length=0.1).n_points; "
+                          "assert cached == coarse < 100, (coarse, cached)", env=env)
+    assert setup.returncode == 0, setup.stdout + setup.stderr
     result = run("-m", "tensormesh.verify_install", env=env)
     assert result.returncode == 0, result.stdout + result.stderr
     line = next(line for line in result.stdout.splitlines() if line.startswith("[CPU ] Poisson 2D"))
