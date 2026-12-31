@@ -2764,9 +2764,11 @@ class MultiModeWavePort(_PortBase):
         passive lossy medium, as in :func:`~tensormesh.space.port_modes`):
         ``γ = i β / μr`` for ``TE`` and ``γ = i k0² εr / β`` for ``TM``. For a
         lossless medium a propagating mode has a purely imaginary ``γ`` with
-        positive imaginary part (it absorbs), an evanescent ``TE`` mode a real
-        positive one and an evanescent ``TM`` mode a real negative one (both
-        signs reversed for ``εr, μr < 0``).
+        positive imaginary part (it absorbs). An evanescent mode, ``β = −iα``
+        with ``α > 0``, has a real ``γ``: ``γ = α / μr`` for ``TE``, of the
+        sign of ``μr``, and ``γ = −k0² εr / α`` for ``TM``, of the sign of
+        ``−εr``, for all real non-zero ``εr`` and ``μr`` (also single-negative
+        media, whose modes are all evanescent).
 
         Parameters
         ----------
