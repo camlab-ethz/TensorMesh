@@ -566,19 +566,23 @@ ROWS = [(op, given) for op in ("grad", "jacrev", "jvp", "vmap-x", "vmap-measure"
         for given in ("points", "all")] + [("fixed-vmap", None), ("fixed-grad", None)]
 
 
-def _transform(op, given, obj, base=None):
-    """``op`` over the points (2 p along p, or a batch 2 p, 3 p) given to functional_call (alone, or with
-    the buffers of the dictionary ``base``, strict), or over a scalar at the points held ("fixed", which
-    gives functional_call nothing)."""
-    run = _Call(obj)
+def _transform(op, given, obj, run=None, tensors=None):
+    """``op`` over the points (2 p along p, or a batch 2 p, 3 p) given to ``functional_call`` of ``run`` in
+    the dictionary ``tensors`` (the points alone, or all buffers, strict), whose points entry each call sets
+    and restores afterwards; or over a scalar at the points held ("fixed", which gives functional_call
+    nothing)."""
     p = obj.points.detach()
 
     def at(q, what=("measure", "x")):
         def body():
             return torch.stack([_measure(obj).sum() if w == "measure" else obj.x.sum() for w in what])
 
-        tensors = {**base, "obj.points": q} if given == "all" else {"obj.points": q}
-        return torch.func.functional_call(run, tensors, (body,), strict=given == "all")
+        held = tensors["obj.points"]
+        tensors["obj.points"] = q
+        try:
+            return torch.func.functional_call(run, tensors, (body,), strict=given == "all")
+        finally:
+            tensors["obj.points"] = held
 
     if op == "grad":
         return (torch.func.grad(lambda q: at(q).sum())(2 * p) * p).sum()
@@ -613,9 +617,10 @@ def _expected_transform(op, kind):
 # points: a grad over a scalar wraps everything computed inside it), so that a later read raises
 # ("escaped") or serves values of the transform, and a dual tensor kept; and geometry kept for the
 # points held served inside a transform over other points. Each transform runs twice, cold and warm,
-# and is followed by two plain reads, a backward and a third read. A transform over the points is
-# given them alone or with the buffers of one dictionary, collected before the first run and given to
-# both (strict: a name that a run added or removed fails the second); one over a scalar, none.
+# and is followed by two plain reads, a backward and a third read. Both runs of a transform over the
+# points use one wrapper module and one dictionary, collected before the first run: the points alone,
+# or all buffers (strict: a name that a run added or removed fails the second); each call puts its
+# points into the dictionary and restores the entry afterwards. A transform over a scalar uses none.
 @pytest.mark.parametrize("op, given", ROWS, ids=["%s-%s" % row if row[1] else row[0] for row in ROWS])
 @pytest.mark.parametrize("state", ["cold", "warm"])
 @pytest.mark.parametrize("kind", KINDS)
@@ -624,15 +629,19 @@ def test_transforms_keep_nothing_they_wrap(op, given, state, kind):
     if state == "warm":
         _sums(obj)
     expected = _expected_transform(op, kind)
-    base = dict(_Call(obj).named_buffers())
+    run = _Call(obj)
+    tensors = dict(run.named_buffers()) if given == "all" else {"obj.points": obj.points}
+    collected = dict(tensors)
     for attempt in (1, 2):
         if expected is None:                         # vmap of the measure: data-dependent control flow
             with pytest.raises(RuntimeError, match="vmap"):
-                _transform(op, given, obj, base)
+                _transform(op, given, obj, run, tensors)
         else:
-            close(torch.atleast_1d(_transform(op, given, obj, base)), torch.tensor(expected, dtype=DT),
+            close(torch.atleast_1d(_transform(op, given, obj, run, tensors)), torch.tensor(expected, dtype=DT),
                   what="%s, attempt %d" % (op, attempt))
         assert not any(_wrapped(t) for t in _kept_tensors(obj)), "a wrapped tensor was kept by %s" % op
+        assert tensors.keys() == collected.keys() and all(tensors[k] is t for k, t in collected.items()), \
+            "control: the dictionary holds what was collected before the first run"
     for read in (1, 2):
         assert _sums(obj) == pytest.approx(_exact(kind)), "plain read %d after %s" % (read, op)
     points = obj.points
