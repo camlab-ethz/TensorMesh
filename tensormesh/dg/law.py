@@ -1477,6 +1477,16 @@ class ConservationLaw(nn.Module):
         ValueError
             For a sensor the law does not have (a named sensor on a law
             without named sensors, a component index ``>= C``).
+
+        Warns
+        -----
+        UserWarning
+            When the cell rule of the residual, which the sensor uses, is
+            not exact for degree ``2p`` (``quadrature_order < 2p``): the
+            modal coefficients of an indicator in ``P_p`` are then not exact
+            in general. Those of an indicator of higher degree (a callable
+            or a nonlinear named indicator) are in general not exact at
+            ``2p`` either.
         """
         if value is not None:
             if not isinstance(value, ArtificialViscosity):
@@ -1492,6 +1502,12 @@ class ConservationLaw(nn.Module):
             if isinstance(sensor, int) and not 0 <= sensor < self.components:
                 raise ValueError(f"{type(self).__name__}: the sensor component {sensor} is out of range for "
                                  f"{self.components} components")
+            if self.quadrature_order < 2 * self.degree:
+                warnings.warn(f"{type(self).__name__}: the sensor of shock capturing needs a cell rule exact for "
+                              f"degree 2p = {2 * self.degree} (quadrature_order >= {2 * self.degree}, which makes "
+                              f"the modal coefficients of an indicator in P_p exact), got quadrature_order = "
+                              f"{self.quadrature_order}: the sensor can miss jumps or switch the viscosity on in "
+                              f"smooth cells", UserWarning, stacklevel=_outside_stacklevel())
         self._modules["shock_capturing"] = value
         if value is not None and "_distortion_checked" in self.__dict__:
             self._warn_distortion()
