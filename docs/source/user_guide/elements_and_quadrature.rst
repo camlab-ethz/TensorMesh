@@ -65,6 +65,13 @@ linear and higher-order variants for each:
      - ``"pyramid"``
      - ``"pyramid14"``
 
+.. note::
+
+   The quadrilaterals that load from Gmsh have every node in place, but the
+   quadrilateral basis, whatever the source of the mesh, can give inaccurate
+   integrals and Jacobians, especially at orders 8 to 10 in float64, at lower
+   orders in float32, or for coordinates large compared with the cell size.
+
 The mapping between strings and dimensions / orders is exposed as two
 plain dicts:
 
