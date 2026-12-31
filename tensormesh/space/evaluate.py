@@ -182,9 +182,10 @@ class EvaluatorBase(nn.Module):
     def update_points(self, points: torch.Tensor) -> None:
         r"""New geometry, same topology.
 
-        The cached geometry is dropped unless ``points`` is the tensor already
-        held and has not been modified in place since; an in-place change of
-        the held tensor is also noticed on the next read of the cache.
+        The cached geometry is dropped unless it is that of the tensors held
+        (``points`` is the tensor already held, not modified in place since,
+        and the connectivity is the one held); an in-place change of the held
+        tensor is also noticed on the next read of the cache.
         ``points`` may require grad; it keeps its dtype, which becomes the
         working dtype, and is moved to the device of the evaluator (and made
         contiguous, which copies a non-contiguous tensor). Points that carry
@@ -221,8 +222,7 @@ class EvaluatorBase(nn.Module):
             if held is not None and points.device != held.device:
                 points = points.to(held.device)
             points = points.contiguous()
-        memo = self._memo
-        unchanged = points is held and memo.points is points and memo.version == _version_counter(points)
+        unchanged = points is held and self._current(self._memo)
         self.register_buffer("points", points)
         if not unchanged:
             self._drop_geometry()

@@ -8,7 +8,8 @@ way the values are those of tables built outside any transform, and casts and mo
 them. A read begins no memo for points that carry a graph (a ``grad_fn``): a call that gives
 them, without grad, leaves neither them nor their graph behind; ``update_points`` begins one for
 the points it is given, which are cached until a call reads other points or they change in place;
-a leaf is still cached.
+a leaf is still cached. ``update_points`` with the points held keeps the geometry of the tensors
+held and drops a memo of another connectivity that a call left.
 
 Exact values: on the unit square of 2 x 2 cells (8 triangles), "Lagrange" 1, the cell evaluator
 has the sums (JxW, x) = (s^2, 24 s) at s times its points and the trace of the 8 boundary facets
@@ -342,3 +343,45 @@ def test_points_held_with_a_graph_after_a_call_or_an_in_place_change(change, kin
         obj.update_points(obj.points)
         assert _sums(obj) == pytest.approx(_exact(kind, scale)) and _sums(obj) == pytest.approx(_exact(kind, scale))
     assert len(builds) == 3 * counts[0] and obj._cached_geometry(), "after update_points: computed once, then served"
+
+
+# ======================================================================================
+# update_points with the tensors held
+# ======================================================================================
+# catches: update_points with the points held that drops their geometry -- the memo of the tensors
+# held stays and serves the next read.
+@pytest.mark.parametrize("kind", KINDS)
+def test_update_points_with_the_tensors_held_keeps_their_geometry(kind, monkeypatch):
+    obj = _square(kind)
+    _sums(obj)
+    memo = obj._memo
+    builds = _counting(monkeypatch, trace_module if kind == "trace" else evaluate_module)
+    obj.update_points(obj.points)
+    assert obj._memo is memo and obj._cached_geometry(), "the memo of the tensors held was dropped"
+    assert _sums(obj) == pytest.approx(_exact(kind)) and not builds, "the read after update_points built"
+
+
+# catches: update_points with the points held that keeps a memo labelled with the connectivity a call
+# gave (with the points held), which the module's own reads cannot be served and which keeps that
+# connectivity tensor alive -- update_points drops it, frees the connectivity of the call, and the
+# next read computes the geometry of the module's own connectivity once.
+@pytest.mark.parametrize("kind", KINDS)
+def test_update_points_drops_the_geometry_of_another_connectivity(kind, monkeypatch):
+    obj = _square(kind)
+    _sums(obj)
+    index = obj._GEOMETRY_INDEX
+    given = getattr(obj, index).flip(0).contiguous() if kind == "cell" else getattr(obj, index).clone()
+    refs = [weakref.ref(given)]
+    with torch.no_grad():
+        assert torch.func.functional_call(_Call(obj), {"obj." + index: given}, (lambda: _sums(obj),)) == \
+            pytest.approx(_exact(kind))
+    assert obj._memo.index is given and obj._memo.points is obj.points, "control: the memo the call left"
+    obj.update_points(obj.points)
+    assert obj._memo is evaluate_module._UNBOUND, "update_points kept the memo of another connectivity"
+    del given
+    assert _alive(refs) == 0, "the connectivity of the call is kept"
+    builds = _counting(monkeypatch, trace_module if kind == "trace" else evaluate_module)
+    assert _sums(obj) == pytest.approx(_exact(kind)), "the read after update_points"
+    count = len(builds)
+    assert count > 0 and obj._cached_geometry(), "its own geometry, computed"
+    assert _sums(obj) == pytest.approx(_exact(kind)) and len(builds) == count, "then served"
