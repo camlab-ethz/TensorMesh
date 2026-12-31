@@ -2178,6 +2178,8 @@ class Tetrahedron(Element):
             e34 = list(reversed(e43))
 
             if order == 2:
+                # meshio reads tetra10 in VTK order: it swaps the last two Gmsh nodes (8 and 9, on
+                # the edges 32 and 31). Against raw Gmsh coordinates this table holds after that swap.
                 idx1 = e24 + e34 + e23 + e14 + e13 + e12
             else:
                 # order == 3 in legacy implementation
