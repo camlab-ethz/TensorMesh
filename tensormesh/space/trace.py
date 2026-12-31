@@ -193,11 +193,7 @@ class TraceEvaluator(EvaluatorBase):
         penalty = (jump ** 2).reshape(*tr.FxW.shape, -1).sum(-1).mul(tr.FxW).sum()
     """
 
-    _GEOMETRY_BUFFERS = (
-        "_geo_x", "_geo_FxW", "_geo_normal", "_geo_orientation",
-        "_geo_minus_Jt", "_geo_minus_K", "_geo_minus_det",
-        "_geo_plus_Jt", "_geo_plus_K", "_geo_plus_det",
-    )
+    _GEOMETRY_INDEX = "facets"
 
     def __init__(self, space, facets, quadrature_order: Optional[int] = None):
         if quadrature_order is None:
@@ -316,13 +312,16 @@ class TraceEvaluator(EvaluatorBase):
     # ------------------------------------------------------------------ #
     # geometry
     # ------------------------------------------------------------------ #
-    def _jacobians(self, side: str, positions=None) -> torch.Tensor:
+    def _jacobians(self, side: str, positions=None, points=None) -> torch.Tensor:
         r"""``Jt`` of the cells on ``side`` at the facet points, ``[n, Qf, D, D]`` (``[n, 1, D, D]`` if affine).
 
         The layout of :attr:`Transformation.jacobian`, ``Jt[..., i, j] =
-        ∂x_j / ∂ξ_i``, at ``ξ_q`` of each facet's embedding in that cell.
+        ∂x_j / ∂ξ_i``, at ``ξ_q`` of each facet's embedding in that cell, from
+        ``points`` (default: the points held).
         """
-        work, points = self._working(), self.points
+        work = self._working()
+        if points is None:
+            points = self.points
         dN = work["dN"]
         prefix = f"nodes_{side}"
         if positions is None:
@@ -334,17 +333,18 @@ class TraceEvaluator(EvaluatorBase):
             dN = dN[self._buffers[f"_{side}_embed"][positions]]          # one table per facet
         return jacobian(points[rows], dN)
 
-    def _map_geometry(self, side: str, positions=None) -> Geometry:
+    def _map_geometry(self, side: str, positions=None, looked=None) -> Geometry:
         r"""Geometry of the reference-to-physical map on ``side``: ``J_K`` (mesh frame) or ``J̃ = J_K Dσ`` (sorted).
 
         For all facets it is cached; for a subset (``positions``) the cache is
-        read if present but never written.
+        read if present but never written. ``looked`` is the ``(points, memo)``
+        of a read that looked up already.
         """
-        names = (f"_geo_{side}_Jt", f"_geo_{side}_K", f"_geo_{side}_det")
-        if self._is_cached(names[2]):
-            geo = Geometry(*(self._buffers[name] for name in names))
+        points, memo = self._lookup() if looked is None else looked
+        geo = memo.values.get(side) if memo is not None else None
+        if geo is not None:
             return geo if positions is None else geo.select(positions)
-        Jt = self._jacobians(side, positions)
+        Jt = self._jacobians(side, positions, points)
         if self.space.frame == "sorted":
             perm = self._buffers[f"_{side}_perm"]
             if positions is not None:
@@ -353,20 +353,20 @@ class TraceEvaluator(EvaluatorBase):
             Jt = torch.matmul(self._working()["perm_jac_t"][perm].unsqueeze(1), Jt)
         geo = geometry(Jt)
         if positions is None:
-            for name, value in zip(names, geo):
-                self._store(name, value)
+            self._keep(memo, side, geo)                               # Jt, K and det together
         return geo
 
     @property
     def x(self) -> torch.Tensor:
         """``[F, Qf, D]`` physical quadrature points ``F_K(ξ_q)`` of the minus cell (the same from both sides,
         except on periodic facets, where the plus side's point is ``x − d_f``)."""
-        if self._is_cached("_geo_x"):
-            return self._geo_x
-        N, points = self._working()["N"], self.points
-        x = self._per_group("nodes_minus",
-                            lambda code, rows: torch.einsum("qb,nbd->nqd", N[code], points[rows]))
-        self._store("_geo_x", x)
+        points, memo = self._lookup()
+        x = memo.values.get("x") if memo is not None else None
+        if x is None:
+            N = self._working()["N"]
+            x = self._per_group("nodes_minus",
+                                lambda code, rows: torch.einsum("qb,nbd->nqd", N[code], points[rows]))
+            self._keep(memo, "x", x)
         return x
 
     def _frame(self) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
@@ -380,12 +380,12 @@ class TraceEvaluator(EvaluatorBase):
         N̂_out(k)`` (``σ`` maps the facet opposite ``k`` onto the one opposite
         ``m = p[k]``, outward onto outward), and ``det J̃`` is read directly.
         """
-        names = ("_geo_FxW", "_geo_normal", "_geo_orientation")
-        if self._is_cached(names[2]):
-            return tuple(self._buffers[name] for name in names)
-        frame = self._frame_of(self._map_geometry("minus"))
-        for name, value in zip(names, frame):
-            self._store(name, value)
+        looked = self._lookup()
+        memo = looked[1]
+        frame = memo.values.get("frame") if memo is not None else None
+        if frame is None:
+            frame = self._frame_of(self._map_geometry("minus", looked=looked))
+            self._keep(memo, "frame", frame)                          # the three together
         return frame
 
     def _frame_of(self, geo: Geometry, positions=None) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
@@ -432,18 +432,21 @@ class TraceEvaluator(EvaluatorBase):
     # whole trace, also when the points require grad.
     def _x_at(self, positions: torch.Tensor) -> torch.Tensor:
         """``[n, Qf, D]``: :attr:`x` of the facets at ``positions``."""
-        if self._is_cached("_geo_x"):
-            return self._geo_x[positions]
+        points, memo = self._lookup()
+        x = memo.values.get("x") if memo is not None else None
+        if x is not None:
+            return x[positions]
         rows = self._rows("nodes_minus", positions)
         N = self._working()["N"][self._minus_embed[positions]]              # [n, Qf, n_geom]
-        return torch.einsum("nqb,nbd->nqd", N, self.points[rows])
+        return torch.einsum("nqb,nbd->nqd", N, points[rows])
 
     def _frame_at(self, positions: torch.Tensor) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
         """``(FxW [n, Qf], normal [n, Qf, D], orientation [n])`` of the facets at ``positions``."""
-        names = ("_geo_FxW", "_geo_normal", "_geo_orientation")
-        if self._is_cached(names[2]):
-            return tuple(self._buffers[name][positions] for name in names)
-        return self._frame_of(self._map_geometry("minus", positions), positions)
+        looked = self._lookup()
+        frame = looked[1].values.get("frame") if looked[1] is not None else None
+        if frame is not None:
+            return tuple(value[positions] for value in frame)
+        return self._frame_of(self._map_geometry("minus", positions, looked), positions)
 
     def _mesh_geometry(self, side: str, positions=None) -> Geometry:
         r"""The mesh-frame geometry ``J_K`` of the cells on ``side`` at the facet points.

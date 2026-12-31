@@ -51,8 +51,6 @@ from tensormesh.space._fold import coo_positions
 from tensormesh.space.tables import geometry
 
 DT = torch.float64
-GEO = ("_geo_x", "_geo_FxW", "_geo_normal", "_geo_orientation", "_geo_minus_Jt", "_geo_minus_K",
-       "_geo_minus_det")
 
 
 def _close(a, b, tol=1e-12):
@@ -110,8 +108,9 @@ def _dense(K):
     return torch.sparse_coo_tensor(torch.stack([K.row_indices, K.col_indices]), K.values, K.shape).to_dense()
 
 
-def _cached(tr):
-    return [name for name in GEO if name in tr._buffers]
+def _kept(tr):
+    """The names of all geometry ``tr`` keeps in its memo, of whatever tensors."""
+    return set(tr._memo.values)
 
 
 class Mass(SpaceFacetAssembler):
@@ -220,7 +219,7 @@ def test_trace_helpers_for_positions(dim, family, order):
     x, (fxw, normal, orientation) = tr._x_at(pos), tr._frame_at(pos)
     rows, N, grad = tr._point_tables(pos, gradient=True)
     geo = tr._mesh_geometry("minus", pos)
-    assert not _cached(tr)
+    assert not _kept(tr)
     _close(x, tr.x[pos], 1e-14)
     full = tr._frame()
     for a, b in zip((fxw, normal, orientation), full):
@@ -264,8 +263,8 @@ def test_chunked_assembly_builds_no_whole_selection_jacobian(monkeypatch):
     sizes = []
     original = trace_module.TraceEvaluator._jacobians
 
-    def record(self, side, positions=None):
-        out = original(self, side, positions)
+    def record(self, side, positions=None, points=None):
+        out = original(self, side, positions, points)
         sizes.append(out.shape[0])
         return out
 
@@ -303,9 +302,9 @@ def test_point_data_geometry_is_cached_and_derived(monkeypatch):
     calls, geos = [], []
     jacobians, geometry_of = trace_module.TraceEvaluator._jacobians, trace_module.geometry
 
-    def count_jacobians(self, side, positions=None):
+    def count_jacobians(self, side, positions=None, points=None):
         calls.append((self.space.family.name, positions is None))
-        return jacobians(self, side, positions)
+        return jacobians(self, side, positions, points)
 
     def count_geometry(Jt):
         geos.append(Jt.shape[0])

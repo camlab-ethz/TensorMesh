@@ -51,7 +51,6 @@ from tensormesh.space.families import DGFamily
 from tensormesh.space.tables import Geometry, geometry, pull_derivative, pull_value, push_derivative, push_value
 
 DT = torch.float64
-GEO = ("_geo_Jt", "_geo_K", "_geo_det", "_geo_x", "_geo_JxW")
 
 
 def _close(a, b, tol=1e-12):
@@ -216,7 +215,8 @@ def test_positive_order_from_the_rules():
 # derived state
 # ----------------------------------------------------------------------------
 def _geometry_of(evaluator):
-    return [name for name in GEO if name in evaluator._buffers]
+    """The names of all geometry ``evaluator`` keeps in its memo, of whatever tensors."""
+    return set(evaluator._memo.values)
 
 
 def _euler_state(V, dim, seed=0):
@@ -488,11 +488,11 @@ def test_copies_recompute_geometry():
                 for _ in range(version):
                     p.add_(0.0)
             before = ev.x.clone()                                # cached at the version a copy will have
-            assert ev._points_version == version
+            assert ev._cached_geometry() == ("x",) and ev._memo.version == version
             with torch.no_grad():
                 p.add_(1.0)
             other = copier(ev)
-            assert not [k for k in ev._GEOMETRY_BUFFERS if k in other._buffers]
+            assert not _geometry_of(other)
             _close(other.x, before + 1.0, 1e-13)
         law_version = copier(LinearAdvection.from_space(FunctionSpace(mesh, "DG", 1), [1.0, 0.5])).evaluator.points._version
         law = LinearAdvection.from_space(FunctionSpace(mesh, "DG", 1), [1.0, 0.5])

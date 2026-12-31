@@ -38,8 +38,6 @@ from tensormesh.space.tables import (embed, embeds, facet_tables, geometry, perm
                                      to_mesh)
 
 DT = torch.float64
-GEO = ("_geo_x", "_geo_FxW", "_geo_normal", "_geo_orientation", "_geo_minus_Jt", "_geo_minus_K",
-       "_geo_minus_det", "_geo_plus_Jt", "_geo_plus_K", "_geo_plus_det")
 
 
 def _close(a, b, tol=1e-12):
@@ -104,7 +102,13 @@ def _mesh(dim, order=1, n=2, seed=0, curved=False):
 
 
 def _cached(tr):
-    return [name for name in GEO if name in tr._buffers]
+    """The geometry a read of ``tr`` is served from: the names in its memo of the tensors it holds now."""
+    return set(tr._cached_geometry())
+
+
+def _kept(tr):
+    """The names of all geometry ``tr`` keeps, of whatever tensors (what a negative check must look at)."""
+    return set(tr._memo.values)
 
 
 # ----------------------------------------------------------------------------
@@ -230,9 +234,9 @@ def test_subset_geometry_and_the_sorted_jacobian(family):
     tr = V.trace(facets, 2)
     pos = torch.tensor([5, 0, 5, 2, 13])
     sub = tr._map_geometry("minus", pos)                  # per-facet tables, the cache is not written
-    assert not _cached(tr)
+    assert not _kept(tr)
     full = tr._map_geometry("minus")
-    assert "_geo_minus_det" in tr._buffers
+    assert "minus" in _cached(tr)
     for a, b in zip(sub, full):
         _close(a, b[pos], 1e-14)
     for a, b in zip(tr._map_geometry("minus", pos), full):   # now read from the cache
@@ -279,35 +283,34 @@ def test_cache_sharing_and_inference_mode():
     # mesh frame: the facet frame reuses (and caches) the minus-side map geometry
     dg = FunctionSpace(mesh, "DG", 0).trace(ent.interior_facets, 2)
     dg.FxW
-    assert {"_geo_FxW", "_geo_normal", "_geo_orientation", "_geo_minus_det"} <= set(_cached(dg))
-    assert "_geo_x" not in dg._buffers and "_geo_plus_det" not in dg._buffers
+    assert _cached(dg) == {"frame", "minus"}
+    assert "x" not in _kept(dg) and "plus" not in _kept(dg)
     dg.value(u, "plus")                                  # identity: values need no geometry
-    assert "_geo_plus_det" not in dg._buffers
+    assert "plus" not in _kept(dg)
     dg.grad(u, "plus")
-    assert "_geo_plus_det" in dg._buffers
+    assert "plus" in _cached(dg)
     # sorted frame: the frame is derived from J̃, the geometry that maps the values
     V = FunctionSpace(mesh, "RT", 1)
     rt = V.trace(ent.interior_facets, 2)
     w = torch.randn(V.n_dofs, dtype=DT, generator=torch.Generator().manual_seed(11))
     rt.basis("minus", torch.tensor([1, 0]))
-    assert not _cached(rt)                               # a subset never writes the cache
+    assert not _kept(rt)                                 # a subset never writes the cache
     rt.normal
-    assert set(_cached(rt)) == {"_geo_FxW", "_geo_normal", "_geo_orientation", "_geo_minus_Jt",
-                                "_geo_minus_K", "_geo_minus_det"}
+    assert _cached(rt) == {"frame", "minus"}             # the frame and the map, each kept whole
     calls = []
     jacobians = rt._jacobians
     rt._jacobians = lambda *args: calls.append(args) or jacobians(*args)
     rt.value(w, "minus"), rt.FxW, rt.div(w, "minus")
     assert not calls                                     # one Jacobian pass served the frame and the map
     rt.update_points(mesh.points.clone())
-    assert not _cached(rt)
+    assert not _kept(rt)
     rt.FxW, rt.value(w, "minus")
     assert len(calls) == 1
     del rt._jacobians
     rt.update_points(mesh.points.clone())
     with torch.inference_mode():
         rt.value(w, "plus"), rt.FxW, rt.x, rt.basis("plus")
-        assert not _cached(rt)
+        assert not _kept(rt)
 
 
 @pytest.mark.parametrize("dim", [2, 3])

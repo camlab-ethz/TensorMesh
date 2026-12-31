@@ -435,11 +435,14 @@ def test_contraction_grouping_paths():
 # ----------------------------------------------------------------------------
 # geometry cache, casts and moves
 # ----------------------------------------------------------------------------
-_GEO = ("_geo_Jt", "_geo_K", "_geo_det", "_geo_x", "_geo_JxW")
-
-
 def _cached(ev):
-    return [name for name in _GEO if name in ev._buffers]
+    """The geometry a read of ``ev`` is served from: the names in its memo of the tensors it holds now."""
+    return set(ev._cached_geometry())
+
+
+def _kept(ev):
+    """The names of all geometry ``ev`` keeps, of whatever tensors (what a negative check must look at)."""
+    return set(ev._memo.values)
 
 
 def test_geometry_cache_rules():
@@ -449,28 +452,28 @@ def test_geometry_cache_rules():
     p = mesh.points.clone()
     ev.update_points(p)
     jxw = ev.JxW.clone()
-    assert "_geo_JxW" in ev._buffers and "_geo_det" in ev._buffers
+    assert {"JxW", "map"} <= _cached(ev)
     ev.update_points(p)                              # the same unmodified tensor keeps the cache
-    assert "_geo_JxW" in ev._buffers
+    assert "JxW" in _cached(ev)
     p.mul_(2.0)                                      # an in-place change is noticed on the next read
     _close(ev.JxW, 4 * jxw, 1e-14)
     q = p.clone().requires_grad_()
     ev.update_points(q)
-    assert not _cached(ev)
+    assert not _kept(ev)
     ev.JxW.sum().backward()
-    assert not _cached(ev)                           # nothing cached while the points require grad
+    assert not _kept(ev)                             # nothing cached while the points require grad
     ev.JxW.sum().backward()                          # so a second graph can be built and run
     with torch.no_grad():
         ev.JxW
-    assert "_geo_JxW" in ev._buffers                 # cached again without grad mode
+    assert "JxW" in _cached(ev)                      # cached again without grad mode
     _close(ev.JxW, 4 * jxw, 1e-14)
     # a chunked basis() neither needs nor writes the full geometry
     ev.update_points(p.clone())
-    assert not _cached(ev)
+    assert not _kept(ev)
     part = ev.basis(torch.tensor([3, 0]))
-    assert not _cached(ev)
+    assert not _kept(ev)
     full = ev.basis()
-    assert "_geo_det" in ev._buffers
+    assert "map" in _cached(ev)
     for key in part:
         _close(part[key], full[key][torch.tensor([3, 0])], 1e-15)
     # inference tensors cannot be tracked: nothing is cached, in-place changes are seen
@@ -478,10 +481,10 @@ def test_geometry_cache_rules():
         r = mesh.points.clone()
         ev.update_points(r)
         j0 = ev.JxW.clone()
-        assert not _cached(ev)
+        assert not _kept(ev)
         r.mul_(2.0)
         _close(ev.JxW, 4 * j0, 1e-14)
-    assert not _cached(ev)
+    assert not _kept(ev)
     # a first use under inference mode leaves nothing that autograd cannot use afterwards
     W = FunctionSpace(mesh, "RT", 1)
     ew = W.evaluator(3)
@@ -490,11 +493,11 @@ def test_geometry_cache_rules():
     with torch.inference_mode():
         ew.value(u), ew.div(u), ew.JxW
         W.interpolate(lambda x: x)
-        assert not _cached(ew)
+        assert not _kept(ew)
     ug = u.clone().requires_grad_()
     ((ew.value(ug) ** 2).sum(-1) * ew.JxW).sum().backward()
-    assert ug.grad is not None and _cached(ew)
-    jxw_cached = ew._buffers["_geo_JxW"]
+    assert ug.grad is not None and "JxW" in _cached(ew)
+    jxw_cached = ew._memo.values["JxW"]
     with torch.inference_mode():
         assert ew.JxW is jxw_cached                  # read, not recomputed, under inference mode
     W.interpolate(lambda x: scale * x).sum().backward()
@@ -508,17 +511,17 @@ def test_casts_drop_derived_state(cast):
     ev = V.evaluator(2)
     u = torch.randn(V.n_dofs, dtype=DT, generator=torch.Generator().manual_seed(1))
     ev.value(u), ev.x, ev.JxW
-    assert _cached(ev) and ev._work
+    assert {"x", "JxW", "map"} <= _cached(ev) and ev._work
     mesh.points.mul_(1.5)                            # in place on the held tensor, then a cast
     if cast == "half-then-double":
         ev.float()
         ev.JxW                                       # cached in float32
-        assert _cached(ev)
+        assert "JxW" in _cached(ev)
         ev.double()
     else:
         ev.to({"float": torch.float32, "double": torch.float64, "complex128": torch.complex128,
                "complex64": torch.complex64}[cast])
-    assert not _cached(ev) and not ev._work         # dropped, never converted
+    assert not _kept(ev) and not ev._work            # dropped, never converted
     points = ev.points
     assert not points.is_complex() and points.is_contiguous() and points._base is None
     assert all(not b.is_complex() for b in ev.buffers())
