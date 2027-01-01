@@ -765,8 +765,11 @@ class _PortBase:
                 return
             shift = float((now - marked[1]).abs().max())
         what, remedy = self._stale()
-        raise ValueError(f"the port's facet coordinates changed in place or in a new points tensor after {what} "
-                         f"were computed: a node of its facets moved by {shift:.3e}; {remedy}")
+        held = getattr(self, "_marked_points", None)                   # None in a copy before its first check
+        how = ("in place" if points is held else "in a new points tensor" if held is not None
+               else "in place or in a new points tensor")
+        raise ValueError(f"the port's facet coordinates changed {how} after {what} were computed: a node of its "
+                         f"facets moved by {shift:.3e}; {remedy}")
 
     def __getstate__(self):
         # A copy (copy, deepcopy, pickling) compares the coordinates at its first check: its points tensor starts

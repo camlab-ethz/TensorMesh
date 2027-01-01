@@ -6,7 +6,7 @@ counter of the points tensor its facet assembler holds, the coordinates being co
 counter was read on whatever tensor was held then, so another tensor showing the recorded number passed: a deep
 copy of the port (its points start a version counter of their own) after a change of its points, or other points
 given to its facet assembler; the old quantities were served for moved points. The port now holds the tensor it
-recorded and reads the counter on that one only; for any other tensor the coordinates are compared.
+recorded and uses the counter only for that one; for any other tensor the coordinates are compared.
 
 * Another tensor at the recorded version with moved coordinates: refused; with the same coordinates: accepted,
   and then followed (its in-place changes are seen, those of the tensor it replaced are not).
@@ -51,8 +51,8 @@ def _evaluator(port):
     return port._asm._evaluators[0]
 
 
-def _refused(port):
-    with pytest.raises(ValueError, match="changed.*update_points"):
+def _refused(port, match="changed.*update_points"):
+    with pytest.raises(ValueError, match=match):
         _quantities(port)
 
 
@@ -70,7 +70,7 @@ def test_other_points_at_the_recorded_version_are_compared(kind):
     moved = 2 * held
     assert moved._version == held._version
     _evaluator(port).update_points(moved)
-    _refused(port)
+    _refused(port, "changed in a new points tensor after .*update_points")
 
 
 @pytest.mark.parametrize("kind", KINDS)
