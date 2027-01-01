@@ -143,18 +143,21 @@ class EvaluatorBase(nn.Module):
       dtype given to a call). Under a :mod:`torch.func` transform that wraps
       what it computes they are built with the transforms disabled (they are
       constants of the transform) from plain reference tables, and kept; on a
-      torch without that switch or without the probe of wrapped tensors they
-      are built inside the read, as before, and kept only if they come out
-      plain.
+      torch without that switch or without either probe (of wrapped tensors,
+      of active transforms) they are built inside the read, as before, and
+      kept only if they come out plain.
     * Geometry is cached outside the module state, in one memo labelled with
       the points tensor it was computed from (the tensor itself, compared with
       ``is``), its version counter and the connectivity buffer. A read serves
       the memo only for the tensors the module holds at that moment, and
       otherwise computes from them and releases a memo it cannot serve: points
       that an assignment or :func:`torch.func.functional_call` puts in the
-      buffer get their own geometry, an assignment to ``points`` (or ``del``)
-      releases at once a memo of points no longer held, and no read changes
-      the registered names.
+      buffer get their own geometry, and no read changes the registered names.
+      :meth:`update_points`, an assignment to ``points`` (or ``del``),
+      :meth:`register_buffer`, loads, casts and moves release at once a memo
+      of points no longer held; a direct write to the module's buffer dict,
+      which is how :func:`~torch.func.functional_call` swaps tensors, is by
+      design noticed only at the next geometry read.
       No new geometry is kept while the points require grad with grad mode
       on (every call then builds its own graph, the rule of
       :class:`~tensormesh.Transformation`, #68), checked again once a result
@@ -176,24 +179,23 @@ class EvaluatorBase(nn.Module):
       ``deepcopy``, pickling) and :class:`~torch.nn.DataParallel` replicas
       start without cached geometry. After a call that read geometry of other
       points without grad, the memo keeps those points, if they carry no
-      graph, until the next geometry read, ``update_points``, assignment to
-      ``points``, load or cast.
+      graph, until the next geometry read or one of those replacements.
       Not noticed: changes no version counter records (``points.data``
       edits), in-place changes of returned geometry (a read may return the
       cached tensor itself). Calls and reads must be serialized: one that
       overlaps a call of another thread can see the buffers of that call.
     * For points that carry a graph (a ``grad_fn``) only :meth:`update_points`
-      begins a memo, for the points it is given (the module holds them and
-      their graph anyway; an assignment of other points releases it at
-      once), and a read after an in-place change of them begins it again; a
-      read begins none for other such points, which would hold the points of
-      a call and their graph after the call, nor for points whose graph
-      torch refuses to read (a view made without grad of a base that
-      requires grad, changed in place since). Such points held are therefore
-      computed at every read once their memo is released or dropped (by a
-      call that read geometry of other points or of another connectivity
-      tensor, a load, a cast or a move), and in copies and replicas, until
-      they are given to :meth:`update_points` again
+      begins a memo, for the points the module holds after it (it holds them
+      and their graph anyway; replacing them releases the memo at once), and
+      a read after an in-place change of them begins it again; a read begins
+      none for other such points, which would hold the points of a call and
+      their graph after the call, nor for points whose graph torch refuses to
+      read (a view made without grad of a base that requires grad, changed in
+      place since). Such points held are therefore computed at every read
+      once their memo is released or dropped (by a call that read geometry of
+      other points or of another connectivity tensor, a load, a cast or a
+      move), after a direct assignment (``ev.points = q``), and in copies and
+      replicas, until they are given to :meth:`update_points`
       (``ev.update_points(ev.points)``). A memo that :meth:`update_points`
       begins inside a :func:`~torch.func.functional_call` keeps the points it
       was given after the call, until the next geometry read.
@@ -239,9 +241,9 @@ class EvaluatorBase(nn.Module):
         here on, also after an in-place change of them, while the module
         holds them and until a call reads geometry of other points or of
         another connectivity tensor, or the module is loaded, cast or moved;
-        a copy or a replica holding them computes them at every read. Then
-        call ``update_points`` again with the tensor held
-        (``ev.update_points(ev.points)``) to cache them again.
+        such points assigned directly (``ev.points = q``), or held by a copy
+        or a replica, are computed at every read. Then call ``update_points``
+        with the tensor held (``ev.update_points(ev.points)``) to cache them.
 
         Parameters
         ----------
@@ -409,10 +411,10 @@ class EvaluatorBase(nn.Module):
         """A new memo for ``points``, or ``None`` if nothing may be kept. A memo that this read cannot serve is
         released either way; one of the tensors held now is left while the points require grad, for the reads
         without grad. A read begins no memo for points that carry a graph (a ``grad_fn``): it would hold them,
-        and their graph, after the call that passed them (:meth:`update_points` begins one for the points it
-        is given). The memo begun so, read again after an in-place change of these very points (the same
-        tensor and connectivity, which it holds), is begun again at their new version instead of released.
-        Points whose graph torch refuses to read (:func:`_graph`) get no memo: computed at every read."""
+        and their graph, after the call that passed them; only :meth:`update_points` begins one, for the points
+        it installs (assigned directly, they are computed at every read). That memo, read again after an in-place
+        change of these very points (the same tensor and connectivity, which it holds), is begun again at their
+        new version. Points whose graph torch refuses to read (:func:`_graph`) get no memo: computed at every read."""
         memo = self._memo
         graph = _graph(points)
         again = (graph and memo.given and memo.points is points
