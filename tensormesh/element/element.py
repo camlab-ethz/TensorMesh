@@ -180,10 +180,10 @@ class Element:
     # in float32, measured on a CPU with torch 2.16 for the orders of the mesh types. Higher orders
     # raise ValueError (_check_basis_order); the table is in docs/source/example_gallery/basics.rst.
     _max_basis_order: Dict[torch.dtype, int] = {}
-    # The highest order whose errors were measured for _max_basis_order: the highest order of the
-    # mesh types of the element that its get_basis has (None: not measured). In a precision without
-    # a limit, orders above it are accepted but not known to be accurate, and the advice of
-    # _check_basis_order does not say they are.
+    # The highest order of the survey of errors behind _max_basis_order: the highest order of the
+    # mesh types of the element that its get_basis has (None: not surveyed). In a precision without
+    # a limit, orders above it are accepted but outside the survey, and the advice of
+    # _check_basis_order does not say they are accurate.
     _max_measured_basis_order: Optional[int] = None
 
     @classmethod
@@ -221,7 +221,8 @@ class Element:
                    f"{highest}.")
         advice = f"Use order {highest} or lower"
         if not double:
-            how = "call mesh.double() before building the assembler, or pass dtype=torch.float64"
+            how = ("build the assembler after mesh.double() and call it with float64 points or "
+                   "none, or pass dtype=torch.float64 to get_basis_fns or get_basis_grad_fns")
             highest_double = cls._max_basis_order.get(torch.float64)
             measured = cls._max_measured_basis_order
             if highest_double is not None and order > highest_double:
@@ -232,7 +233,7 @@ class Element:
                 advice += (f", or compute in torch.float64 ({how}), where {cls.__name__} basis "
                            f"functions have no limit")
                 if measured is not None:
-                    advice += f" but were measured only up to order {measured}"
+                    advice += f" but their errors were surveyed only up to order {measured}"
         raise ValueError(f"{message} {advice}.")
 
     @classmethod
@@ -779,7 +780,8 @@ class Element:
         :ref:`basis-order-limits`: ``ValueError`` is raised instead. Up to the highest order
         of the mesh types of the element, the basis functions returned have errors on the
         reference cell, as measured there, within 1e-6 in float64 and 1e-3 in float32. Lines
-        and triangles have no limit in float64, and their higher orders were not measured.
+        and triangles have no limit in float64, and their orders above 10, which no mesh type
+        has, are outside the survey of these errors.
 
         For example, for a linear triangle element (order=1), returns 3 basis functions
         corresponding to the 3 vertices. Each basis function is 1 at one vertex and 0
@@ -1881,7 +1883,7 @@ class Line(Element):
     n_cell   = 0
 
     # no limit in float64: orders 1 to 10, those of the mesh types, are accurate, and higher
-    # orders were not measured (see Element._max_basis_order)
+    # orders are outside the survey of errors (see Element._max_basis_order)
     _max_basis_order = {torch.float32: 6}
     _max_measured_basis_order = 10
 
@@ -1938,7 +1940,7 @@ class Triangle(Element):
     n_cell   = 0
 
     # no limit in float64: orders 1 to 10, those of the mesh types, are accurate, and higher
-    # orders were not measured (see Element._max_basis_order)
+    # orders are outside the survey of errors (see Element._max_basis_order)
     _max_basis_order = {torch.float32: 5}
     _max_measured_basis_order = 10
 

@@ -108,8 +108,9 @@ def test_message():
     assert str(error.value) == (
         "Quadrilateral basis functions of order 4 are not accurate in torch.float32: the highest "
         "accurate order in torch.float32 is 3. Use order 3 or lower, or compute in torch.float64, "
-        "where order 4 is accurate: call mesh.double() before building the assembler, or pass "
-        "dtype=torch.float64.")
+        "where order 4 is accurate: build the assembler after mesh.double() and call it with "
+        "float64 points or none, or pass dtype=torch.float64 to get_basis_fns or "
+        "get_basis_grad_fns.")
     with pytest.raises(ValueError) as error:
         Quadrilateral.get_basis_grad_fns(8, torch.float64)
     assert str(error.value) == (
@@ -253,7 +254,7 @@ def test_arguments_that_give_no_float_dtype_fail_as_before():
 
 
 def test_float64_advice_only_for_measured_orders():
-    # lines and triangles have no float64 limit, but their errors were measured up to order 10:
+    # lines and triangles have no float64 limit, but the survey of their errors stops at order 10:
     # the float32 error says order 10 is accurate in float64, and promises nothing above
     with pytest.raises(ValueError, match="compute in torch.float64, where order 10 is accurate"):
         Line.get_basis_fns(10, torch.float32)
@@ -262,9 +263,10 @@ def test_float64_advice_only_for_measured_orders():
             cls.get_basis_fns(order, torch.float32)
         message = str(error.value)
         assert "is accurate:" not in message
-        assert (f"compute in torch.float64 (call mesh.double() before building the assembler, "
-                f"or pass dtype=torch.float64), where {cls.__name__} basis functions have no "
-                f"limit but were measured only up to order 10.") in message
+        assert (f"compute in torch.float64 (build the assembler after mesh.double() and call it "
+                f"with float64 points or none, or pass dtype=torch.float64 to get_basis_fns or "
+                f"get_basis_grad_fns), where {cls.__name__} basis functions have no limit but "
+                f"their errors were surveyed only up to order 10.") in message
 
 
 # ---------------------------------------------------------------------------
