@@ -52,7 +52,7 @@ def _evaluator(port):
 
 
 def _refused(port):
-    with pytest.raises(ValueError, match="changed in place.*update_points"):
+    with pytest.raises(ValueError, match="changed.*update_points"):
         _quantities(port)
 
 

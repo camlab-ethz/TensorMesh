@@ -747,7 +747,7 @@ class _PortBase:
         those quantities do not. A change of the tensor is seen through its version counter (the coordinates are
         compared for inference tensors, which have none), as by the cached geometry of the evaluators, so a write
         through ``.data`` is not seen; a change that leaves the nodes of the port's facets where they were, as a move
-        of nodes of the volume, is accepted. The counter is read only on the tensor recorded: another tensor in its
+        of nodes of the volume, is accepted. The counter is used only for the tensor recorded: another tensor in its
         place (a load, a cast, a copy of the port) has a counter of its own, which can show the recorded number,
         and its coordinates are compared.
         """
@@ -765,8 +765,8 @@ class _PortBase:
                 return
             shift = float((now - marked[1]).abs().max())
         what, remedy = self._stale()
-        raise ValueError(f"the points of the port were changed in place after {what} were computed: a node of its "
-                         f"facets moved by {shift:.3e}; {remedy}")
+        raise ValueError(f"the port's facet coordinates changed in place or in a new points tensor after {what} "
+                         f"were computed: a node of its facets moved by {shift:.3e}; {remedy}")
 
     def __getstate__(self):
         # A copy (copy, deepcopy, pickling) compares the coordinates at its first check: its points tensor starts
