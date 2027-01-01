@@ -273,9 +273,10 @@ class EvaluatorBase(nn.Module):
             points = points.contiguous()
         unchanged = points is held and self._current(self._memo)
         nn.Module.register_buffer(self, "points", points)           # not the override: the memo is handled here
-        if not unchanged:
+        points = self._buffers["points"]              # what was installed (a registration hook may replace it)
+        if not (unchanged and points is held):
             self._drop_geometry()
-            if _graph(points):                        # held, with their graph: a memo of theirs holds nothing more
+            if _graph(points):       # never raises; held, with their graph: a memo of theirs holds nothing more
                 self._begin(points, given=True)
 
     def __setattr__(self, name: str, value) -> None:

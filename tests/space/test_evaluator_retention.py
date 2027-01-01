@@ -8,9 +8,10 @@ as before (the build counts assume the switch). Either way the values are those 
 outside any transform, and casts and moves rebuild them. A read begins no memo for points that
 carry a graph (a ``grad_fn``), nor for points whose graph torch refuses to read: a call that gives
 them, without grad, leaves neither them nor their graph behind; ``update_points`` begins one for
-the points it is given, which are cached, also after an in-place change of them, until an
-assignment replaces them (which frees them at once), a call reads geometry of other points or of
-another connectivity, or the module is loaded or moved; a leaf is still cached. Nothing dual is
+the points it installs (those a registration hook gives it), which are cached, also after an
+in-place change of them, until an assignment, a deletion or a registration replaces them (which
+frees them at once), a call reads geometry of other points or of another connectivity, or the module
+is loaded or moved; a leaf is still cached. Nothing dual is
 kept where inference mode or a transform hides the tangent. ``update_points`` with the points
 held keeps the geometry of the tensors held and drops a memo of another connectivity that a call
 left.
@@ -25,6 +26,7 @@ import pytest
 import torch
 from torch import nn
 from torch.autograd import forward_ad as fwAD
+from torch.nn.modules.module import register_module_buffer_registration_hook
 
 import tensormesh.space.evaluate as evaluate_module
 import tensormesh.space.trace as trace_module
@@ -526,6 +528,36 @@ def test_points_given_to_update_points_and_replaced_are_not_held(how, before, ki
     if how == "deletion":
         obj.update_points(own)
     assert _sums(obj) == pytest.approx(_exact(kind)), "its own points"
+
+
+# catches: update_points labelling the points it was given rather than those a buffer registration
+# hook installed instead, which kept the points given and their graph alive until the next geometry
+# read -- with a hook that installs a detached copy, nothing of the points given is alive once the
+# caller drops them and the reads give the geometry of the copy; with a hook that installs other
+# points with a graph, the memo is begun for those and serves the reads without grad.
+@pytest.mark.parametrize("installs", ["a-detached-copy", "other-points-with-a-graph"])
+@pytest.mark.parametrize("kind", KINDS)
+def test_update_points_caches_what_a_registration_hook_installs(installs, kind):
+    obj = _square(kind)
+    q, leaf, refs = _points_with_a_graph(obj.points, 2.0)
+    other = _points_with_a_graph(obj.points, 3.0)[0] if installs != "a-detached-copy" else None
+
+    def hook(module, name, tensor):
+        if module is obj and name == "points":
+            return tensor.detach().clone() if other is None else other
+
+    with register_module_buffer_registration_hook(hook):
+        obj.update_points(q)
+    held = obj.points
+    assert held is not q and (other is None or held is other), "control: the hook installed other points"
+    del q, leaf
+    assert _alive(refs) == 0, "the points given to update_points, or their graph, are kept"
+    if other is not None:
+        assert obj._memo.points is held and obj._memo.given, "no memo begun for the points installed"
+    with torch.no_grad():
+        assert _sums(obj) == pytest.approx(_exact(kind, 2.0 if other is None else 3.0)), "the points installed"
+        first = _measure(obj)
+        assert _measure(obj) is first, "the reads without grad are not served from the memo"
 
 
 # catches: a release of the memo at the swaps of functional_call, which write the buffer itself --
