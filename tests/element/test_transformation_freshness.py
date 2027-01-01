@@ -4,9 +4,11 @@ The geometry (shape gradients, ``JxW``, facet quantities) is computed on first u
 be served whenever its buffer existed, whatever happened to the points since: after an in-place change of
 ``mesh.points`` (which the assemblers' ``from_mesh`` alias) every assembler kept the old geometry (an area of 1
 instead of 4 after ``points.mul_(2)``), and so did an assignment of other points, ``functional_call``, a load
-of a checkpoint without the geometry, and a copy. The buffers are now labelled with the tensors they are
-computed from (held, compared as objects) and their version counters (inference tensors: a copy of their
-values); the buffer names, and so the keys of ``state_dict()``, are those of v0.3.0 and v0.3.1.
+of a checkpoint without the geometry, and a copy. A buffer is now served only if it is the tensor computed from
+the points and the connectivity held at the read (held, compared as objects) at their version counters
+(inference tensors: at the values of a copy); the buffer names, and so the keys of ``state_dict()``, are those of
+v0.3.0 and v0.3.1. ``test_transformation_swaps.py`` covers buffers put in place by PyTorch, loads with
+``assign=True``, copies and loads after a cast, and points of another precision.
 
 * Stale geometry is not served: in-place changes of the points and of the connectivity, on a single and on a
   mixed-facet element (each quantity), through every assembler that caches (the compiled node assembler
@@ -16,8 +18,8 @@ values); the buffer names, and so the keys of ``state_dict()``, are those of v0.
 * What is kept: unchanged points serve the same buffers without recomputing (also after a cast that changes
   nothing); a cast or a move converts a cache that holds, as before, and recomputes one that does not.
 * Loads (strict and not, ``assign=True``, swap mode), copies (``copy``, ``deepcopy``, pickling) and the keys:
-  the same keys after every read as in earlier versions, the same strict-load outcomes, no new attribute in a
-  pickle, and a pickle of an earlier version whose cache is stale computed again.
+  the same keys after every read as in earlier versions, the same strict-load outcomes, and the state that an
+  earlier version pickled (built here by hand) computed again when its cache is stale.
 """
 import copy
 import pickle
@@ -79,17 +81,6 @@ def _assert_fresh(t, read):
     value, expected = _flat(getattr(t, read)), _fresh(t, read)
     assert torch.allclose(value, expected, rtol=1e-12, atol=1e-12), \
         f"{read}: stale, max error {float((value - expected).abs().max()):.3g}"
-
-
-def _count_shape_grad(monkeypatch, t):
-    original, calls = t.element.eval_shape_grad, []
-
-    def counting(*args, **kwargs):
-        calls.append(1)
-        return original(*args, **kwargs)
-
-    monkeypatch.setattr(t.element, "eval_shape_grad", counting)
-    return calls
 
 
 class Laplace(ElementAssembler):
@@ -182,6 +173,8 @@ def test_assemblers_follow_in_place_changes_of_mesh_points(name):
     assert torch.allclose(_dense(run(asm)), expected, rtol=1e-12, atol=1e-13)
 
 
+# (a rebuild is seen only in the compiled function the assembler keeps: a key that changed at every call would
+# compile again at every call under torch.compile)
 def test_the_compiled_node_assembler_rebuilds_only_when_the_geometry_changes():
     mesh = _square()
     asm = Ones.from_mesh(mesh).compile(mode="disable")
@@ -335,30 +328,37 @@ def test_assemblers_after_a_cast_and_an_in_place_change(name, use, round_trip):
 # ---------------------------------------------------------------------------------------------------------------
 # what is kept
 # ---------------------------------------------------------------------------------------------------------------
-def test_unchanged_points_serve_the_same_buffers(monkeypatch):
+def test_unchanged_points_serve_the_same_buffers():
     t = _triangles()
-    calls = _count_shape_grad(monkeypatch, t)
-    jxw, grad = t.JxW, t.shape_grad
+    jxw, grad, jacobian = t.JxW, t.shape_grad, t.jacobian
     t.update_points(t.points)                                    # the same tensor, unchanged
     t.double(), t.to("cpu"), t.type(DT)                           # casts that change nothing
-    assert t.JxW is jxw and t.shape_grad is grad and t.batch_shape_grad_jxw()[1].data_ptr() == jxw.data_ptr()
-    assert len(calls) == 1
+    assert t.JxW is jxw and t.shape_grad is grad and t.jacobian is jacobian
+    assert t.batch_shape_grad_jxw()[1].data_ptr() == jxw.data_ptr(), "a full request is served a view of the cache"
 
 
-def test_a_cast_converts_a_cache_that_holds_and_recomputes_one_that_does_not(monkeypatch):
-    t = _triangles()
-    calls = _count_shape_grad(monkeypatch, t)
+def _far():
+    """Two triangles of area 1.002 near (1e5, 1e5), float64: in float32 the area is 1.00199997 when converted from
+    the float64 geometry and 1.00390625 when computed from the float32 points."""
+    points = torch.tensor([[0.0, 0.0], [1.004, 0.0], [1.0, 1.0], [0.0, 1.0]], dtype=DT) + 1e5 + 0.003
+    return Transformation(points, torch.tensor([[0, 1, 2], [0, 2, 3]]), "triangle", 2)
+
+
+def test_a_cast_converts_a_cache_that_holds_and_recomputes_one_that_does_not():
+    t = _far()
     jxw = t.JxW
     t.float()
+    built = Transformation(t.points.clone(), t.elements.clone(), "triangle", 2).JxW
+    assert not torch.equal(built, jxw.float()), "control: a float32 build differs from the converted geometry"
     assert t.JxW.dtype == torch.float32 and torch.equal(t.JxW, jxw.float()), "converted, as before"
     t.to(torch.complex128)                                       # the geometry stays real
     assert t.JxW.dtype == DT and torch.equal(t.JxW, jxw.float().double())
-    assert len(calls) == 1
     with torch.no_grad():
-        t.points.mul_(2)                                          # stale before the next cast
+        t.points.sub_(1e5)                                        # stale before the next cast
     t.float()
-    assert float(t.JxW.sum()) == pytest.approx(4.0)
-    assert len(calls) == 2
+    built = Transformation(t.points.clone(), t.elements.clone(), "triangle", 2).JxW
+    assert float(built.sum()) == pytest.approx(1.00390625, rel=1e-6), "control: far from the converted 1.002"
+    assert torch.allclose(t.JxW, built, rtol=1e-6, atol=0)
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="needs a CUDA device")
@@ -488,25 +488,30 @@ def test_copies(copier):
     for read in READS:
         _assert_fresh(other, read)
         _assert_fresh(t, read)
-    if copier == "copy":
-        assert other._buffers is not t._buffers, "a shallow copy computes into a buffer dict of its own"
+    if copier == "copy":                                          # what the shallow copy computes stays its own
         other.update_points(other.points @ MOVE)
         assert torch.equal(t.points, 2 * _square().points)
         _assert_fresh(t, "JxW")
+        _assert_fresh(other, "JxW")
 
 
-# catches: a pickle written by an earlier version holds its cache by name only: when its points had changed in
-# place before it was written, it is computed again here. A pickle written here has no attribute that an earlier
-# version does not know.
-def test_pickles_across_versions():
+# catches: a pickle written by an earlier version serves its buffers by name: when its points had changed in
+# place before it was written, the geometry is computed again here. Earlier versions pickled the module's
+# attributes as nn.Module.__getstate__ gives them; the state is built here by hand from those of this module,
+# without the attributes that this version adds.
+@pytest.mark.parametrize("stale", [True, False])
+def test_the_state_pickled_by_an_earlier_version(stale):
     t = _triangles()
     t.JxW, t.FxW
-    with torch.no_grad():
-        t.points.mul_(2)
-    state = t.__getstate__()
-    assert "_computed_from" not in state and "_fresh" not in state
-    assert set(state["_buffers"]) == set(t._buffers)
-    earlier = Transformation.__new__(Transformation)
-    earlier.__setstate__(state)                                    # as unpickled from an earlier version
-    for read in ("JxW", "FxW"):
-        _assert_fresh(earlier, read)
+    if stale:
+        with torch.no_grad():
+            t.points.mul_(2)
+    state = torch.nn.Module.__getstate__(t)
+    for added in ("_computed_from", "_fresh"):
+        state.pop(added, None)
+    state["_buffers"] = dict(state["_buffers"])
+    earlier = pickle.loads(pickle.dumps((Transformation, state)))
+    module = earlier[0].__new__(earlier[0])
+    module.__setstate__(earlier[1])                               # what unpickling does
+    for read in ("JxW", "FxW", "shape_grad"):
+        _assert_fresh(module, read)
