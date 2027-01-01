@@ -31,7 +31,7 @@ python basis_fn.py
 - `output/linear.png`, `output/triangle.png`, `output/quadrilateral.png`: 1D/2D basis functions
 - `output/<element>/<order>.png`: 3D basis functions
 
-> **Note:** Orders 3--4 may produce warnings about basis function accuracy due to Vandermonde matrix ill-conditioning.
+> **Note:** The script computes in float64, where orders 1--4 are accurate for every element and no accuracy warning is logged. In float32, the default dtype of `get_basis_fns`, quadrilaterals and prisms of order 4 and hexahedra of orders 3 and 4 raise `ValueError`; the limits of every element are listed under "Accurate orders" in [`docs/source/example_gallery/basics.rst`](../../docs/source/example_gallery/basics.rst).
 
 ## `element_gallery.py` — Node Ordering (TensorMesh vs Gmsh/VTK)
 

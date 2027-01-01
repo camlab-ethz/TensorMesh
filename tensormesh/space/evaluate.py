@@ -15,7 +15,8 @@ table row, in both directions.
 **Experimental:** the interface may still change.
 """
 import numbers
-from typing import Dict, List, Optional, Sequence, Tuple
+from types import MappingProxyType
+from typing import Dict, List, Mapping, Optional, Sequence, Tuple
 
 import torch
 import torch.nn as nn
@@ -38,28 +39,67 @@ def _version_counter(tensor: torch.Tensor):
 #: the probes of torch.func: whether a tensor is wrapped by a transform, whether any transform is active
 _WRAPPED = getattr(getattr(torch._C, "_functorch", None), "is_functorch_wrapped_tensor", None)
 _ACTIVE = getattr(torch._C, "_are_functorch_transforms_active", None)
+#: every torch.func transform off for what runs inside: a context manager (torch 2.1 on), or a guard that holds
+#: while the object lives (torch 2.0)
+_DISABLE = getattr(torch._C, "_DisableFuncTorch", None)
+
+
+def _outside_transforms(build):
+    """``build()`` with every :mod:`torch.func` transform disabled: what it makes from plain tensors is plain, as
+    if made before the transforms began. Only for plain inputs: a wrapped one would lose its derivatives."""
+    guard = _DISABLE()
+    if hasattr(guard, "__enter__"):
+        with guard:
+            return build()
+    try:
+        return build()
+    finally:
+        del guard
 
 
 def _keepable(*tensors) -> bool:
     """Whether ``tensors`` may outlive the read that made them: none (``None`` skipped) is wrapped by a
     :mod:`torch.func` transform or a forward-mode dual tensor. Where torch cannot tell wrapped tensors, only
-    while no transform is active; with neither probe, never."""
+    while no transform is active; with neither probe, never. Inference mode and a transform hide the tangent of
+    a dual tensor: while a dual level is open it is looked for with both off (under a transform that this torch
+    cannot disable, nothing is kept)."""
     if _WRAPPED is None:
         if _ACTIVE is None or _ACTIVE():
             return False
     elif any(t is not None and _WRAPPED(t) for t in tensors):
         return False
-    return not any(t is not None and forward_ad.unpack_dual(t).tangent is not None for t in tensors)
+    if getattr(forward_ad, "_current_level", 0) < 0:               # no dual level open: no tensor has a tangent
+        return True
+    if _ACTIVE is None or _ACTIVE():
+        return _DISABLE is not None and _outside_transforms(lambda: _no_tangent(tensors))
+    return _no_tangent(tensors)
+
+
+def _no_tangent(tensors) -> bool:
+    with torch.inference_mode(False):
+        return not any(t is not None and forward_ad.unpack_dual(t).tangent is not None for t in tensors)
+
+
+def _graph(tensor: torch.Tensor) -> Optional[bool]:
+    """Whether ``tensor`` carries a graph (a ``grad_fn``); ``None`` where torch refuses to tell (such as a view
+    made without grad of a base that requires grad, once the base or a view of it was changed in place). Never
+    raises."""
+    try:
+        return tensor.grad_fn is not None
+    except RuntimeError:
+        return None
 
 
 class _Memo:
     """Geometry of one points tensor at one version and one connectivity: the label holds the tensors themselves
-    (compared with ``is``: neither is freed and its address reused meanwhile), never changes; ``values`` only grows."""
+    (compared with ``is``: neither is freed and its address reused meanwhile), never changes; ``values`` only grows.
+    ``given``: begun for points with a graph given to :meth:`~EvaluatorBase.update_points` (or begun again for them
+    after an in-place change)."""
 
-    __slots__ = ("index", "points", "values", "version")
+    __slots__ = ("given", "index", "points", "values", "version")
 
-    def __init__(self, points, version, index):
-        self.points, self.version, self.index, self.values = points, version, index, {}
+    def __init__(self, points, version, index, given=False):
+        self.points, self.version, self.index, self.values, self.given = points, version, index, {}, given
 
 
 #: the memo of an evaluator that has nothing cached: it names no tensor and is never written
@@ -87,15 +127,26 @@ class EvaluatorBase(nn.Module):
     r"""Machinery shared by the evaluators of :mod:`tensormesh.space` (experimental).
 
     A subclass registers its index buffers on the device of ``mesh.points``,
-    names in ``_GEOMETRY_INDEX`` the connectivity buffer its geometry is
-    computed from, implements :meth:`_make_working`, plans its contractions
-    with :meth:`_register_groups` and calls :meth:`update_points` at the end
-    of its constructor.
+    names in ``_GEOMETRY_INDEX`` the connectivity buffer whose identity labels
+    its geometry (the ``elements`` a :class:`SpaceEvaluator` computes it from;
+    the ``facets`` of a :class:`~tensormesh.space.TraceEvaluator`, which
+    computes it from index buffers derived from them), keeps its reference
+    tables in ``_canonical``, implements :meth:`_make_working` from them,
+    plans its contractions with :meth:`_register_groups` and calls
+    :meth:`update_points` at the end of its constructor.
 
     * ``points`` is the only floating-point buffer, and it is always a
       contiguous real tensor. Reference tables are float64 tables cached on
       the space; :meth:`_working` derives copies of them in the current dtype
-      and on the current device, never buffers.
+      and on the current device, never buffers, and keeps one set until a cast
+      or a move of the module (also one that changes nothing, such as
+      ``.to("cpu")`` on the CPU) or a read in another dtype or on another
+      device (also for points of another dtype given to a call). Under a
+      :mod:`torch.func` transform that wraps what it computes they are built
+      with the transforms disabled (they are constants of the transform) from
+      plain reference tables, and kept; on a torch without that switch or
+      without either probe (of wrapped tensors, of active transforms) they are
+      built inside the read, as before, and kept only if they come out plain.
     * Geometry is cached outside the module state, in one memo labelled with
       the points tensor it was computed from (the tensor itself, compared with
       ``is``), its version counter and the connectivity buffer. A read serves
@@ -103,6 +154,12 @@ class EvaluatorBase(nn.Module):
       otherwise computes from them and releases a memo it cannot serve: points
       that an assignment or :func:`torch.func.functional_call` puts in the
       buffer get their own geometry, and no read changes the registered names.
+      :meth:`update_points`, an assignment to ``points`` (or ``del``),
+      :meth:`register_buffer`, loads, casts and moves release at once a memo
+      of points no longer held (an assignment or a registration of the tensor
+      held keeps its memo); a direct write to the module's buffer dict, which
+      is how :func:`~torch.func.functional_call` swaps tensors, is by design
+      noticed only at the next geometry read.
       No new geometry is kept while the points require grad with grad mode
       on (every call then builds its own graph, the rule of
       :class:`~tensormesh.Transformation`, #68), checked again once a result
@@ -110,10 +167,11 @@ class EvaluatorBase(nn.Module):
       for the tensors held, without grad, stays for the reads without grad.
       Nothing is kept for points without a version counter (such as tensors
       created under :func:`torch.inference_mode`, whose in-place changes
-      cannot be tracked), for :mod:`torch.func` and dual tensors, or if the
-      points change during the computation; under
-      :func:`torch.inference_mode` the memo is read but not written. It is
-      dropped by :meth:`update_points` with other points, by
+      cannot be tracked), for :mod:`torch.func` and dual tensors (a tangent
+      that inference mode or a transform hides is looked for with both off),
+      or if the points change during the computation; under
+      :func:`torch.inference_mode` the memo is read but not written. The
+      memo is dropped by :meth:`update_points` with other points, by
       ``load_state_dict`` (also one that raises) and by every cast or move of
       the module (``.float()``, ``.double()``, ``.to(...)``, ``.cuda()``, …),
       which also drops the working tables: derived state is recomputed from
@@ -122,12 +180,28 @@ class EvaluatorBase(nn.Module):
       until ``update_points``, a cast or a move. Copies (``copy``,
       ``deepcopy``, pickling) and :class:`~torch.nn.DataParallel` replicas
       start without cached geometry. After a call that read geometry of other
-      points without grad, the memo keeps them (with any graph behind them)
-      until the next geometry read, ``update_points``, load or cast. Not
-      noticed: changes no version counter records (``points.data`` edits),
-      in-place changes of returned geometry (a read may return the cached
-      tensor itself). Calls and reads must be serialized: one that overlaps a
-      call of another thread can see the buffers of that call.
+      points without grad, the memo keeps those points, if they carry no
+      graph, until the next geometry read or one of those replacements.
+      Not noticed: changes no version counter records (``points.data``
+      edits), in-place changes of returned geometry (a read may return the
+      cached tensor itself). Calls and reads must be serialized: one that
+      overlaps a call of another thread can see the buffers of that call.
+    * For points that carry a graph (a ``grad_fn``) only :meth:`update_points`
+      begins a memo, for the points the module holds after it (it holds them
+      and their graph anyway; replacing them releases the memo at once), and
+      a read after an in-place change of them begins it again; a read begins
+      none for other such points, which would hold the points of a call and
+      their graph after the call, nor for points whose graph torch refuses to
+      read (a view made without grad of a base that requires grad, changed in
+      place since). Such points held are therefore computed at every read
+      after a direct assignment (``ev.points = q`` begins no memo; assigning
+      the tensor held again keeps its memo), once their memo is released or
+      dropped (by a call that read geometry of other points or of another
+      connectivity tensor, a load, a cast or a move), and in copies and
+      replicas, until they are given to :meth:`update_points`
+      (``ev.update_points(ev.points)``). A memo that :meth:`update_points`
+      begins inside a :func:`~torch.func.functional_call` keeps the points it
+      was given after the call, until the next geometry read.
     * Under :func:`torch.inference_mode`, the tensors an evaluator keeps stay
       usable by autograd afterwards: index buffers are built outside inference
       mode, and a copy of the points (contiguous, moved or cast) keeps the
@@ -135,8 +209,13 @@ class EvaluatorBase(nn.Module):
       inference points.
     """
 
-    #: the connectivity buffer the geometry is computed from; its identity is part of the memo's label
+    #: the connectivity buffer whose identity is part of the memo's label (for a trace its facets, from which
+    #: the index buffers its geometry is computed from are derived)
     _GEOMETRY_INDEX: str = ""
+    #: no memo until a read or update_points begins one, no working tables until a read builds them: class
+    #: defaults (replaced, never changed in place) the constructor does not set, which pays for the hooks below
+    _memo: _Memo = _UNBOUND
+    _work: Mapping[Tuple[torch.dtype, torch.device], Dict[str, torch.Tensor]] = MappingProxyType({})
 
     def __init__(self, space, quadrature_order: int):
         super().__init__()
@@ -145,9 +224,7 @@ class EvaluatorBase(nn.Module):
         self.space = space
         self.quadrature_order = int(quadrature_order)
         self._n_points = space.mesh.n_points
-        self._work: Dict[Tuple[torch.dtype, torch.device], Dict[str, torch.Tensor]] = {}
         self._plans: Dict[str, Tuple[str, List[Tuple[int, int, int]], bool]] = {}
-        self._memo = _UNBOUND
         self.register_load_state_dict_post_hook(_drop_after_load)
 
     # ------------------------------------------------------------------ #
@@ -156,12 +233,20 @@ class EvaluatorBase(nn.Module):
     def update_points(self, points: torch.Tensor) -> None:
         r"""New geometry, same topology.
 
-        The cached geometry is dropped unless ``points`` is the tensor already
-        held and has not been modified in place since; an in-place change of
-        the held tensor is also noticed on the next read of the cache.
+        The cached geometry is dropped unless it is that of the tensors held
+        (``points`` is the tensor already held, not modified in place since,
+        and the connectivity is the one held); an in-place change of the held
+        tensor is also noticed on the next read of the cache.
         ``points`` may require grad; it keeps its dtype, which becomes the
         working dtype, and is moved to the device of the evaluator (and made
-        contiguous, which copies a non-contiguous tensor).
+        contiguous, which copies a non-contiguous tensor). Points that carry
+        a graph (a ``grad_fn``) are cached for the reads without grad from
+        here on, also after an in-place change of them, while the module
+        holds them and until a call reads geometry of other points or of
+        another connectivity tensor, or the module is loaded, cast or moved;
+        other such points assigned directly (``ev.points = q``) or held by a
+        copy or a replica are computed at every read. Call ``update_points``
+        with the tensor held (``ev.update_points(ev.points)``) to cache them.
 
         Parameters
         ----------
@@ -191,11 +276,37 @@ class EvaluatorBase(nn.Module):
             if held is not None and points.device != held.device:
                 points = points.to(held.device)
             points = points.contiguous()
-        memo = self._memo
-        unchanged = points is held and memo.points is points and memo.version == _version_counter(points)
-        self.register_buffer("points", points)
-        if not unchanged:
+        unchanged = points is held and self._current(self._memo)
+        self.register_buffer("points", points)        # as every registration (a subclass that overrides it sees it)
+        points = self._buffers["points"]              # what was installed (a registration hook may replace it)
+        if not (unchanged and points is held):
             self._drop_geometry()
+            if _graph(points):       # never raises; held, with their graph: a memo of theirs holds nothing more
+                self._begin(points, given=True)
+
+    def __setattr__(self, name: str, value) -> None:
+        # An assignment to ``points`` releases at once a memo of points no longer held, which would hold them (and
+        # their graph) until the next read. functional_call writes the buffer dict itself: its swaps keep it.
+        nn.Module.__setattr__(self, name, value)
+        if name == "points":
+            self._release_displaced()
+
+    def register_buffer(self, name: str, tensor: Optional[torch.Tensor], persistent: bool = True) -> None:
+        # So does a registration of ``points``. With this override nn.Module.__setattr__ inspects its signature
+        # at every assignment to a buffer (torch 2.5 on), which takes about 5 us more.
+        nn.Module.register_buffer(self, name, tensor, persistent)
+        if name == "points":
+            self._release_displaced()
+
+    def __delattr__(self, name: str) -> None:
+        nn.Module.__delattr__(self, name)
+        if name == "points":
+            self._release_displaced()
+
+    def _release_displaced(self) -> None:
+        memo = self._memo
+        if memo.points is not None and memo.points is not getattr(self, "points", None):
+            self._memo = _UNBOUND
 
     @property
     def dtype(self) -> torch.dtype:
@@ -219,9 +330,9 @@ class EvaluatorBase(nn.Module):
         super()._load_from_state_dict(*args, **kwargs)
 
     def _apply(self, fn, *args, **kwargs):
-        # Derived state is dropped before the cast or move, never converted: it
-        # is recomputed from the cast points on the next use. Other arguments
-        # (recurse, from torch 2.1 on) go to Module._apply as they come.
+        # Derived state is dropped before every cast or move, also one that changes nothing (.to("cpu") on the CPU),
+        # never converted: it is recomputed from the cast points on the next use. Other arguments (recurse, from
+        # torch 2.1 on) go to Module._apply as they come.
         self._drop_geometry()
         self._work = {}
 
@@ -242,14 +353,17 @@ class EvaluatorBase(nn.Module):
                 self._buffers["points"] = points.contiguous()
         return module
 
-    def _replicate_for_data_parallel(self):           # a replica shares no cache container: it starts cold
+    def _replicate_for_data_parallel(self):
+        # A replica shares no cache container: it starts cold (held points with a graph are computed at every
+        # read of it, until replica.update_points(replica.points)).
         replica = super()._replicate_for_data_parallel()
         replica._memo, replica._work = _UNBOUND, {}
         return replica
 
     def __getstate__(self):
         # A copy (copy, deepcopy, pickling) starts without cached geometry and working tables: the
-        # memo is never copied or saved. A shallow copy gets a buffer dict of its own, so
+        # memo is never copied or saved (held points with a graph are computed at every read of the
+        # copy, until copy.update_points(copy.points)). A shallow copy gets a buffer dict of its own, so
         # update_points on it does not reach the original. _points_version lets a version that
         # cached geometry in buffers read the pickle.
         state = super().__getstate__() if "__getstate__" in vars(nn.Module) else self.__dict__.copy()  # torch 2.0
@@ -295,16 +409,38 @@ class EvaluatorBase(nn.Module):
     def _other(self, points: torch.Tensor):
         """A new memo for ``points``, or ``None`` if nothing may be kept. A memo that this read cannot serve is
         released either way; one of the tensors held now is left while the points require grad, for the reads
-        without grad."""
+        without grad. A read begins no memo for points that carry a graph (a ``grad_fn``): it would hold them,
+        and their graph, after the call that passed them; only :meth:`update_points` begins one, for the points
+        it installs (assigned directly, they are computed at every read). That memo, read again after an in-place
+        change of these very points (the same tensor and connectivity, which it holds), is begun again at their
+        new version. Points whose graph torch refuses to read (:func:`_graph`) get no memo: computed at every read."""
+        memo = self._memo
+        graph = _graph(points)
+        again = (graph and memo.given and memo.points is points
+                 and memo.index is self._buffers.get(self._GEOMETRY_INDEX))
         if points.requires_grad and torch.is_grad_enabled():
-            if not self._current(self._memo):
-                self._memo = _UNBOUND
+            if not self._current(memo):
+                if again:
+                    self._begin(points, given=True)
+                else:
+                    self._memo = _UNBOUND
             return None
-        version, index = _version_counter(points), self._buffers.get(self._GEOMETRY_INDEX)
-        if version is None or torch.is_inference_mode_enabled() or not _keepable(points, index):
+        if graph is not False:                        # a graph, or one torch refuses to read
+            if again:
+                return self._begin(points, given=True)
             self._memo = _UNBOUND
             return None
-        memo = self._memo = _Memo(points, version, index)
+        return self._begin(points)
+
+    def _begin(self, points: torch.Tensor, given: bool = False):
+        """A new, empty memo for ``points``, now the evaluator's one memo; ``None``, and no memo, if nothing may be
+        kept for them. ``given``: for points with a graph given to :meth:`update_points`, which the module holds,
+        begun also under inference mode (where nothing is written in it)."""
+        version, index = _version_counter(points), self._buffers.get(self._GEOMETRY_INDEX)
+        if version is None or (torch.is_inference_mode_enabled() and not given) or not _keepable(points, index):
+            self._memo = _UNBOUND
+            return None
+        memo = self._memo = _Memo(points, version, index, given)
         return memo
 
     def _current(self, memo: _Memo) -> bool:
@@ -333,16 +469,28 @@ class EvaluatorBase(nn.Module):
     def _working(self) -> Dict[str, torch.Tensor]:
         """Working copies of the canonical tables in the current dtype and on the current device.
 
-        Tables that a :mod:`torch.func` transform wraps are used, not kept.
+        They are constants of any transform. Under a :mod:`torch.func` transform they are built with the
+        transforms disabled if every canonical table is plain (neither wrapped nor dual, and none requires
+        grad), and so kept as outside it; tables that a transform wraps are used, not kept. One set is kept
+        until a cast or a move (also one that changes nothing) or a read in another dtype or on another device.
         """
         key = (self.points.dtype, self.points.device)
         work = self._work.get(key)
         if work is None:
             with torch.inference_mode(False):        # normal tensors, usable by autograd later
-                work = self._make_working(*key)
+                if _DISABLE is not None and _ACTIVE is not None and _ACTIVE() and self._plain_canonical():
+                    work = _outside_transforms(lambda: self._make_working(*key))
+                else:
+                    work = self._make_working(*key)
             if _keepable(*work.values()):
                 self._work = {key: work}
         return work
+
+    def _plain_canonical(self) -> bool:
+        """Whether every canonical table, the only tensors :meth:`_make_working` reads, is plain: none is
+        wrapped by a transform or dual (as far as torch can tell), and none requires grad."""
+        tables = tuple(self._canonical.values())
+        return not any(t.requires_grad for t in tables) and _keepable(*tables)
 
     def _make_working(self, dtype: torch.dtype, device: torch.device) -> Dict[str, torch.Tensor]:
         raise NotImplementedError
@@ -545,8 +693,14 @@ class SpaceEvaluator(EvaluatorBase):
     ``.float()`` truncates the points buffer: after returning to float64,
     pass the full-precision points again with :meth:`update_points`. Any cast
     or move drops the cached geometry, which is recomputed from the cast
-    points. Casting the module to a complex dtype leaves the geometry real;
-    complex DOF vectors need no cast.
+    points. The replicas of :class:`torch.nn.DataParallel` start without
+    cached geometry and rebuild it, with the working tables, in every
+    forward. In one measurement on two GPUs their forward outputs equalled
+    those of one GPU exactly, the gradients of the points differed from them
+    by up to 1.42e-14, and the rebuild cost about 3 ms more per forward
+    (6.69–7.09 ms, against 3.65–4.27 ms before #150). Casting the module to
+    a complex dtype leaves the geometry real; complex DOF vectors need no
+    cast.
 
     Parameters
     ----------
