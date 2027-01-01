@@ -487,14 +487,16 @@ def test_points_whose_graph_torch_refuses_to_read(how, kind, monkeypatch):
     assert (obj.points is view) == (how != "call"), "the points held"
 
 
-# catches: points with a graph given to update_points and then replaced by an assignment or deleted,
-# which the memo update_points began kept alive with their graph until the next geometry read (also
-# with no read in between), and served to a later call given them, which left them behind -- after
-# the assignment (or the deletion) nothing of theirs is alive once the caller drops them, whatever
-# read them before (nothing, a read with grad, under inference mode or without grad), also after a
-# call without grad given them; the module reads its own points afterwards.
+# catches: points with a graph given to update_points and then replaced by an assignment or a
+# registration (register_buffer), or deleted, which the memo update_points began kept alive with
+# their graph until the next geometry read (also with no read in between), and served to a later call
+# given them, which left them behind -- after the replacement (or the deletion) nothing of theirs is
+# alive once the caller drops them, whatever read them before (nothing, a read with grad, under
+# inference mode or without grad), also after a call without grad given them; the module reads its
+# own points afterwards.
 @pytest.mark.parametrize("before", ["nothing", "grad", "inference", "no_grad"])
-@pytest.mark.parametrize("how", ["assignment", "deletion", "assignment-and-call"])
+@pytest.mark.parametrize("how", ["assignment", "deletion", "registration", "assignment-and-call",
+                                 "registration-and-call"])
 @pytest.mark.parametrize("kind", KINDS)
 def test_points_given_to_update_points_and_replaced_are_not_held(how, before, kind):
     obj = _square(kind)
@@ -511,9 +513,11 @@ def test_points_given_to_update_points_and_replaced_are_not_held(how, before, ki
             assert _sums(obj) == pytest.approx(_exact(kind, 2.0))
     if how == "deletion":
         del obj.points
+    elif how.startswith("registration"):
+        obj.register_buffer("points", own)
     else:
         obj.points = own
-    if how == "assignment-and-call":
+    if how.endswith("-and-call"):
         with torch.no_grad():
             assert torch.func.functional_call(_Call(obj), {"obj.points": q}, (lambda: _sums(obj),)) == \
                 pytest.approx(_exact(kind, 2.0)), "the call"

@@ -15,7 +15,8 @@ table row, in both directions.
 **Experimental:** the interface may still change.
 """
 import numbers
-from typing import Dict, List, Optional, Sequence, Tuple
+from types import MappingProxyType
+from typing import Dict, List, Mapping, Optional, Sequence, Tuple
 
 import torch
 import torch.nn as nn
@@ -206,9 +207,10 @@ class EvaluatorBase(nn.Module):
     #: the connectivity buffer whose identity is part of the memo's label (for a trace its facets, from which
     #: the index buffers its geometry is computed from are derived)
     _GEOMETRY_INDEX: str = ""
-    #: no memo until a read or update_points begins one: a class default, one attribute the constructor does not
-    #: set (which pays for the assignment hook in __setattr__)
+    #: no memo until a read or update_points begins one, no working tables until a read builds them: class
+    #: defaults (replaced, never changed in place) the constructor does not set, which pays for the hooks below
     _memo: _Memo = _UNBOUND
+    _work: Mapping[Tuple[torch.dtype, torch.device], Dict[str, torch.Tensor]] = MappingProxyType({})
 
     def __init__(self, space, quadrature_order: int):
         super().__init__()
@@ -217,7 +219,6 @@ class EvaluatorBase(nn.Module):
         self.space = space
         self.quadrature_order = int(quadrature_order)
         self._n_points = space.mesh.n_points
-        self._work: Dict[Tuple[torch.dtype, torch.device], Dict[str, torch.Tensor]] = {}
         self._plans: Dict[str, Tuple[str, List[Tuple[int, int, int]], bool]] = {}
         self.register_load_state_dict_post_hook(_drop_after_load)
 
@@ -271,16 +272,27 @@ class EvaluatorBase(nn.Module):
                 points = points.to(held.device)
             points = points.contiguous()
         unchanged = points is held and self._current(self._memo)
-        self.register_buffer("points", points)
+        nn.Module.register_buffer(self, "points", points)           # not the override: the memo is handled here
         if not unchanged:
             self._drop_geometry()
             if _graph(points):                        # held, with their graph: a memo of theirs holds nothing more
                 self._begin(points, given=True)
 
     def __setattr__(self, name: str, value) -> None:
-        # An assignment to ``points`` releases at once a memo of points no longer held, which would hold them
-        # (and their graph) until the next read. functional_call writes the buffer itself: its swaps keep it.
-        nn.Module.__setattr__(self, name, value)
+        # An assignment or a registration of ``points`` releases at once a memo of points no longer held, which
+        # would hold them (and their graph) until the next read. functional_call writes the buffer dict itself:
+        # its swaps keep it. A tensor for the points buffer goes to register_buffer as nn.Module.__setattr__
+        # sends it, without inspecting the signature of the override below at every assignment (torch 2.5 on).
+        if name != "points":
+            nn.Module.__setattr__(self, name, value)
+        elif type(value) is torch.Tensor and name in self.__dict__.get("_buffers", ()):
+            self.register_buffer(name, value, name not in self._non_persistent_buffers_set)
+        else:
+            nn.Module.__setattr__(self, name, value)
+            self._release_displaced()
+
+    def register_buffer(self, name: str, tensor: Optional[torch.Tensor], persistent: bool = True) -> None:
+        nn.Module.register_buffer(self, name, tensor, persistent)
         if name == "points":
             self._release_displaced()
 
