@@ -278,17 +278,19 @@ cast to float32 (``assembler.float()``), even at an order that float32
 refuses. Where it reuses these tables, when it is called without
 ``points`` after the cast, on cells near the origin, its results stay
 accurate: on a unit square of quadrilaterals of order 4 they agree with
-float64 up to float32 rounding, and far from the origin they lose
-digits as in the item above. Shape functions built in float32 still
-raise at such an order, so after the cast a call in float32 that needs
-shape functions not built yet raises ``ValueError``: an element, node
-or facet assembler computes its geometry again at every call with
-float32 points, even the points it holds, and from then on also without
-them, and at every call while the points require grad; an assembler
-that has built only part of its tables, as a node assembler at its
-default ``batch_size=1`` or an element assembler called with
-``batch_size=1``, raises even without points. Called with float64
-points after the cast, an assembler works in float64, and a
+float64 up to float32 rounding, and far from the origin they lose digits
+as in the item above. Shape functions built in float32 still raise at
+such an order, so after the cast a call in float32 that needs shape
+functions not built yet raises ``ValueError``. An element, node or facet
+assembler needs them where it computes its geometry again: at every call
+with float32 points, even the points it holds; at every call without
+points while no geometry is cached, as after such a call; and at every
+call while the points require grad and grad mode is enabled, since
+nothing geometric is cached then. An assembler that has built only part
+of its tables, as a node assembler at its default ``batch_size=1`` or an
+element assembler called with ``batch_size=1``, raises even without
+points. Called with float64 points after the cast, an assembler works in
+float64, with tables of float32 accuracy, and a
 ``MixedElementAssembler``, which keeps reference tables of its own,
 accepts the float32 points it holds.
 

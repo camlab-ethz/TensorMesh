@@ -177,17 +177,17 @@ An assembler holds one :class:`~tensormesh.Transformation` per element
 type, built on the mesh's ``points`` tensor itself, not on a copy. The
 geometry (shape gradients, ``JxW``, facet normals and Jacobians) is
 computed at its first use and cached (except while the points require
-grad), and a later call does not look at the points again. So after
-changing the points, say so:
+grad and grad mode is enabled), and a later call does not look at the
+points again. So after changing the points, say so:
 
 - Called with ``points=``, an assembler calls
   :meth:`~tensormesh.Transformation.update_points` with them on every
-  ``Transformation`` it holds. The geometry is computed again, unless
-  ``points`` is the tensor held and torch has counted no in-place edit
-  of it since the last call, so calling again with the same unchanged
-  tensor keeps the cache. ``asm(points=mesh.points)`` thus sees an
-  in-place edit of ``mesh.points``; ``asm()`` does not, once the
-  geometry is cached.
+  ``Transformation`` it holds. The cached geometry is dropped and
+  computed again at its next use, unless ``points`` is the tensor held
+  and torch has counted no in-place edit of it since the last call, so
+  calling again with the same unchanged tensor keeps the cache.
+  ``asm(points=mesh.points)`` thus sees an in-place edit of
+  ``mesh.points``; ``asm()`` does not, once the geometry is cached.
 - Methods that take no points, such as ``NeoHookeanModel.energy(u)``
   and ``update_state`` of the plasticity models, use the points held:
   after changing the points, call ``update_points`` yourself, with
@@ -198,15 +198,17 @@ changing the points, say so:
   ``asm(points=mesh.points.clone())``.
 - A cast or move (``asm.double()``, ``asm.to("cuda")``) converts the
   cached geometry and the reference tables (quadrature points and
-  weights, shape values), and a call without ``points=`` serves them: an
-  assembler cast to a higher precision serves the values of the lower
-  one until its next call with ``points=``, which computes the geometry
-  again in the new dtype and on the new device and builds the tables
-  again. Cast with ``.to(torch.float32)`` or ``.to(torch.float64)``, as
-  the assemblers' own ``type`` does: after ``.half()`` or
-  ``.bfloat16()``, and after ``torch.nn.Module.type`` of a module that
-  holds a ``Transformation``, which converts its connectivity too, the
-  geometry cannot be computed again.
+  weights, shape values), and a call without ``points=`` serves them;
+  the next call with ``points=`` computes the geometry again in the new
+  dtype and on the new device, from the converted tables. The tables are
+  never built again, so an assembler built in float32 and cast to
+  float64, or called with float64 points, keeps reference tables of
+  float32 accuracy: for full float64 accuracy, build it in float64, from
+  a float64 mesh. Cast with ``.to(torch.float32)`` or
+  ``.to(torch.float64)``, as the assemblers' own ``type`` does: after
+  ``.half()`` or ``.bfloat16()``, and after ``torch.nn.Module.type`` of
+  a module that holds a ``Transformation``, which converts its
+  connectivity too, the geometry cannot be computed again.
 - After ``copy.deepcopy``, pickling, or ``load_state_dict`` of a state
   that holds the points, the next call with ``points=`` also computes
   the geometry again, and the assembler keeps its own tables. A default
@@ -218,14 +220,16 @@ changing the points, say so:
   points it loaded; until then one that had been called may serve the
   geometry of its old points.
 - The state dict holds the reference tables and the geometry cached at
-  that moment: right after ``update_points`` the geometry keys are
-  absent until the next read, and after ``update_points`` with points of
-  another dtype the tables are saved in that dtype. A strict load (the
-  default ``strict=True``) therefore needs source and target to have
-  read the same quantities, so that they hold the same buffers, as two
-  assemblers called alike; otherwise it raises ``Unexpected key(s)`` or
-  ``Missing key(s)``. ``load_state_dict(state, strict=False)`` followed
-  by that call always works.
+  that moment. Only updates that drop the geometry remove its keys,
+  which are then absent until the next read; after ``update_points``
+  with points of another dtype the tables are saved in that dtype. A
+  strict load (the default ``strict=True``) therefore needs source and
+  target to have read the same quantities, so that they hold the same
+  buffers, as two assemblers called alike; otherwise it raises
+  ``Unexpected key(s)`` or ``Missing key(s)``. Non-strict loading
+  (``strict=False``) handles missing or unexpected keys if matching
+  tensors have compatible shapes; after it, as after any load, call
+  ``update_points`` or the assembler with ``points=``.
 
 The evaluators of :mod:`tensormesh.space` and :mod:`tensormesh.dg` hold
 no ``Transformation`` and notice changed points themselves.
