@@ -217,20 +217,41 @@ def _same_bits(a, b):
             and torch.equal(a.reshape(-1).view(torch.uint8), b.reshape(-1).view(torch.uint8)))
 
 
+def _assert_close(mine, theirs, rtol):
+    """The same dtype, shape and device, and no entry further from theirs than rtol times the
+    largest magnitude of theirs."""
+    torch.testing.assert_close(mine, theirs, rtol=0, atol=rtol * theirs.abs().max().item())
+
+
 @pytest.mark.parametrize("spelling, dtype", _spelling_params(REAL_SPELLINGS))
 def test_tensor_type_spellings_give_the_same_basis_at_accepted_orders(spelling, dtype):
-    # at the highest accepted (or, without a limit, measured) order a spelling computes exactly
-    # what its dtype does, values and gradients
+    # at the highest accepted (or, without a limit, measured) order a spelling computes what its
+    # dtype does, values and gradients. Each spelling, and the device argument that
+    # get_basis_grad_fns passes on, is an entry of its own in the caches, so each computes the
+    # pseudo-inverse of the Vandermonde matrix again, and its SVD need not round the same way
+    # twice: on CI a gradient that should be 0 came out -4.65e-13 for torch.DoubleTensor and
+    # -5.58e-13 for torch.float64 (Tetrahedron, order 4). The nodes and the exponents, elementwise
+    # arithmetic on the same input, are compared bit for bit, and the rest within 100 times the
+    # errors of the dtype's own table (_errors, at least 100 eps), which grow with the order: the
+    # pseudo-inverse of the Vandermonde matrix changed in its last bits, or with its rows and
+    # columns permuted, moved the tables by up to 50 times these errors, and a float32 table
+    # passed off as float64 (built in float32 or rounded through it) is off by more than 2000
+    # times them.
     dtype = dtype or torch.get_default_dtype()
     for cls in (Line, Triangle, Quadrilateral, Tetrahedron, Hexahedron, Prism):
         order = LIMITS[cls][dtype] or max(ORDERS[cls])
-        nodes = cls.get_basis(order, dtype, CPU)[:4]
+        basis = cls.get_basis(order, dtype, CPU)
+        assert _same_bits(cls.get_basis(order, spelling, CPU), basis)
+        nodes = basis[:4]
+        rtol = 100 * max(*_errors(cls, order, dtype), 100 * torch.finfo(dtype).eps)
         for method in (cls.get_basis_fns, cls.get_basis_grad_fns):       # values and gradients
             mine, theirs = method(order, spelling), method(order, dtype)
-            assert _same_bits(mine.map(nodes), theirs.map(nodes))
-            # the same polynomials: every buffer (coefficients and exponents) bit for bit
+            _assert_close(mine.map(nodes), theirs.map(nodes), rtol)
+            # the same polynomials: the exponents bit for bit, the coefficients within rtol
             a, b = mine.state_dict(), theirs.state_dict()
-            assert a.keys() == b.keys() and all(_same_bits(a[k], b[k]) for k in a)
+            assert a.keys() == b.keys() == {"_coef", "_exp"}
+            assert _same_bits(a["_exp"], b["_exp"])
+            _assert_close(a["_coef"], b["_coef"], rtol)
 
 
 def test_complex_type_names_still_build_orders_1_and_2():
