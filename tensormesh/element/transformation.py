@@ -1,7 +1,6 @@
 import torch
 import torch.nn as nn
-from types import MappingProxyType
-from typing import Mapping, Optional, Tuple, Type, Union
+from typing import Optional, Tuple, Type, Union
 from .types import Tensorx1, Tensorx2, Tensorx3, Tensorx4
 from .element import Element, small_inverse
 from .element_type import element_type2element, element_type2order
@@ -14,39 +13,6 @@ def _version_counter(tensor: torch.Tensor) -> Optional[int]:
         return tensor._version
     except RuntimeError:
         return None
-
-
-#: the probes of torch.func: whether a tensor is wrapped by a transform, whether any transform is active
-_WRAPPED = getattr(getattr(torch._C, "_functorch", None), "is_functorch_wrapped_tensor", None)
-_ACTIVE = getattr(torch._C, "_are_functorch_transforms_active", None)
-
-
-def _wrapped(tensor: torch.Tensor) -> bool:
-    """Whether ``tensor`` is wrapped by a :mod:`torch.func` transform (on a
-    torch without the probe: whether any transform is active)."""
-    return _WRAPPED(tensor) if _WRAPPED is not None else (_ACTIVE is not None and _ACTIVE())
-
-
-def _mark(tensor: torch.Tensor):
-    """What tells later whether ``tensor`` still has its values of now: its
-    version counter; for an inference tensor, which has none, a copy of the
-    values; ``None`` (it never tells) for a tensor wrapped by a
-    :mod:`torch.func` transform, whose in-place changes need not move its
-    counter (under ``vmap``)."""
-    if _wrapped(tensor):
-        return None
-    version = _version_counter(tensor)
-    return tensor.detach().clone() if version is None else version
-
-
-def _unchanged(tensor: torch.Tensor, mark) -> bool:
-    """Whether ``tensor`` has the values it had when ``mark`` was taken from it."""
-    if isinstance(mark, int):
-        return _version_counter(tensor) == mark
-    try:
-        return mark is not None and torch.equal(tensor, mark)
-    except (RuntimeError, NotImplementedError):   # no comparison on this device (meta)
-        return False
 
 
 class Transformation(nn.Module):
@@ -63,44 +29,6 @@ class Transformation(nn.Module):
     the coordinates change. While the points require grad (and grad mode is
     on) nothing geometric is cached, so every call builds its own autograd
     graph.
-
-    A cached quantity is served only if it is the very tensor computed from
-    the points and connectivity held now: the same tensors (held, so compared
-    as objects), not changed in place since (by their version counters). An
-    inference tensor has none, so each cache hit compares every such input by
-    value with a copy of it: build the points and the connectivity outside
-    ``torch.inference_mode`` to avoid that cost. Otherwise the geometry is
-    computed again on its next use, under the same buffer names (so the keys
-    of ``state_dict()`` stay those of earlier versions): after an in-place
-    change, after another tensor is put in the place of the points, of the
-    connectivity or of a cached buffer (by an assignment or
-    :func:`torch.func.functional_call`), and after a load
-    (``load_state_dict``, whatever ``strict`` and ``assign``: loaded geometry
-    is never served). The parts of one result (the triangular and the
-    quadrilateral facets of a prism) are computed before either is kept, and
-    served only together. A copy (``copy``, ``deepcopy``, pickling) serves
-    what the original would have served at that moment; a cast or a move
-    (``.to()``, ``.double()``, ...) converts it. The quadrature and the
-    reference shape values are built again for points of another precision
-    or device (put in place by a load or a call).
-
-    Against earlier versions, which served whatever the buffers held, this
-    changes two working cases. A module cast after its geometry was computed
-    and then loaded builds the geometry again in the cast precision: in
-    single precision the results are those of a single-precision build, and
-    in half precision the build raises (no inverse in low precision); load
-    in the precision the geometry was built in, read the geometry once (an
-    assembly does), then cast. For points wrapped by a :mod:`torch.func`
-    transform (whose in-place changes under ``vmap`` leave the version
-    counter as it was) the geometry is computed on every use and geometry
-    buffers given with them are not served; so ``vmap`` of
-    ``functional_call`` over the stacked state of several modules
-    (``torch.func.stack_module_state``) computes the geometry inside
-    ``vmap``, where the singularity check of the inverse Jacobian (shape
-    gradients, ``JxW``, normals) fails as data-dependent control flow: loop
-    over the modules or the points for that geometry. A geometry result
-    registered inside a transform, or while the points require grad, can
-    keep its graph (and what the graph holds) until it is replaced.
 
     Examples
     --------
@@ -194,13 +122,6 @@ class Transformation(nn.Module):
         "_jxf", "_jxf_tri", "_jxf_quad",
     )
 
-    # What the cached geometry is computed from: ``(points, mark, elements, mark)`` (see _label), or None; and the
-    # geometry buffers computed from it, name -> tensor, each served while it is the buffer of its name (see
-    # _is_cached). Neither is a buffer, so neither is saved; the defaults also serve modules pickled by earlier
-    # versions, which compute their geometry again. ``_fresh`` is replaced, never changed in place.
-    _computed_from: Optional[tuple] = None
-    _fresh: Mapping[str, torch.Tensor] = MappingProxyType({})
-
     def __init__(self, 
                  points:torch.Tensor,
                  elements:torch.Tensor,
@@ -273,150 +194,17 @@ class Transformation(nn.Module):
         if not unchanged:
             for name in self._GEOMETRY_BUFFERS:
                 self._buffers.pop(name, None)
-            self._computed_from, self._fresh = self._label(*self._held()), {}
             # lets holders of geometry tensors (e.g. compiled assembly) notice
             self._geometry_version = getattr(self, "_geometry_version", -1) + 1
 
-    def _is_cached(self, *names:str)->bool:
-        """Whether the geometry buffers ``names`` (all the parts of one result)
-        may be served from the cache.
+    def _is_cached(self, name:str)->bool:
+        """Whether the geometry buffer ``name`` may be served from the cache.
 
-        Each must be the very tensor computed from the points and connectivity
-        held now, not changed since (see :meth:`_follow`): another tensor in
-        its place (put there by ``functional_call``, a load or an assignment)
-        is computed again, with the other parts. None is served while the
-        points require grad with grad mode on: such a buffer belongs to an
-        earlier autograd graph, so it is recomputed (and replaced) on every
-        call.
+        False when it is missing, and also while the points require grad with
+        grad mode on: such a buffer belongs to an earlier autograd graph, so
+        it is recomputed (and replaced) on every call.
         """
-        if not self._fresh:
-            return False
-        points = self._follow()
-        fresh, buffers = self._fresh, self._buffers
-        for name in names:
-            tensor = fresh.get(name)
-            if tensor is None or buffers.get(name) is not tensor:
-                return False
-        return not (torch.is_grad_enabled() and points.requires_grad)
-
-    def _held(self) -> Tuple[torch.Tensor, torch.Tensor]:
-        """The points and the connectivity held now."""
-        points, elements = self._buffers.get("points"), self._buffers.get("elements")
-        return (self.points if points is None else points,         # a parameter assigned in their place
-                self.elements if elements is None else elements)
-
-    @staticmethod
-    def _label(points: torch.Tensor, elements: torch.Tensor) -> Optional[tuple]:
-        """``(points, mark, elements, mark)`` (see :func:`_mark`); None for tensors
-        wrapped by a :mod:`torch.func` transform, which are not held."""
-        points_mark, elements_mark = _mark(points), _mark(elements)
-        if points_mark is None or elements_mark is None:
-            return None
-        return points, points_mark, elements, elements_mark
-
-    def _holds(self, points: torch.Tensor, elements: torch.Tensor) -> bool:
-        """Whether the cached geometry is computed from ``points`` and ``elements`` as they are now."""
-        label = self._computed_from
-        return (label is not None and label[0] is points and label[2] is elements
-                and _unchanged(points, label[1]) and _unchanged(elements, label[3]))
-
-    def _follow(self) -> torch.Tensor:
-        """Forget the cached geometry if the points or the connectivity changed
-        since it was computed: other tensors in their place, or the same ones
-        changed in place (or loaded, see :meth:`_load_from_state_dict`). The
-        buffers stay registered (as their names in ``state_dict()``) until
-        computed again. Returns the points held now."""
-        points, elements = self._held()
-        if not self._holds(points, elements):
-            self._computed_from, self._fresh = self._label(points, elements), {}
-            self._geometry_version = getattr(self, "_geometry_version", -1) + 1
-        return points
-
-    def _geometry_key(self) -> int:
-        """A number that changes whenever the geometry may have: for holders of geometry tensors (compiled assembly)."""
-        self._follow()
-        return self._geometry_version
-
-    def _building(self) -> Optional[tuple]:
-        """The label of a result about to be computed: that of the tensors held
-        now (see :meth:`_follow`), taken before the computation so that
-        :meth:`_publish` can tell whether they changed during it."""
-        self._follow()
-        return self._computed_from
-
-    def _publish(self, label: Optional[tuple], **results: torch.Tensor) -> None:
-        """Register the geometry buffers ``results``, all computed before any of
-        them is registered (none is if one of them fails), and cache them if
-        ``label``, taken by :meth:`_building` before their computation, still
-        holds for the tensors held now. Results wrapped by a :mod:`torch.func`
-        transform are registered but not cached."""
-        for name, tensor in results.items():
-            self.register_buffer(name, tensor)
-        if (label is not None and label is self._computed_from and self._holds(*self._held())
-                and not any(map(_wrapped, results.values()))):
-            self._fresh = {**self._fresh, **results}
-
-    def _served(self) -> Tuple[str, ...]:
-        """The geometry buffers a read would serve now (whatever the grad mode):
-        computed from the tensors held now, not changed since, and in place."""
-        fresh = self._fresh
-        if not fresh or not self._holds(*self._held()):
-            return ()
-        buffers = self._buffers
-        return tuple(name for name, tensor in fresh.items() if buffers.get(name) is tensor)
-
-    def _table(self, name: str) -> Optional[torch.Tensor]:
-        """The reference table ``name`` (quadrature, shape values) if it is
-        built for the dtype and the device of the points held now; None if it
-        is missing or built for others (after points of another precision or
-        device were put in place by a load, an assignment or a call), so that
-        it is built again."""
-        table = self._buffers.get(name)
-        if table is None:
-            return None
-        points = self._held()[0]
-        return table if table.dtype == points.dtype and table.device == points.device else None
-
-    def _load_from_state_dict(self, *args, **kwargs):
-        # A load copies into the tensors held, or puts others in their place (``assign``; in swap mode the tensor
-        # stays and its version counter can repeat): nothing loaded or kept is served, the geometry is computed
-        # again on its next use, from the loaded points. Forgotten before the load and after it whatever the load
-        # raises (what a hook or a subclass reads during the load is of a state half loaded). An override, not a
-        # hook: nothing is added to the module state or its pickles.
-        self._computed_from, self._fresh = None, {}
-        try:
-            super()._load_from_state_dict(*args, **kwargs)
-        finally:
-            self._computed_from, self._fresh = None, {}
-
-    def __getstate__(self):
-        # A copy (copy, deepcopy, pickling) holds copies of the tensors, whose version counters are their own: the
-        # label is not copied, but the names of the geometry buffers that this module would serve now (see _served),
-        # and the copy labels its own tensors on arrival (see __setstate__) and serves those buffers. What this
-        # module would compute again (changed points, a buffer of another tensor in place), the copy computes
-        # again too; so does a module pickled by an earlier version, which records nothing. A plain attribute of
-        # the state, not a buffer: state_dict() is unchanged. A shallow copy gets a buffer dict of its own, so
-        # that what it computes does not reach the original.
-        state = super().__getstate__() if "__getstate__" in vars(nn.Module) else self.__dict__.copy()  # torch 2.0
-        state["_buffers"] = type(state["_buffers"])(state["_buffers"])
-        state.pop("_computed_from", None)
-        state.pop("_fresh", None)
-        served = self._served()
-        if served:
-            state["_served_geometry"] = served
-        return state
-
-    def __setstate__(self, state):
-        state = dict(state)
-        served = state.pop("_served_geometry", ())
-        super().__setstate__(state)
-        label = self._label(*self._held()) if served else None
-        if label is not None:
-            buffers = self._buffers
-            self._computed_from = label
-            self._fresh = {name: buffers[name] for name in served if buffers.get(name) is not None}
-        # holders of geometry tensors (compiled assembly) build again, for the tensors of the copy
-        self._geometry_version = getattr(self, "_geometry_version", -1) + 1
+        return name in self._buffers and not (torch.is_grad_enabled() and self.points.requires_grad)
 
     def _volume_geometry(self)->Tuple[torch.Tensor, torch.Tensor]:
         """Shape gradients and ``JxW`` at the volume quadrature points.
@@ -425,14 +213,12 @@ class Transformation(nn.Module):
         together. The Jacobians themselves are not kept: assembly does not
         need them, and :attr:`jacobian` rebuilds them without an inverse.
         """
-        if not self._is_cached("_shape_grad", "_jxw"):
-            label = self._building()
+        if not (self._is_cached("_shape_grad") and self._is_cached("_jxw")):
             w, q = self.quadrature
             shape_grad, jacobian = self.element.eval_shape_grad(
                 self.element_coords, q, self.basis_order, self.quadrature_order)
-            jxw = torch.einsum('q,eq->eq', w, torch.linalg.det(jacobian).abs())
-            self._publish(label, _shape_grad=shape_grad, _jxw=jxw)
-            return shape_grad, jxw
+            self.register_buffer("_shape_grad", shape_grad)
+            self.register_buffer("_jxw", torch.einsum('q,eq->eq', w, torch.linalg.det(jacobian).abs()))
         return self._shape_grad, self._jxw # type:ignore
 
 
@@ -484,19 +270,7 @@ class Transformation(nn.Module):
                 )
                 out = out.real.to(real_dtype)
             return out
-        # The geometry served now is converted with the points and served for the converted tensors (the label
-        # names the tensors before the cast); any other is computed again.
-        points, elements = self._held()
-        served = self._served()
-        module = super()._apply(_real_only, recurse=recurse)
-        if served:
-            now = self._held()
-            label = (self._computed_from if now[0] is points and now[1] is elements else self._label(*now))
-            buffers = self._buffers
-            self._computed_from = label
-            self._fresh = ({name: buffers[name] for name in served if buffers.get(name) is not None}
-                           if label is not None else {})
-        return module
+        return super()._apply(_real_only, recurse=recurse)
     
     @property
     def element_coords(self)->torch.Tensor:
@@ -590,12 +364,11 @@ class Transformation(nn.Module):
             * :math:`N_q` = number of quadrature points
             * :math:`D` = spatial dimension
         """
-        w, q = self._table("_quadrature_w"), self._table("_quadrature_q")
-        if w is None or q is None:
+        if "_quadrature_w" not in self._buffers: # type: ignore
             w, q =  self.element.get_quadrature(self.quadrature_order, self.dtype, self.device) # [n_quadrature], [n_quadrature, dim]
             self.register_buffer("_quadrature_w", w)
             self.register_buffer("_quadrature_q", q)
-        return w, q # type: ignore [n_quadrature], [n_quadrature, dim]
+        return self._quadrature_w, self._quadrature_q # type: ignore [n_quadrature], [n_quadrature, dim]
     
     @property
     def n_quadrature(self)->int:
@@ -631,12 +404,11 @@ class Transformation(nn.Module):
             * :math:`N_q` = number of quadrature points
             * :math:`N_b` = number of basis functions
         """
-        shape_val = self._table("_shape_val")
-        if shape_val is None:
+        if "_shape_val" not in self._buffers: # type: ignore
             _, p      = self.quadrature
             shape_val = self.element.eval_shape_val(p, self.basis_order, self.quadrature_order)
             self.register_buffer("_shape_val", shape_val)
-        return shape_val  # type:ignore [n_quadrature, n_basis]
+        return self._shape_val  # type:ignore [n_quadrature, n_basis]
 
     @property 
     def shape_grad(self)->Tensorx1:
@@ -699,11 +471,9 @@ class Transformation(nn.Module):
             * :math:`D` = spatial dimension
         """
         if not self._is_cached("_jacobian"):
-            label = self._building()
             _, q = self.quadrature
-            jacobian = self.element.eval_cell_jacobian(q, self.element_coords, self.basis_order)
-            self._publish(label, _jacobian=jacobian)
-            return jacobian
+            self.register_buffer("_jacobian", self.element.eval_cell_jacobian(
+                q, self.element_coords, self.basis_order))
         return self._jacobian # type:ignore [n_element, n_quadrature, dim, dim]
     
     @property 
@@ -875,8 +645,7 @@ class Transformation(nn.Module):
         """
 
         if self.element.is_mix_facet:
-            tri_shape_val, quad_shape_val = self._table("_facet_shape_val_tri"), self._table("_facet_shape_val_quad")
-            if tri_shape_val is None or quad_shape_val is None:
+            if "_facet_shape_val_tri" not in self._buffers: # type: ignore
                 tri_m, tri_p, quad_m, quad_p = self.facet_quadrature # type:ignore
                 n_tri_facet, n_quadrature_per_tri_facet, _   = tri_p.shape
                 n_quad_facet, n_quadrature_per_quad_facet, _ = quad_p.shape
@@ -887,20 +656,19 @@ class Transformation(nn.Module):
 
                 self.register_buffer("_facet_shape_val_tri", tri_shape_val)
                 self.register_buffer("_facet_shape_val_quad", quad_shape_val)
-
-            return tri_shape_val, quad_shape_val # type:ignore [n_tri_facet, n_quadrature_per_tri_facet, n_basis], [n_quad_facet, n_quadrature_per_quad_facet, n_basis]
+            
+            return self._facet_shape_val_tri, self._facet_shape_val_quad # type:ignore [n_tri_facet, n_quadrature_per_tri_facet, n_basis], [n_quad_facet, n_quadrature_per_quad_facet, n_basis]
 
         else:
-            shape_val = self._table("_facet_shape_val")
-            if shape_val is None:
+            if "_facet_shape_val" not in self._buffers: # type: ignore
                 _, p = self.facet_quadrature # type:ignore [n_facet, n_quadrature_per_facet], [n_facet, n_quadrature_per_facet, dim]
-                n_facet, n_quadrature_per_facet, dim = p.shape
+                n_facet, n_quadrature_per_facet, dim = p.shape 
                 p = p.reshape(-1, dim)
                 shape_val = self.element.eval_shape_val(p, self.basis_order, self.quadrature_order)
                 shape_val = shape_val.reshape(n_facet, n_quadrature_per_facet, self.n_basis)
                 self.register_buffer("_facet_shape_val", shape_val)
 
-            return shape_val # type:ignore [n_facet, n_quadrature_per_facet, n_basis]
+            return self._facet_shape_val # type:ignore [n_facet, n_quadrature_per_facet, n_basis]
               
     @property 
     def facet_shape_grad(self)->Union[Tensorx1, Tensorx2]:
@@ -962,8 +730,8 @@ class Transformation(nn.Module):
         """
         if self.element.is_mix_facet:
 
-            if not self._is_cached("_facet_shape_grad_tri", "_facet_shape_grad_quad"):
-                label = self._building()
+            if not self._is_cached("_facet_shape_grad_tri"):
+
                 tri_m, tri_q, quad_m, quad_q = self.facet_quadrature # type:ignore
                 n_tri_facet, n_quadrature_per_tri_facet, _   = tri_q.shape
                 n_quad_facet, n_quadrature_per_quad_facet, _ = quad_q.shape
@@ -982,17 +750,16 @@ class Transformation(nn.Module):
                     self.n_elements, n_quad_facet, n_quadrature_per_quad_facet, self.n_basis, self.element.dim)
 
 
-                self._publish(label, _facet_shape_grad_tri=tri_shape_grad, _facet_shape_grad_quad=quad_shape_grad,
-                              _facet_cell_jacobian_tri=tri_cell_jacobian,
-                              _facet_cell_jacobian_quad=quad_cell_jacobian)
-                return tri_shape_grad, quad_shape_grad
+                self.register_buffer("_facet_shape_grad_tri", tri_shape_grad)
+                self.register_buffer("_facet_shape_grad_quad", quad_shape_grad)
+                self.register_buffer("_facet_cell_jacobian_tri", tri_cell_jacobian)
+                self.register_buffer("_facet_cell_jacobian_quad", quad_cell_jacobian)
 
             return self._facet_shape_grad_tri, self._facet_shape_grad_quad # type:ignore [n_tri_facet, n_quadrature_per_tri_facet, n_basis, dim], [n_quad_facet, n_quadrature_per_quad_facet, n_basis, dim]
-
+        
         else:
 
             if not self._is_cached("_facet_shape_grad"):
-                label = self._building()
                 w, q = self.facet_quadrature # type:ignore [n_facet, n_quadrature_per_facet], [n_facet, n_quadrature_per_facet, dim]
                 n_facet, n_quadrature_per_facet, _ = q.shape
                 
@@ -1004,8 +771,8 @@ class Transformation(nn.Module):
                 shape_grad    = shape_grad.reshape(
                     self.n_elements, n_facet, n_quadrature_per_facet, self.n_basis, self.element.dim)
                 
-                self._publish(label, _facet_shape_grad=shape_grad, _facet_cell_jacobian=cell_jacobian)
-                return shape_grad
+                self.register_buffer("_facet_shape_grad", shape_grad)
+                self.register_buffer("_facet_cell_jacobian", cell_jacobian)
 
             return self._facet_shape_grad # type:ignore
 
@@ -1061,13 +828,13 @@ class Transformation(nn.Module):
 
         if self.element.is_mix_facet:
 
-            if not self._is_cached("_facet_jacobian_tri", "_facet_jacobian_quad"):
-                label = self._building()
+            if not self._is_cached("_facet_jacobian_tri"):
+
                 tri_facet_jacobian, quad_facet_jacobian = self.element.eval_facet_jacobian(
                     self.element_coords, self.basis_order, self.quadrature_order)
-
-                self._publish(label, _facet_jacobian_tri=tri_facet_jacobian, _facet_jacobian_quad=quad_facet_jacobian)
-                return tri_facet_jacobian, quad_facet_jacobian
+                
+                self.register_buffer("_facet_jacobian_tri", tri_facet_jacobian)
+                self.register_buffer("_facet_jacobian_quad", quad_facet_jacobian)
 
             return self._facet_jacobian_tri, self._facet_jacobian_quad # type:ignore [n_element, n_tri_facet, n_quadrature_per_tri_facet, dim-1, dim], [n_element, n_quad_facet, n_quadrature_per_quad_facet, dim-1, dim]
 
@@ -1075,14 +842,12 @@ class Transformation(nn.Module):
         else:
 
             if not self._is_cached("_facet_jacobian"):
-                label = self._building()
                 facet_jacobian = self.element.eval_facet_jacobian(
                     self.element_coords, self.basis_order, self.quadrature_order)
-
+                
                 assert isinstance(facet_jacobian, torch.Tensor)
-                self._publish(label, _facet_jacobian=facet_jacobian)
-                return facet_jacobian
-
+                self.register_buffer("_facet_jacobian", facet_jacobian) 
+     
             return self._facet_jacobian # type:ignore [n_element, n_facet, n_quadrature_per_facet, dim-1, dim]
     @property 
     def nanson_scale(self)->Union[Tensorx1,Tensorx2]:
@@ -1143,8 +908,7 @@ class Transformation(nn.Module):
       
        
         if self.element.is_mix_facet:
-            if not self._is_cached("_nanson_scale_tri", "_nanson_scale_quad"):
-                label = self._building()
+            if not self._is_cached("_nanson_scale_tri"):
                 tri_w, tri_q, quad_w, quad_q = self.facet_quadrature # type:ignore
 
                 # compute the facet cell jacobian
@@ -1174,15 +938,15 @@ class Transformation(nn.Module):
                 tri_nanson = torch.einsum("efq,efq,fq->efq",tri_nanson , det_tri_j , tri_w)
                 quad_nanson= torch.einsum("efq,efq,fq->efq",quad_nanson, det_quad_j, quad_w)
 
-                self._publish(label, _nanson_scale_tri=tri_nanson, _nanson_scale_quad=quad_nanson)
-                return tri_nanson, quad_nanson
+                self.register_buffer("_nanson_scale_tri", tri_nanson)
+                self.register_buffer("_nanson_scale_quad", quad_nanson)
 
             return self._nanson_scale_tri, self._nanson_scale_quad # type:ignore [n_element, n_tri_facet, n_quadrature_per_tri_facet], [n_element, n_quad_facet, n_quadrature_per_quad_facet]
-
-        else: # single facet shape
+        
+        else: # single facet shape 
 
             if not self._is_cached("_nanson_scale"):
-                label = self._building()
+
                 j = self.element.eval_facet_cell_jacobian(
                         self.element_coords, 
                         self.basis_order, 
@@ -1199,8 +963,7 @@ class Transformation(nn.Module):
 
                 nanson_scale = torch.einsum("efq,efq,fq->efq", nanson_scale, det_j, self.facet_quadrature[0]) # [n_element, n_facet, n_quadrature_per_facet]
 
-                self._publish(label, _nanson_scale=nanson_scale)
-                return nanson_scale
+                self.register_buffer("_nanson_scale", nanson_scale)
 
             return self._nanson_scale # type:ignore [n_element, n_facet, n_quadrature_per_facet]
 
@@ -1243,33 +1006,27 @@ class Transformation(nn.Module):
                 * Triangular facet normals of shape :math:`[N_e, N_{tf}, N_{tq}, D]`
                 * Quadrilateral facet normals of shape :math:`[N_e, N_{qf}, N_{qq}, D]`
         """
+        normals = self.element.get_outwards_facet_normal(self.dtype, self.device) # [n_facet, dim]
+
         def unit_covector(reference_normals, cell_jacobian):
             # the Jacobian is stored as d x_j / d xi_i, so its inverse is J^{-T}
             n = torch.einsum('fi,efqji->efqj', reference_normals, small_inverse(cell_jacobian))
             return n / torch.linalg.norm(n, dim=-1, keepdim=True)
 
         if self.element.is_mix_facet:
-            if not self._is_cached("_facet_normal_tri", "_facet_normal_quad"):
-                label = self._building()
-                normals = self.element.get_outwards_facet_normal(self.dtype, self.device) # [n_facet, dim]
+            if not self._is_cached("_facet_normal_tri"):
                 tri_j, quad_j = self.element.eval_facet_cell_jacobian(
                     self.element_coords, self.basis_order, self.quadrature_order)
                 tri_mask = self.element.get_tri_mask().to(normals.device)
                 quad_mask = self.element.get_quad_mask().to(normals.device)
-                tri_normal = unit_covector(normals[tri_mask], tri_j)
-                quad_normal = unit_covector(normals[quad_mask], quad_j)
-                self._publish(label, _facet_normal_tri=tri_normal, _facet_normal_quad=quad_normal)
-                return tri_normal, quad_normal
+                self.register_buffer("_facet_normal_tri", unit_covector(normals[tri_mask], tri_j))
+                self.register_buffer("_facet_normal_quad", unit_covector(normals[quad_mask], quad_j))
             return self._facet_normal_tri, self._facet_normal_quad # type:ignore [n_element, n_tri_facet, n_quadrature_per_tri_facet, dim], [n_element, n_quad_facet, n_quadrature_per_quad_facet, dim]
         else:
             if not self._is_cached("_facet_normal"):
-                label = self._building()
-                normals = self.element.get_outwards_facet_normal(self.dtype, self.device) # [n_facet, dim]
                 j = self.element.eval_facet_cell_jacobian(
                     self.element_coords, self.basis_order, self.quadrature_order)
-                normal = unit_covector(normals, j)
-                self._publish(label, _facet_normal=normal)
-                return normal
+                self.register_buffer("_facet_normal", unit_covector(normals, j))
             return self._facet_normal # type:ignore [n_element, n_facet, n_quadrature_per_facet, dim]
 
 
@@ -1454,23 +1211,20 @@ class Transformation(nn.Module):
                 * :math:`N_{qq}` = number of quadrature points per quadrilateral facet
         """
         if self.element.is_mix_facet:
-            if not self._is_cached("_jxf_tri", "_jxf_quad"):
-                label = self._building()
+            if not self._is_cached("_jxf_tri"):
                 tri_w, tri_q, quad_w, quad_q = self.facet_quadrature # type:ignore
                 tri_detF, quad_detF = self.detF
                 tri_jxf = torch.einsum('fq,efq->efq', tri_w, tri_detF.abs())
                 quad_jxf= torch.einsum('fq,efq->efq', quad_w, quad_detF.abs())
-                self._publish(label, _jxf_tri=tri_jxf, _jxf_quad=quad_jxf)
-                return tri_jxf, quad_jxf
+                self.register_buffer("_jxf_tri", tri_jxf)
+                self.register_buffer("_jxf_quad", quad_jxf)
             return self._jxf_tri, self._jxf_quad # type:ignore [n_element, n_facet, n_quadrature_per_facet]
         else:
             if not self._is_cached("_jxf"):
-                label = self._building()
                 w, q = self.facet_quadrature # type:ignore
                 detF = self.detF
-                jxf  = torch.einsum('fq,efq->efq', w, detF.abs())
-                self._publish(label, _jxf=jxf)
-                return jxf
+                jxf  = torch.einsum('fq,efq->efq', w, detF.abs()) 
+                self.register_buffer("_jxf", jxf)
             return self._jxf # type:ignore [n_element, n_facet, n_quadrature_per_facet]
     # facet normal
     n = nanson_scale
@@ -1657,7 +1411,7 @@ class Transformation(nn.Module):
         e1 = n_e if element_batch == -1 else min(e0 + element_batch, n_e)
         q1 = n_q if quadrature_batch == -1 else min(q0 + quadrature_batch, n_q)
         full = e0 == 0 and e1 == n_e and q0 == 0 and q1 == n_q
-        if full or self._is_cached("_shape_grad", "_jxw"):
+        if full or (self._is_cached("_shape_grad") and self._is_cached("_jxw")):
             shape_grad, jxw = self._volume_geometry()
             return shape_grad[e0:e1, q0:q1], jxw[e0:e1, q0:q1] # [n_element, n_batch, n_basis, dim], [n_element, n_batch]
         w, q = self.batch_quadrature(q0, q1 - q0)

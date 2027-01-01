@@ -312,7 +312,7 @@ class NodeAssembler(nn.Module):
             point_data_keys = sorted([k for k in point_data.keys() if k != "x"])
             scalar_data_keys = sorted(scalar_data.keys())
             # the compiled function holds this geometry's shape gradients: rebuild when it changes
-            geometry = self.transformation[element_type]._geometry_key()
+            geometry = self.transformation[element_type]._geometry_version
             cache_key = f"call_{element_type}_{tuple(point_data_keys)}_{tuple(scalar_data_keys)}_{geometry}"
             
             if self._compiled_call_fn is None or getattr(self, '_compiled_cache_key', None) != cache_key:
