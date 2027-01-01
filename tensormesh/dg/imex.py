@@ -113,20 +113,23 @@ class ImplicitDiffusion:
     tensor is told from the one it replaced whatever its address in memory),
     an in-place change that the version counter of a tensor records, and a
     change of the contents of an inference tensor, which has no version
-    counter: the object keeps a copy of each and compares it bit for bit on
-    every call (so NaN equals NaN at the same position), which costs a pass
-    over them (build the law's tensors and points outside
-    ``torch.inference_mode`` to avoid it). An inference tensor that cannot
-    be compared so (on the meta device, or of a layout other than strided
-    and sparse) is not compared, and a change of it is not seen. They do not
-    see a write that the version counter does not record: through ``.data``
-    (as :func:`torch.nn.utils.vector_to_parameters` writes), through a NumPy
-    or DLPack view of a tensor, or by a load in PyTorch's swap mode
-    (``torch.__future__.set_swap_module_params_on_conversion(True)``), which
-    can replace the storage of a parameter or buffer without changing its
-    identity or version. After such a write build a new object; after one
-    to the mesh points, give the law new points first
-    (``law.update_points(points.clone())``).
+    counter: the object keeps a copy of the bytes of each and compares them
+    on every call (so NaN equals NaN at the same position), which costs a
+    pass over them (build the law's tensors and points outside
+    ``torch.inference_mode`` to avoid it). An inference tensor on the meta
+    device (it holds no contents) or of a layout other than strided and
+    sparse is not compared, and a change of it is not seen. They do not see
+    a write to a tensor with a version counter that leaves both its identity
+    and its version as they were: through ``.data`` (as
+    :func:`torch.nn.utils.vector_to_parameters` writes), through a NumPy or
+    DLPack view, or by some loads in PyTorch's swap mode
+    (``torch.__future__.set_swap_module_params_on_conversion(True)``), such
+    as a partial ``load_state_dict(..., assign=True)``, which swaps in the
+    storage of the loaded tensor; a load that copies into the tensor or
+    replaces it is seen, and so is a write through a NumPy view to an
+    inference tensor that is compared. After a write that is not seen build
+    a new object; after one to the mesh points, give the law new points
+    first (``law.update_points(points.clone())``).
     The assembled values carry the graph of the assembly
     back to the parameters of the law that require gradients, and one
     backward pass frees it, as for any tensor computed once from
@@ -285,10 +288,10 @@ class ImplicitDiffusion:
         The ids of the state name the objects held since then. The objects are compared too for a copy (``deepcopy``,
         pickling): it holds copies of them, and its state the ids of the originals, which other objects can take once
         the originals are freed. Tensors without a version counter (inference tensors) are compared bit for bit
-        with the copies made at construction, those that can be compared."""
+        with the copies of their bytes made at construction, all but those on the meta device or of another layout."""
         state, objects = _law_state(self.law)
         if (state != self._state or any(map(operator.is_not, objects, self._objects))
-                or self._values and not all(_same_values(objects[i], copy) for i, copy in self._values)):
+                or self._values and not all(_same_values(objects[i], key, kept) for i, key, kept in self._values)):
             raise RuntimeError("ImplicitDiffusion: the law changed since the operator was assembled (its parameters, "
                                "buffers, mesh points, penalty, device or precision); build a new ImplicitDiffusion")
 
@@ -455,45 +458,62 @@ def _law_state(law):
     return tuple(items), tuple(objects)
 
 
+#: the layouts whose contents :func:`_parts` knows
+_COMPARED_LAYOUTS = (torch.strided, torch.sparse_coo, torch.sparse_csr, torch.sparse_csc, torch.sparse_bsr,
+                     torch.sparse_bsc)
+
+
 def _unversioned_copies(objects):
-    """``(index, copy)`` of each tensor of ``objects`` without a version counter (an inference tensor), whose
-    in-place changes show only in its contents, once for a tensor named twice. A tensor that its copy does not
-    equal (one without the comparison, on the meta device or of another layout) is not compared."""
+    """``(index, key, bytes)`` of each tensor of ``objects`` without a version counter (an inference tensor), whose
+    in-place changes show only in its contents, once for a tensor named twice: its :func:`_key` and a copy of the
+    bytes of its parts (a copy of the tensor would not do: one of a ``bool`` tensor can change its bytes). A tensor
+    on the meta device (it holds no contents) or of another layout is not compared; every other one is."""
     copies, seen = [], set()
     for i, value in enumerate(objects):
-        if isinstance(value, torch.Tensor) and _version_counter(value) is None and id(value) not in seen:
+        if (isinstance(value, torch.Tensor) and _version_counter(value) is None and id(value) not in seen
+                and value.device.type != "meta" and value.layout in _COMPARED_LAYOUTS):
             seen.add(id(value))
-            copy = value.detach().clone()
-            if _same_values(value, copy):
-                copies.append((i, copy))
+            copies.append((i, _key(value), tuple(_bytes(part).clone() for part in _parts(value.detach()))))
     return tuple(copies)
 
 
+def _key(tensor):
+    """What the bytes of the parts of ``tensor`` leave out: its layout, device, dtype, shape and quantization scheme."""
+    return (tensor.layout, tensor.device, tensor.dtype, None if tensor.is_nested else tensor.shape,
+            tensor.qscheme() if tensor.is_quantized else None)
+
+
 def _parts(tensor):
-    """The dense tensors that hold the contents of ``tensor``: itself, or the indices and values of a sparse one."""
+    """The dense tensors that hold the contents of ``tensor``: itself, the tensors of a nested one, the integers and
+    the quantization parameters of a quantized one, or the indices and values of a sparse one."""
     layout = tensor.layout
+    if tensor.is_nested:
+        return tensor.unbind()
+    if tensor.is_quantized:
+        if tensor.qscheme() in (torch.per_tensor_affine, torch.per_tensor_symmetric):
+            return (tensor.int_repr(), torch.tensor(tensor.q_scale(), dtype=torch.float64),
+                    torch.tensor(tensor.q_zero_point()))
+        return (tensor.int_repr(), tensor.q_per_channel_scales(), tensor.q_per_channel_zero_points(),
+                torch.tensor(tensor.q_per_channel_axis()))
     if layout == torch.strided:
         return (tensor,)
     if layout == torch.sparse_coo:
         return tensor._indices(), tensor._values()
     if layout in (torch.sparse_csr, torch.sparse_bsr):
         return tensor.crow_indices(), tensor.col_indices(), tensor.values()
-    if layout in (torch.sparse_csc, torch.sparse_bsc):
-        return tensor.ccol_indices(), tensor.row_indices(), tensor.values()
-    raise NotImplementedError(f"no comparison of the layout {layout}")
+    return tensor.ccol_indices(), tensor.row_indices(), tensor.values()       # sparse_csc, sparse_bsc
 
 
-def _same_values(tensor, copy) -> bool:
-    """Whether ``tensor`` still holds what ``copy``, made from it by :func:`_unversioned_copies`, holds: the same
-    shape, and the same bytes in each of its parts, so that NaN equals NaN at the same position."""
-    try:
-        parts, kept = _parts(tensor.detach()), _parts(copy)
-        return (tensor.shape == copy.shape and len(parts) == len(kept)
-                and all(a.dtype == b.dtype and torch.equal(_bytes(a), _bytes(b)) for a, b in zip(parts, kept)))
-    except (RuntimeError, NotImplementedError):     # no comparison on this device (meta) or of this layout
+def _same_values(tensor, key, kept) -> bool:
+    """Whether ``tensor`` still holds what it held when :func:`_unversioned_copies` kept its ``key`` and the bytes
+    ``kept`` of its parts: the same bytes, so that NaN equals NaN at the same position."""
+    if _key(tensor) != key:
         return False
+    parts = _parts(tensor.detach())
+    return len(parts) == len(kept) and all(torch.equal(_bytes(a), b) for a, b in zip(parts, kept))
 
 
 def _bytes(tensor):
-    """The bytes of the elements of ``tensor``, in the order of its elements."""
-    return tensor.resolve_conj().resolve_neg().reshape(-1).contiguous().view(torch.uint8)
+    """The bytes of the elements of ``tensor``, ``[*shape, itemsize]``, as a view whatever its strides and dtype: a
+    view as bytes needs a last stride of 1, which the dimension of size 1 added at the end has."""
+    return tensor.resolve_conj().resolve_neg().unsqueeze(-1).view(torch.uint8)
