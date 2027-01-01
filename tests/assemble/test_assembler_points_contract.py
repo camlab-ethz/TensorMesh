@@ -4,7 +4,8 @@ Called with ``points=``, an assembler calls ``update_points`` on every Transform
 uses the points held as they are. Each test compares the result with a fresh assembler on a fresh mesh of the
 final points: after an in-place edit of ``mesh.points`` (which ``from_mesh`` shares), with a new tensor, and
 after ``update_points`` through ``asm.transformation``. A float32 assembler called with float64 points gives
-what a float64 one gives, and a compiled NodeAssembler follows a cast.
+what a float64 one gives within float32 accuracy (its tables hold float32 values), and a compiled NodeAssembler
+follows a cast.
 """
 
 import math
@@ -227,10 +228,7 @@ def test_a_float32_assembler_called_with_float64_points(holder, where):
     out = call(A, new)
     expected = call(build(_mesh(new, cells)), None)
     assert out.dtype == f64
-    if holder == "Mixed":  # its per-field tables stay those of the float32 mesh, cast
-        assert _rel(out, expected) <= TOLERANCE[f32]
-    else:
-        assert _rel(out, expected) <= TOLERANCE[f64]
+    assert _rel(out, expected) <= TOLERANCE[f32]  # its tables are those of the float32 mesh, converted
 
 
 @pytest.mark.parametrize("start", DTYPES)

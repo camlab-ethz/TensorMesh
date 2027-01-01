@@ -3,9 +3,10 @@ update_points() (the assemblers do it for points=), and a read serves what is ca
 
 Each test compares the module with a fresh one built from clones of its final points and connectivity (same
 dtype and device), over the nine cell and facet quantities. It covers the paths that work under the contract,
-the contract after a cast, a copy or a load and with points of another dtype, when update_points builds the
-reference tables again and when it keeps them, a call that raises and one inside inference mode, and the layout of
-the state dict, which these fixes leave as it was.
+the contract after a cast, a copy or a load and with points of another dtype, the reference tables that
+update_points keeps and converts (so a float32 module cast to float64 keeps tables of float32 accuracy, a documented
+limit), training after another module first read the same rule inside inference mode, and the layout of the state
+dict, which these fixes leave as it was.
 """
 
 import copy
@@ -82,11 +83,11 @@ def _difference(got, ref):
     return worst
 
 
-def assert_fresh(t, element_type):
-    """``t`` gives what a fresh module of its points gives, within the tolerance of their dtype."""
+def assert_fresh(t, element_type, tolerance=None):
+    """``t`` gives what a fresh module of its points gives, within the tolerance of their dtype (or ``tolerance``)."""
     fresh = Transformation(t.points.detach().clone(), t.elements.clone(), element_type, 2)
     worst = _difference(_read(t), _read(fresh))
-    assert worst <= TOLERANCE[t.points.dtype], f"{worst:.2e} off a fresh module"
+    assert worst <= (tolerance or TOLERANCE[t.points.dtype]), f"{worst:.2e} off a fresh module"
 
 
 def _tables(t):
@@ -303,59 +304,43 @@ def test_the_contract_before_and_after_a_cast(element_type, cast):
         getattr(t, cast)()  # a new points tensor, at version 0
     _edit(t, 1.5)  # version 1
     t.update_points(t.points)
-    assert_fresh(t, element_type)
+    assert_fresh(t, element_type, TOLERANCE[f32])  # after .double() its tables hold float32 values
 
 
 @pytest.mark.parametrize("element_type", TYPES)
-def test_a_float32_module_cast_to_float64_rebuilds_its_tables(element_type):
+def test_a_float32_module_cast_to_float64_keeps_its_converted_tables(element_type):
+    """The documented limit: after .double(), update_points keeps the module's own tables, converted from float32
+    and of float32 accuracy, and takes none from the element, which shares the tables it builds between modules."""
     t = _used(element_type, f32)
     t.shape_val, t.facet_shape_val  # every reference table
-    before = _read(t)
+    before, held = _read(t), _tables(t)
     t.double()
     after = _read(t, CACHED)  # until update_points, a read serves the float32 values, converted
     for name in CACHED:
         assert all(torch.equal(a, b.double()) for a, b in zip(after[name], before[name])), name
-    t.update_points(t.points)
-    assert_fresh(t, element_type)
-    weights, _ = element_type2element(element_type).get_quadrature(2, f64)
-    assert torch.equal(t.quadrature[0], weights)
+    converted = _tables(t)
     t.update_points(_moved(t.points))
-    assert_fresh(t, element_type)
+    assert all(a is b for a, b in zip(_tables(t), converted, strict=True))
+    assert all(a.dtype == f64 and torch.equal(a, b.double()) for a, b in zip(converted, held, strict=True))
+    fresh = Transformation(t.points.clone(), t.elements.clone(), element_type, 2)
+    assert not any(a is b for a in _tables(t) for b in _tables(fresh))
+    worst = _difference(_read(t), _read(fresh))
+    assert TOLERANCE[f64] < worst <= TOLERANCE[f32], f"{worst:.2e} off a module built in float64"
 
 
 @pytest.mark.parametrize("module_dtype, points_dtype", [(f64, f32), (f32, f64)])
 @pytest.mark.parametrize("element_type", TYPES)
 def test_update_points_with_points_of_another_dtype(element_type, module_dtype, points_dtype):
-    """Points of a higher precision than the tables: they are built again; of a lower one: converted."""
+    """The tables held are converted to the dtype of the points, as a cast converts them: a float32 module given
+    float64 points keeps tables of float32 accuracy."""
     t = _used(element_type, module_dtype)
     t.shape_val, t.facet_shape_val
     held = _tables(t)
     t.update_points(_moved(t.points).to(points_dtype))
     assert t.dtype == points_dtype
-    assert_fresh(t, element_type)
-    if points_dtype == f64:
-        expected = _tables(Transformation(t.points.clone(), t.elements.clone(), element_type, 2))
-    else:
-        expected = tuple(table.to(points_dtype) for table in held)
+    assert_fresh(t, element_type, TOLERANCE[f32])
+    expected = tuple(table.to(points_dtype) for table in held)
     assert all(a.dtype == points_dtype and torch.equal(a, b) for a, b in zip(_tables(t), expected, strict=True))
-
-
-@pytest.mark.parametrize("between", ["deepcopy", "pickle", "load"])
-@pytest.mark.parametrize("element_type", TYPES)
-def test_a_copy_or_a_load_between_a_cast_to_float64_and_update_points(element_type, between):
-    """After .double() the tables of a float32 module hold float32 values, until update_points builds them again;
-    a copy or a load in between does not change that."""
-    t = _used(element_type, f32)
-    t.shape_val, t.facet_shape_val
-    t.double()
-    if between == "load":
-        t.load_state_dict(_saved(t))
-    else:
-        t = COPIERS[between](t)
-    t.update_points(t.points)
-    fresh = Transformation(t.points.clone(), t.elements.clone(), element_type, 2)
-    assert all(torch.equal(a, b) for a, b in zip(_tables(t), _tables(fresh), strict=True))
-    assert_fresh(t, element_type)
 
 
 @pytest.mark.parametrize("how", ["deepcopy", "pickle", "load", "load with assign"])
@@ -369,9 +354,9 @@ def test_after_a_copy_or_a_load_update_points_keeps_the_tables_held(element_type
         t = COPIERS[how](t)
     else:
         t.load_state_dict(_saved(_used(element_type, f64)), strict=False, assign=how == "load with assign")
-    tables = {name: t._buffers[name] for name in t._REFERENCE_BUFFERS if name in t._buffers}
+    held = _tables(t)
     t.update_points(_moved(t.points))
-    assert all(t._buffers.get(name) is table for name, table in tables.items())
+    assert all(a is b for a, b in zip(_tables(t), held, strict=True))
     assert_fresh(t, element_type)
 
 
@@ -393,7 +378,7 @@ def test_a_load_that_does_not_carry_the_points_keeps_the_cache(state):
 def test_update_points_after_a_cast_to_a_dtype_that_refuses_the_order():
     """Quadrilaterals of order 4 in float64, cast to float32, which refuses that order: reads serve the converted
     cache; update_points keeps the converted tables, and the geometry, computed again in float32, raises at the
-    next read. Cast back, the module works again."""
+    next read. Cast back, the module works again, with its tables of float32 accuracy."""
     t = _used("quad25", f64)
     t.shape_val, t.facet_shape_val
     before = _read(t)
@@ -408,47 +393,32 @@ def test_update_points_after_a_cast_to_a_dtype_that_refuses_the_order():
         t.JxW
     t.double()
     t.update_points(t.points)
-    assert_fresh(t, "quad25")
+    assert_fresh(t, "quad25", TOLERANCE[f32])
 
 
-def test_update_points_leaves_the_module_as_it_was_when_it_raises():
-    """Quadrilaterals of order 4 read in float64 and cast to float16, then float32 points: the tables are built
-    again in float32, which refuses that order. Points, recorded version, cached geometry and tables stay."""
-    t = _used("quad25", f64)
-    t.shape_val, t.facet_shape_val
-    t.half()
-    buffers, attributes = dict(t._buffers), dict(vars(t))
-    with pytest.raises(ValueError, match="not accurate in torch.float32"):
-        t.update_points(t.points.float())
-    assert list(t._buffers) == list(buffers) and all(t._buffers[name] is value for name, value in buffers.items())
-    assert list(vars(t)) == list(attributes) and all(vars(t)[name] is value for name, value in attributes.items())
-    t.update_points(t.points.double())
-    assert_fresh(t, "quad25")
-
-
-@pytest.mark.parametrize("case", ["cast to float64", "float32 points"])
-def test_update_points_in_inference_mode_then_training(case):
-    """update_points inside torch.inference_mode() builds or converts the tables as normal tensors: the element
-    shares the tables it builds between modules, and training saves them for backward."""
-    element_type = "triangle6"
-    t = _used(element_type, f32 if case == "cast to float64" else f64)
-    t.shape_val, t.facet_shape_val
-    if case == "cast to float64":
+@pytest.mark.parametrize("element_type", TYPES)
+def test_training_after_another_module_first_read_the_rule_in_inference_mode(element_type):
+    """A float32 module cast to float64 trains after a float64 module of the same rule was the first to read it
+    inside torch.inference_mode(), which leaves inference tensors in the element's shared cache: the module keeps
+    its own tables, converted outside inference mode."""
+    element = element_type2element(element_type)
+    t = _used(element_type, f32)
+    t.shape_val, t.facet_shape_val  # every reference table
+    element.get_quadrature.cache_clear()  # the other module is the first to read the rule in float64
+    try:
+        with torch.inference_mode():
+            other = Transformation(*_cells(element_type, f64), element_type, 2)
+            other.JxW
+        assert other.quadrature[0].is_inference()
         t.double()
-        points = t.points
-    else:
-        points = _moved(t.points).float()
-    element_type2element(element_type).get_quadrature.cache_clear()  # update_points fills the element's cache
-    with torch.inference_mode():
-        t.update_points(points)
-        t.JxW
-    assert not any(table.is_inference() for table in _tables(t))
-    for module in (t, Transformation(*_cells(element_type, t.dtype), element_type, 2)):
-        new = _moved(module.points).requires_grad_(True)
-        module.update_points(new)
-        value = torch.einsum("ebj,qb->eqj", module.element_coords, module.shape_val).sum() + module.JxW.sum()
+        new = _moved(t.points).requires_grad_(True)
+        t.update_points(new)
+        assert not any(table.is_inference() for table in _tables(t))
+        value = torch.einsum("ebj,qb->eqj", t.element_coords, t.shape_val).sum() + t.JxW.sum()
         (grad,) = torch.autograd.grad(value, new)
         assert torch.isfinite(grad).all()
+    finally:
+        element.get_quadrature.cache_clear()  # no inference tensors for the modules of later tests
 
 
 # --------------------------------------------------------------------------------------------------------------
