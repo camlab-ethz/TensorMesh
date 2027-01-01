@@ -234,24 +234,27 @@ def test_tensor_type_spellings_give_the_same_basis_at_accepted_orders(spelling, 
     # and -5.58e-13 for torch.float64 (Tetrahedron, order 4). So the nodes and the exponents,
     # elementwise arithmetic on the same input, are compared bit for bit, and the rest within
     # rtol, 100 times the errors of the dtype's own table (_errors, at least 100 eps), which grow
-    # with the order. The values at the nodes are also held within 2 * BOUND: two tables within
-    # BOUND of the Kronecker delta, as test_accepted_orders_are_accurate asks, differ there by at
-    # most that, and a table off by more than 3 * BOUND cannot pass. Gradients and coefficients
-    # have no such bound (those of recomputed tables differ by more than 2 * BOUND in most cases
-    # here), so rtol alone holds them. In samples of 300 recomputations per element and dtype
-    # with the Vandermonde matrix changed in its last bits, the tables moved by at most 0.25 of
-    # what is allowed; a float64 table rounded through or built in float32 was off by at least 48
-    # times it, and a float32 table rounded through float16 by 5 times it at Tetrahedron order
-    # 4, scaled by 1.02 by 3 times it.
+    # with the order: the values at every node, the gradients at the first four nodes and the
+    # coefficients of both. The values are also held within 2 * BOUND: two tables within BOUND of
+    # the Kronecker delta, as test_accepted_orders_are_accurate asks, differ by at most that at
+    # any node, so a table off by more than 3 * BOUND at a node cannot pass. Gradients and
+    # coefficients have no such bound (those of recomputed tables differ by more than 2 * BOUND
+    # in most cases here), so rtol alone holds them. With the last bits of the Vandermonde matrix
+    # changed at random, in 300 draws per element and dtype, the tables moved by at most 0.37 of
+    # what is allowed. A float64 table rounded through or built in float32, or with the basis
+    # function of its last node scaled by 1.02, was off by at least 1000 times it; a float32
+    # table rounded through float16 by 5 times it at Tetrahedron order 4, and one with all its
+    # basis functions, or only that of its last node (at Tetrahedron 4 the interior one), scaled
+    # by 1.02 by at least 3 times it.
     dtype = dtype or torch.get_default_dtype()
     for cls in (Line, Triangle, Quadrilateral, Tetrahedron, Hexahedron, Prism):
         order = LIMITS[cls][dtype] or max(ORDERS[cls])
         basis = cls.get_basis(order, dtype, CPU)
         assert _same_bits(cls.get_basis(order, spelling, CPU), basis)
-        nodes = basis[:4]
         rtol = 100 * max(*_errors(cls, order, dtype), 100 * torch.finfo(dtype).eps)
-        for method, cap in ((cls.get_basis_fns, 2 * BOUND[dtype]),           # values
-                            (cls.get_basis_grad_fns, float("inf"))):          # gradients
+        for method, nodes, cap in (
+                (cls.get_basis_fns, basis, 2 * BOUND[dtype]),          # values at every node
+                (cls.get_basis_grad_fns, basis[:4], float("inf"))):    # gradients at four
             mine, theirs = method(order, spelling), method(order, dtype)
             _assert_close(mine.map(nodes), theirs.map(nodes), rtol, cap)
             # the same polynomials: the exponents bit for bit, the coefficients within rtol
