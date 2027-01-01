@@ -12,6 +12,7 @@ the objects its state names, so that no other object takes their addresses meanw
 * The neighbours: in-place changes of a coefficient and of the points, ``load_state_dict`` (copying, and with
   ``assign=True``), casts (one that changes nothing keeps the operator), ``torch.func.functional_call`` with
   another coefficient (refused inside, served again after it), copies (``deepcopy``, pickling: refused, as before).
+* Inference tensors, which have no version counter: compared by value with copies kept since construction.
 """
 import copy
 import gc
@@ -152,3 +153,27 @@ def test_a_copy_is_refused(copier):
     del law, implicit
     gc.collect()
     refused(copied, r)
+
+
+# catches: an inference tensor has no version counter, so an in-place change of it (under inference mode) went
+# unseen: the operator of diffusion 0.1 was served for 0.2 (a relative error of 0.5 in the Jacobian, 0.43 in a stage
+# solve), and that of the points before for doubled x coordinates (0.5 in the mass matrix)
+@pytest.mark.parametrize("change", ["coefficient", "points"])
+def test_in_place_changes_of_inference_tensors_are_seen(change):
+    with torch.inference_mode():
+        coefficient = torch.tensor(0.1, dtype=DT)
+    law, implicit, r = make(coefficient if change == "coefficient" else 0.1)
+    if change == "points":
+        with torch.inference_mode():
+            points = law.evaluator.points.clone()
+        law.update_points(points)
+        implicit = ImplicitDiffusion(law, backend="scipy")
+    target = law.diffusion if change == "coefficient" else law.evaluator.points
+    assert target.is_inference(), "control: an inference tensor, without a version counter"
+    served(implicit, r, law)                                     # unchanged values: served
+    with torch.inference_mode():
+        (target if change == "coefficient" else target[:, 0]).mul_(2)
+    refused(implicit, r)
+    for name in ("jacobian", "mass_matrix"):
+        with pytest.raises(RuntimeError, match="law changed"):
+            getattr(implicit, name)

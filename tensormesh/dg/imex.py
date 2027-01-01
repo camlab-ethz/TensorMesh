@@ -111,7 +111,11 @@ class ImplicitDiffusion:
     for instance). A change is an in-place change of a tensor, or another
     tensor or value in its place: the object keeps those it was built with
     alive, so that a new tensor is told from the one it replaced whatever its
-    address in memory. The assembled values carry the graph of the assembly
+    address in memory. An in-place change shows in the version counter of a
+    tensor; an inference tensor has none, so the object keeps a copy of each
+    and compares the values on every call, which costs a pass over them (build
+    the law's tensors and points outside ``torch.inference_mode`` to avoid
+    it). The assembled values carry the graph of the assembly
     back to the parameters of the law that require gradients, and one
     backward pass frees it, as for any tensor computed once from
     parameters: for a second backward pass through solves of the same
@@ -189,6 +193,7 @@ class ImplicitDiffusion:
         with torch.inference_mode(False):                # normal tensors (with their graph) also under inference mode
             self._assemble()
         self._state, self._objects = _law_state(law)     # after the assembly: with the caches it filled
+        self._values = _unversioned_copies(self._objects)
 
     # ------------------------------------------------------------------ #
     def __call__(self, t, u: torch.Tensor) -> torch.Tensor:
@@ -267,9 +272,11 @@ class ImplicitDiffusion:
 
         The ids of the state name the objects held since then. The objects are compared too for a copy (``deepcopy``,
         pickling): it holds copies of them, and its state the ids of the originals, which other objects can take once
-        the originals are freed."""
+        the originals are freed. Tensors without a version counter (inference tensors) are compared by value with
+        the copies made at construction."""
         state, objects = _law_state(self.law)
-        if state != self._state or any(map(operator.is_not, objects, self._objects)):
+        if (state != self._state or any(map(operator.is_not, objects, self._objects))
+                or self._values and not all(_same_values(objects[i], copy) for i, copy in self._values)):
             raise RuntimeError("ImplicitDiffusion: the law changed since the operator was assembled (its parameters, "
                                "buffers, mesh points, penalty, device or precision); build a new ImplicitDiffusion")
 
@@ -434,3 +441,18 @@ def _law_state(law):
                 stack.append((f"{prefix}{name}.", child))
     items += [(name, identity(getattr(law, name, None))) for name in type(law)._CONSTANTS]
     return tuple(items), tuple(objects)
+
+
+def _unversioned_copies(objects):
+    """``(index, copy)`` of each tensor of ``objects`` without a version counter (an inference tensor), whose
+    in-place changes show only in its values."""
+    return tuple((i, value.detach().clone()) for i, value in enumerate(objects)
+                 if isinstance(value, torch.Tensor) and _version_counter(value) is None)
+
+
+def _same_values(tensor, copy) -> bool:
+    """Whether ``tensor`` still has the values of ``copy``, made from it by :func:`_unversioned_copies`."""
+    try:
+        return torch.equal(tensor, copy)
+    except (RuntimeError, NotImplementedError):     # no comparison on this device (meta)
+        return False
