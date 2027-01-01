@@ -36,9 +36,11 @@ python thermal_topology.py              # a few seconds; --device cuda, --n-iter
 python compliance_topology.py           # cantilever; --device, --vf, --max-iters, --nx, --ny
 ```
 
-`compliance_topology.py` additionally requires `tqdm` (progress bar) and,
-for the ParaView time series, `h5py` (`pip install "tensormesh-fem[vtkhdf]"`).
-`coefficient_identification.py` and `thermal_topology.py` use `matplotlib`.
+`coefficient_identification.py`, `thermal_topology.py` and
+`compliance_topology.py` use `matplotlib` for plots. The last also uses
+`tqdm` for its progress bar. TensorMesh installs both packages by default.
+To write the ParaView time series, install `h5py` with
+`pip install "tensormesh-fem[vtkhdf]"`.
 
 ## Output
 
@@ -50,9 +52,14 @@ One flow measurement cannot identify an arbitrary permeability field.
 The two resistances add to $1/(2k)+1/2$, giving the reference flow
 $Q=2/(1+e^{-\theta})$. The mesh follows the interface, so the constant flux
 and cell means of the pressure are exact up to round-off. `--check` also
-doubles the permeability in just one triangle. It checks the derivative
-there by centered differences and compares $\partial Q/\partial\log k_i$
-with $\int_i |u|^2/k_i$ in every cell.
+checks two layers parallel to the flow. With $k=2$ below $y=1/2$ and
+$k=1$ above, $p=1-x$ and $Q=3/2$.
+
+Finally, the script doubles the permeability in just one triangle of an
+otherwise uniform square. It tests the flux equation with the original
+cell permeabilities, checks the derivative in that triangle by centered
+differences and compares $\partial Q/\partial\log k_i$ with
+$\int_i |u|^2/k_i$ in every cell.
 
 - `coefficient_id_loss.png`, `coefficient_id_fields.png`: optimisation history and true/recovered/error $\kappa$ fields
 - `thermal_topology.png`: density-evolution snapshots and convergence

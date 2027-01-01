@@ -23,6 +23,7 @@ from tensormesh.space import (
 
 FIELDS = [SpaceField("u", "v"), SpaceField("p", "q")]
 MEASURED_FLOW = 4 / 3
+NEWTON_TOL = 1e-12
 
 
 class Darcy(SpaceAssembler):
@@ -91,7 +92,7 @@ def infer(problem, measured):
     for steps in range(6):
         flow = problem.solve(theta * problem.left).flow
         error = flow - measured
-        if abs(error.item()) < 1e-12 or steps == 5:
+        if abs(error.item()) < NEWTON_TOL or steps == 5:
             return theta.exp().item(), flow.item(), steps
         (slope,) = torch.autograd.grad(flow, theta)
         if not math.isfinite(slope.item()) or slope.item() == 0:
@@ -100,7 +101,7 @@ def infer(problem, measured):
 
 
 def check(problem):
-    """Print every comparison, including any that fail."""
+    """Report the comparisons, stopping if a solve or Newton step is invalid."""
     results = []
 
     def report(passed, message):
@@ -115,6 +116,9 @@ def check(problem):
         label = f"{name} = {value:.12g}, absolute error vs {expected:.12g}"
         below(label, abs(value - expected), tol)
 
+    def max_error(name, value, expected):
+        below(name, (value - expected).abs().max().item(), 1e-9)
+
     def balance(label, solution):
         cells = problem.cells
         divergence = (cells.div(solution.u.detach()) * cells.JxW).sum(1)
@@ -128,7 +132,7 @@ def check(problem):
     # The two half-width resistances add. Q = 2 / (1 + exp(-theta))
     # and dQ/dtheta = Q (1 - Q/2). The flux is constant, exactly in RT.
     mesh = problem.volume.mesh
-    x = mesh.points[mesh.elements(), 0].mean(1)
+    x, y = mesh.points[mesh.elements()].mean(1).unbind(-1)
     for k, exact_flow, exact_slope in [(1, 1, 1 / 2), (2, 4 / 3, 4 / 9)]:
         label = "theta=0" if k == 1 else "theta=log(2)"
         theta = torch.tensor(math.log(k), dtype=torch.float64, requires_grad=True)
@@ -140,20 +144,32 @@ def check(problem):
         # Only the mean pressure enters because div v is constant on each triangle.
         # The pressure is linear there, so the mean is its value at the centroid.
         mean = torch.where(x < 0.5, 1 - exact_flow * x / k, exact_flow * (1 - x))
-        below(
-            f"{label} max pressure error",
-            (solution.pressure - mean).abs().max().item(),
-            1e-9,
-        )
+        max_error(f"{label} max pressure error", solution.pressure, mean)
 
     reverse = Problem(reverse=True)
     swapped = reverse.solve(math.log(2) * reverse.left.double())
     close("k=2 swapped pressures Q", swapped.flow.item(), -4 / 3)
 
+    # Parallel layers share p = 1 - x. The flux (k, 0) is tangent to the
+    # interface, so Q = (2 + 1)/2. Each triangle has area 1/16 and
+    # |u|^2/k = k, giving the exact sensitivity to that cell's log k.
+    parallel_k = 1 + (y < 0.5).double()
+    log_k = parallel_k.log().requires_grad_()
+    parallel = problem.solve(log_k)
+    (gradient,) = torch.autograd.grad(parallel.flow, log_k)
+    close("Parallel Q", parallel.flow.item(), 3 / 2)
+    max_error("Parallel max pressure error", parallel.pressure, 1 - x)
+    max_error("Parallel max cell gradient error", gradient, parallel_k / 16)
+    balance("Parallel", parallel)
+
     k, flow, steps = infer(problem, MEASURED_FLOW)
-    report(0 < steps <= 5, f"Newton steps = {steps} (require 1 to 5)")
+    mismatch = abs(flow - MEASURED_FLOW)
+    report(
+        0 < steps <= 5 and mismatch < NEWTON_TOL,
+        f"Newton steps = {steps} (limit 5), final Q = {flow:.12g}, "
+        f"|Q - 4/3| = {mismatch:.3e} (require < {NEWTON_TOL:g})",
+    )
     close("Recovered k", k, 2, 1e-6)
-    close("Final Q", flow, MEASURED_FLOW)
 
     # Break the layer symmetry. Only triangle 0 has k = 2, all others have k = 1.
     log_k = torch.zeros_like(problem.left, dtype=torch.float64)
@@ -178,12 +194,26 @@ def check(problem):
             f"h={h:g} AD = {ad:.12g}, |AD - FD| = {abs(ad - fd):.3e} (require <= {tol:g})",
         )
 
+    # Test the flux equation again with the requested k in each triangle.
+    # The assembled system can have a tiny residual even if it averaged 1/k.
+    cells = problem.cells
+    u = cells.value(solution.u.detach())
+    weights = cells.JxW / log_k.detach().exp()[:, None]
+    lhs = cells.load(
+        value=u * weights[..., None],
+        derivative=-solution.pressure.detach()[:, None] * cells.JxW,
+    )
+    layout = problem.volume.layout
+    free = ~layout.split(problem.condense.dirichlet_mask)["u"]
+    residual = lhs - layout.split(problem.b)["u"]
+    below(
+        "Perturbed max flux equation residual", residual[free].abs().max().item(), 1e-10
+    )
+
     # At unit pressure drop Q = b_free @ z. By symmetry dQ = -z @ dK_free @ z.
     # Only the RT mass term varies. Integrate each cell's contribution independently.
-    cells = problem.cells
-    speed_squared = cells.value(solution.u.detach()).square().sum(-1)
-    energy = (speed_squared * cells.JxW).sum(1) / log_k.detach().exp()
-    below("Max |cell gradient - energy|", (gradient - energy).abs().max().item(), 1e-9)
+    energy = (u.square().sum(-1) * weights).sum(1)
+    max_error("Max |cell gradient - energy|", gradient, energy)
     close("Sum of cell energies vs Q", energy.sum().item(), solution.flow.item())
     close("Sum of cell gradients vs Q", gradient.sum().item(), solution.flow.item())
     return all(results)
@@ -196,12 +226,23 @@ def main(argv=None):
     )
     args = parser.parse_args(argv)
     problem = Problem()
-    if args.check:
-        passed = check(problem)
-    else:
-        k, flow, steps = infer(problem, MEASURED_FLOW)
-        print(f"Recovered k = {k:.12g} from Q = {flow:.12g} in {steps} Newton steps.")
-        passed = abs(flow - MEASURED_FLOW) < 1e-9 and math.isfinite(k)
+    try:
+        if args.check:
+            passed = check(problem)
+        else:
+            k, flow, steps = infer(problem, MEASURED_FLOW)
+            passed = abs(flow - MEASURED_FLOW) < NEWTON_TOL and math.isfinite(k)
+            if passed:
+                print(
+                    f"Recovered k = {k:.12g} from Q = {flow:.12g} in {steps} Newton steps."
+                )
+            else:
+                print(
+                    f"FAIL Newton stopped at k = {k:.12g}, Q = {flow:.12g} after {steps} steps."
+                )
+    except ArithmeticError as error:
+        print("FAIL", error)
+        passed = False
     print("One flow measurement cannot identify an arbitrary permeability field.")
     return 0 if passed else 1
 
