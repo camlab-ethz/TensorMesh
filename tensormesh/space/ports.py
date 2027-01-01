@@ -88,6 +88,7 @@ replaces them for the next frequency of a sweep, with the same
 
 **Experimental:** the interface may still change.
 """
+import copyreg
 import dataclasses
 import inspect
 import math
@@ -727,10 +728,12 @@ class _PortBase:
         return nodes
 
     def _mark_points(self) -> None:
-        """Records the points the port's quantities were just computed at: version counter and node coordinates."""
+        """Records the points the port's quantities were just computed at: the tensor itself (held, so compared as an
+        object), its version counter and the node coordinates."""
         points = self._asm._evaluators[0].points
         with torch.inference_mode(False), torch.no_grad():
             self._marked = (_version_counter(points), points[self._facet_nodes()])
+        self._marked_points = points
 
     def _stale(self) -> Tuple[str, str]:
         """``(what, remedy)`` of the message of :meth:`_check_points`."""
@@ -745,24 +748,38 @@ class _PortBase:
         those quantities do not. A change of the tensor is seen through its version counter (the coordinates are
         compared for inference tensors, which have none), as by the cached geometry of the evaluators, so a write
         through ``.data`` is not seen; a change that leaves the nodes of the port's facets where they were, as a move
-        of nodes of the volume, is accepted.
+        of nodes of the volume, is accepted. The counter is used only for the tensor recorded: another tensor in its
+        place (a load, a cast, a copy of the port) has a counter of its own, which can show the recorded number,
+        and its coordinates are compared.
         """
         marked = getattr(self, "_marked", None)
         if marked is None:
             return
         points = self._asm._evaluators[0].points
         version = _version_counter(points)
-        if version is not None and version == marked[0]:
+        if version is not None and version == marked[0] and points is getattr(self, "_marked_points", None):
             return
         with torch.inference_mode(False), torch.no_grad():
             now = points[self._facet_nodes()]
             if torch.equal(now, marked[1]):
-                self._marked = (version, marked[1])
+                self._marked, self._marked_points = (version, marked[1]), points
                 return
             shift = float((now - marked[1]).abs().max())
         what, remedy = self._stale()
-        raise ValueError(f"the points of the port were changed in place after {what} were computed: a node of its "
+        held = getattr(self, "_marked_points", None)                   # None in a copy before its first check
+        how = ("in place" if points is held else "in a new points tensor" if held is not None
+               else "in place or in a new points tensor")
+        raise ValueError(f"the port's facet coordinates changed {how} after {what} were computed: a node of its "
                          f"facets moved by {shift:.3e}; {remedy}")
+
+    def __getstate__(self):
+        # A copy (copy, deepcopy, pickling) compares the coordinates at its first check: its points tensor starts
+        # a version counter of its own, which can show the recorded number. The attributes that a subclass keeps in
+        # __slots__ are copied, as by the default state.
+        state = self.__dict__.copy()
+        state.pop("_marked_points", None)
+        slots = {name: getattr(self, name) for name in copyreg._slotnames(type(self)) if hasattr(self, name)}
+        return (state, slots) if slots else state
 
     # ------------------------------------------------------------------ #
     # state
@@ -1531,7 +1548,13 @@ def rectangular_te(m: int, n: int, corner, u, v) -> Tuple[Callable[[torch.Tensor
     kc : float
         The cut-off wavenumber ``sqrt((mπ/a)² + (nπ/b)²)``; the ``TE``
         coefficient of a port in a guide filled with ``εr``, ``μr`` is
-        ``γ = i sqrt(k0² εr μr - kc²) / μr``.
+        ``γ = i β / μr``, with ``β² = k0² εr μr − kc²`` on the branch of
+        :meth:`MultiModeWavePort.gamma`. For a lossless medium, above the
+        cut-off ``β > 0``, or ``β < 0`` for real ``εr, μr < 0`` (a backward
+        wave), so that ``Im γ > 0``; below it ``β = −iα`` with
+        ``α = sqrt(kc² − k0² εr μr)``, so that ``γ = α / μr``. (The principal
+        root of ``k0² εr μr − kc²`` would give the incoming wave for
+        ``εr, μr < 0`` and ``−α / μr`` below the cut-off.)
 
     Raises
     ------
