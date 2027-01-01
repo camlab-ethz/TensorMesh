@@ -273,20 +273,24 @@ highest accepted orders of some elements they come close to the bounds:
   order 1 and :math:`4.1\times10^{-2}` at order 3 in float32, and by
   :math:`2.6\times10^{-5}` at order 7 in float64.
 
-An assembler that has built its tables in float64 keeps them when it
-is cast to float32 (``assembler.float()``), even at an order that
-float32 refuses. Where it reuses these tables, when it is called
-without ``points`` after the cast, on cells near the origin, its
-results stay accurate: on a unit square of quadrilaterals of order 4
-they agree with float64 up to float32 rounding, and far from the origin
-they lose digits as in the item above. Shape functions built in float32
-still raise at such an order, so after the cast an assembler raises
-where it builds a table: an element, node or facet assembler builds its
-tables again at its first call with ``points`` after the cast, even
-with the points it holds, and computes its geometry again at every call
-while the points require grad and when it is called with another points
-tensor, even one with equal values; a node assembler called with
-``batch_size=1`` has built only part of its tables.
+An assembler that has built its tables in float64 keeps them when it is
+cast to float32 (``assembler.float()``), even at an order that float32
+refuses. Where it reuses these tables, when it is called without
+``points`` after the cast, on cells near the origin, its results stay
+accurate: on a unit square of quadrilaterals of order 4 they agree with
+float64 up to float32 rounding, and far from the origin they lose
+digits as in the item above. Shape functions built in float32 still
+raise at such an order, so after the cast a call in float32 that needs
+shape functions not built yet raises ``ValueError``: an element, node
+or facet assembler computes its geometry again at every call with
+float32 points, even the points it holds, and from then on also without
+them, and at every call while the points require grad; an assembler
+that has built only part of its tables, as a node assembler at its
+default ``batch_size=1`` or an element assembler called with
+``batch_size=1``, raises even without points. Called with float64
+points after the cast, an assembler works in float64, and a
+``MixedElementAssembler``, which keeps reference tables of its own,
+accepts the float32 points it holds.
 
 
 1D and 2D shape functions
