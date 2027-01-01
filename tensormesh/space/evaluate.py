@@ -206,6 +206,9 @@ class EvaluatorBase(nn.Module):
     #: the connectivity buffer whose identity is part of the memo's label (for a trace its facets, from which
     #: the index buffers its geometry is computed from are derived)
     _GEOMETRY_INDEX: str = ""
+    #: no memo until a read or update_points begins one: a class default, one attribute the constructor does not
+    #: set (which pays for the assignment hook in __setattr__)
+    _memo: _Memo = _UNBOUND
 
     def __init__(self, space, quadrature_order: int):
         super().__init__()
@@ -216,7 +219,6 @@ class EvaluatorBase(nn.Module):
         self._n_points = space.mesh.n_points
         self._work: Dict[Tuple[torch.dtype, torch.device], Dict[str, torch.Tensor]] = {}
         self._plans: Dict[str, Tuple[str, List[Tuple[int, int, int]], bool]] = {}
-        self._memo = _UNBOUND
         self.register_load_state_dict_post_hook(_drop_after_load)
 
     # ------------------------------------------------------------------ #
@@ -288,7 +290,7 @@ class EvaluatorBase(nn.Module):
             self._release_displaced()
 
     def _release_displaced(self) -> None:
-        memo = getattr(self, "_memo", _UNBOUND)
+        memo = self._memo
         if memo.points is not None and memo.points is not getattr(self, "points", None):
             self._memo = _UNBOUND
 
