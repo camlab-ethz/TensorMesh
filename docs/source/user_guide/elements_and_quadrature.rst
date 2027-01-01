@@ -69,9 +69,9 @@ linear and higher-order variants for each:
 
    Generating, reading, writing and converting meshes of these element types
    work as before at every order. Building their shape functions, which an
-   assembler does in the dtype of the mesh, raises ``ValueError`` above the
-   limit of that dtype, for example 7 for quadrilaterals in float64 and 3
-   in float32. :ref:`basis-order-limits`
+   assembler does in the dtype of the points, by default those of the mesh,
+   raises ``ValueError`` above the limit of that dtype, for example 7 for
+   quadrilaterals in float64 and 3 in float32. :ref:`basis-order-limits`
    lists the limits of every element, when the assemblers raise, and the
    errors below the limits, which are larger for coordinates large compared
    with the cell size.

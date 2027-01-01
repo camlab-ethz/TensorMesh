@@ -210,19 +210,20 @@ msgid "``\"pyramid14\"``"
 msgstr "``\"pyramid14\"``"
 
 #: ../../source/user_guide/elements_and_quadrature.rst:70
-#: 3e55249220ae444c9ccf20b78bb1c7ac
+#: 47646f77ee054b63bd0041d0e8a26978
 msgid ""
 "Generating, reading, writing and converting meshes of these element types"
 " work as before at every order. Building their shape functions, which an "
-"assembler does in the dtype of the mesh, raises ``ValueError`` above the "
-"limit of that dtype, for example 7 for quadrilaterals in float64 and 3 in"
-" float32. :ref:`basis-order-limits` lists the limits of every element, "
-"when the assemblers raise, and the errors below the limits, which are "
-"larger for coordinates large compared with the cell size."
+"assembler does in the dtype of the points, by default those of the mesh, "
+"raises ``ValueError`` above the limit of that dtype, for example 7 for "
+"quadrilaterals in float64 and 3 in float32. :ref:`basis-order-limits` "
+"lists the limits of every element, when the assemblers raise, and the "
+"errors below the limits, which are larger for coordinates large compared "
+"with the cell size."
 msgstr ""
-"生成、读取、写入和转换这些单元类型的网格在任意阶数下都与以前一样可用。构建它们的形函数（装配器以网格的 dtype 构建）时，若阶数高于该 "
-"dtype 的上限，则会引发 ``ValueError``\\ ，例如四边形在 float64 下的上限为 7，在 float32 下为 3。\\"
-" :ref:`basis-order-limits` "
+"生成、读取、写入和转换这些单元类型的网格在任意阶数下都与以前一样可用。构建它们的形函数（装配器以点的 dtype "
+"构建，默认使用网格的点）时，若阶数高于该 dtype 的上限，则会引发 ``ValueError``\\ ，例如四边形在 float64 "
+"下的上限为 7，在 float32 下为 3。\\ :ref:`basis-order-limits` "
 "列出了每种单元的上限、各装配器何时引发错误，以及上限以下的误差；当坐标相对于单元尺寸很大时，这些误差会更大。"
 
 #: ../../source/user_guide/elements_and_quadrature.rst:64

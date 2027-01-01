@@ -124,17 +124,18 @@ Accurate orders
 ~~~~~~~~~~~~~~~
 
 ``get_basis_fns`` computes the shape functions by inverting the
-Vandermonde matrix of the element's monomials at its nodes; an
-assembler gives it the dtype of the mesh. The rounding errors of this
-inversion grow with the order, so no shape functions are built above
-the limit, listed below, of the dtype they are computed in:
-``get_basis_fns`` and ``get_basis_grad_fns`` raise ``ValueError``
-instead, and so does every computation that builds the shape functions
-through them. :class:`~tensormesh.ElementAssembler`,
+Vandermonde matrix of the element's monomials at its nodes. The
+rounding errors of this inversion grow with the order, so no shape
+functions are built above the limit, listed below, of the dtype they
+are computed in: ``get_basis_fns`` and ``get_basis_grad_fns`` raise
+``ValueError`` instead, and so does every computation that builds the
+shape functions through them. :class:`~tensormesh.ElementAssembler`,
 :class:`~tensormesh.NodeAssembler` and
 :class:`~tensormesh.FacetAssembler` build them at their first call
-(``from_mesh`` works), and :class:`~tensormesh.MixedElementAssembler`
-builds them in ``from_mesh``.
+(``from_mesh`` works), in the dtype of the points they are called
+with; the mesh only provides the default points, used when they are
+called without points. :class:`~tensormesh.MixedElementAssembler`
+builds them in ``from_mesh``, in the dtype of the mesh.
 
 Generating, reading, writing and converting meshes do not evaluate the
 shape functions and work as before at every order. The plotting
@@ -151,10 +152,10 @@ own construction, without a limit.
      - float64
      - float32
    * - ``Line``
-     - no limit (accurate up to 10, the highest order measured)
+     - no limit (accurate up to 10, the highest order surveyed)
      - 6
    * - ``Triangle``
-     - no limit (accurate up to 10, the highest order measured)
+     - no limit (accurate up to 10, the highest order surveyed)
      - 5
    * - ``Quadrilateral``
      - 7
@@ -174,9 +175,11 @@ own construction, without a limit.
      - no limit (as in float64)
 
 Each limit is the highest order whose errors on the reference cell stay
-within :math:`10^{-6}` in float64 and :math:`10^{-3}` in float32,
-measured on a CPU with PyTorch 2.16. For an order :math:`p`, five
-errors are measured, each the largest over its points:
+within :math:`10^{-6}` in float64 and :math:`10^{-3}` in float32, in a
+survey of the orders of the mesh types (1–4 for tetrahedra) on a CPU
+with PyTorch 2.16. For an order :math:`p`, five errors are measured.
+The first three are the largest over their points, and the last two
+compare a quadrature sum over the cell with its exact value:
 
 - the error of the Kronecker delta property at the nodes: each shape
   function is 1 at its own node and 0 at the others;
@@ -190,16 +193,25 @@ errors are measured, each the largest over its points:
 All but the first are taken at the points of the quadrature rule of
 order :math:`2p+2` (:math:`p+3` for hexahedra and prisms). The measure
 and the integral use the Jacobian built from the gradients of the shape
-functions, as assembly does. The shape functions are evaluated in the
-dtype of the limit, and the errors are computed in float64.
+functions, as assembly does, and their sums can be more accurate than
+this Jacobian at a point: for prisms of order 7 in float64 the measure
+is off by :math:`3.5\times10^{-8}`, while the determinant of the
+Jacobian, 1 on the reference cell, is off by up to
+:math:`2.0\times10^{-6}` at a quadrature point. The shape functions
+are evaluated in the dtype of the limit, and the errors are computed in
+float64.
 
 ``torch.complex128`` has the float64 limits, and every other
 floating-point or complex dtype (``torch.float16``,
-``torch.bfloat16``, ``torch.complex64``) has the float32 limits. If an
-order is refused in float32 but accepted in float64, compute in
-float64: call ``mesh.double()`` before building the assembler,
-building it again if it was built before, or pass
-``dtype=torch.float64``. Otherwise use a lower order.
+``torch.bfloat16``, ``torch.complex64``) has the float32 limits; the
+errors were measured in float64 and float32 only. If an order is
+refused in float32 but accepted in float64, compute in float64: call
+``mesh.double()`` before building the assembler, building it again if
+it was built before, and call it with float64 points or without
+points. The ``from_mesh`` methods take no ``dtype``:
+``dtype=torch.float64`` is an argument of ``get_basis_fns`` and
+``get_basis_grad_fns`` when you call them directly. Otherwise use a
+lower order.
 
 At the accepted orders of the mesh types the shape functions are
 accurate, not exact. Their errors grow with the order, and at the
@@ -263,13 +275,17 @@ highest accepted orders of some elements they come close to the bounds:
 
 An assembler that has built its tables in float64 keeps them when it
 is cast to float32 (``assembler.float()``), even at an order that
-float32 refuses. For points that are not changed afterwards, on cells
-near the origin, its results then stay accurate: on a unit square of
-quadrilaterals of order 4 they agree with float64 up to float32
-rounding, and far from the origin they lose digits as in the item
-above. Shape functions built in float32 still raise at such an order,
-so an assembler that had built only part of its tables, such as a node
-assembler called with ``batch_size=1``, may raise after the cast.
+float32 refuses. Where it reuses these tables, for points that are not
+changed afterwards, on cells near the origin, its results stay
+accurate: on a unit square of quadrilaterals of order 4 they agree with
+float64 up to float32 rounding, and far from the origin they lose
+digits as in the item above. Shape functions built in float32 still
+raise at such an order, so after the cast an assembler raises where it
+builds a table: an element, node or facet assembler computes its
+geometry again at every call while the points require grad and when it
+is called with another points tensor, even one with equal values; a
+node assembler called with ``batch_size=1`` has built only part of its
+tables.
 
 
 1D and 2D shape functions
