@@ -168,6 +168,51 @@ inputs into your ``forward`` parameters (see
 :ref:`forms-batching`.
 
 
+.. _forms-points:
+
+Changing the points: ``points=`` and ``update_points``
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+An assembler holds one :class:`~tensormesh.Transformation` per element
+type, built on the mesh's ``points`` tensor itself, not on a copy. The
+geometry (shape gradients, ``JxW``, facet normals and Jacobians) is
+computed at its first use and cached (except while the points require
+grad), and a later call does not look at the points again. So after
+changing the points, say so:
+
+- Called with ``points=``, an assembler calls
+  :meth:`~tensormesh.Transformation.update_points` with them on every
+  ``Transformation`` it holds. The geometry is computed again, unless
+  ``points`` is the tensor held and torch has counted no in-place edit
+  of it since the last call, so calling again with the same unchanged
+  tensor keeps the cache. ``asm(points=mesh.points)`` thus sees an
+  in-place edit of ``mesh.points``; ``asm()`` does not, once the
+  geometry is cached.
+- Methods that take no points, such as ``NeoHookeanModel.energy(u)``
+  and ``update_state`` of the plasticity models, use the points held:
+  after changing the points, call ``update_points`` yourself, with
+  ``for t in asm.transformation.values(): t.update_points(points)``.
+- Torch does not count edits through ``.data``, ``.numpy()`` or a NumPy
+  array that shares memory with the points, so ``update_points`` does
+  not see them: pass a new tensor after such an edit, e.g.
+  ``asm(points=mesh.points.clone())``.
+- A cast or move (``asm.double()``, ``asm.to("cuda")``) converts the
+  cached geometry, and a call without ``points=`` serves it: an
+  assembler cast to a higher precision serves the values of the lower
+  one until its next call with ``points=``, which computes the geometry
+  again in the new dtype and on the new device.
+- After ``copy.deepcopy``, pickling or ``load_state_dict``, the next
+  call with ``points=`` also computes the geometry again. The state dict
+  holds the cached geometry, so the state of an assembler that has been
+  called does not load into a new one with the default ``strict=True``
+  (``Unexpected key(s)``): load it with ``strict=False``. After a load,
+  call the assembler with ``points=`` once; until then one that had been
+  called may serve the geometry of its old points.
+
+The evaluators of :mod:`tensormesh.space` and :mod:`tensormesh.dg` hold
+no ``Transformation`` and notice changed points themselves.
+
+
 Parameters that vary by mesh: ``point_data``, ``element_data``, ``scalar_data``
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 

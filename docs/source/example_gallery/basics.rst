@@ -275,17 +275,18 @@ highest accepted orders of some elements they come close to the bounds:
 
 An assembler that has built its tables in float64 keeps them when it
 is cast to float32 (``assembler.float()``), even at an order that
-float32 refuses. Where it reuses these tables, for points that are not
-changed afterwards, on cells near the origin, its results stay
-accurate: on a unit square of quadrilaterals of order 4 they agree with
-float64 up to float32 rounding, and far from the origin they lose
-digits as in the item above. Shape functions built in float32 still
-raise at such an order, so after the cast an assembler raises where it
-builds a table: an element, node or facet assembler computes its
-geometry again at every call while the points require grad and when it
-is called with another points tensor, even one with equal values; a
-node assembler called with ``batch_size=1`` has built only part of its
-tables.
+float32 refuses. Where it reuses these tables, when it is called
+without ``points`` after the cast, on cells near the origin, its
+results stay accurate: on a unit square of quadrilaterals of order 4
+they agree with float64 up to float32 rounding, and far from the origin
+they lose digits as in the item above. Shape functions built in float32
+still raise at such an order, so after the cast an assembler raises
+where it builds a table: an element, node or facet assembler builds its
+tables again at its first call with ``points`` after the cast, even
+with the points it holds, and computes its geometry again at every call
+while the points require grad and when it is called with another points
+tensor, even one with equal values; a node assembler called with
+``batch_size=1`` has built only part of its tables.
 
 
 1D and 2D shape functions
