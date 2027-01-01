@@ -21,6 +21,7 @@ import weakref
 import pytest
 import torch
 from torch import nn
+from torch.autograd import forward_ad as fwAD
 
 import tensormesh.space.evaluate as evaluate_module
 import tensormesh.space.trace as trace_module
@@ -511,6 +512,51 @@ def test_the_swaps_of_functional_call_keep_the_memo_of_the_points_held(given, ki
                 torch.func.functional_call(run, {"obj.points": 2 * q.detach()}, (lambda: obj.points.shape,))
         assert _sums(obj) == pytest.approx(_exact(kind, 1.5)), "the read after the calls"
     assert not builds and obj._memo is memo, "the memo of the points held was released by the calls"
+
+
+# ======================================================================================
+# dual tensors
+# ======================================================================================
+# catches: a memo or working tables kept for dual tensors whose tangent inference mode or a transform
+# hid from the check (a live tangent after the read, inside the dual level) -- update_points given a
+# dual under inference mode, or inside a grad over a call given it, and a read inside a grad over a
+# call given a dual leaf, begin no memo for it, and once the caller drops it (the call over) nothing
+# of it is alive; a grad over reference tables that are dual keeps no working table, and its
+# gradient carries the tangent of the tables.
+@pytest.mark.parametrize("where", ["update-points-under-inference-mode", "update-points-inside-a-grad",
+                                   "a-call-inside-a-grad", "dual-reference-tables-inside-a-grad"])
+@pytest.mark.parametrize("kind", KINDS)
+def test_nothing_dual_is_kept_where_inference_mode_or_a_transform_hides_it(where, kind):
+    obj = _square(kind)
+    p = obj.points.detach().clone().requires_grad_()
+    scale = torch.tensor(1.0, dtype=DT)
+    with fwAD.dual_level():
+        if where == "dual-reference-tables-inside-a-grad":
+            w = obj._canonical["w"]
+            obj._canonical = {**obj._canonical, "w": fwAD.make_dual(w, w)}
+            got = torch.func.grad(lambda z: z * z * _measure(obj).sum())(scale)
+            assert float(fwAD.unpack_dual(got).primal) == pytest.approx(2 * _exact(kind)[0]), "the gradient"
+            assert float(fwAD.unpack_dual(got).tangent) == pytest.approx(2 * _exact(kind)[0]), "its tangent"
+            assert not obj._work and not any(map(_wrapped, _kept_tensors(obj))), "dual tables kept"
+            return
+        q = fwAD.make_dual(2 * p, p) if where != "a-call-inside-a-grad" else fwAD.make_dual(2 * p.detach(), p.detach())
+        refs = [weakref.ref(q)]
+        if where == "a-call-inside-a-grad":
+            got = torch.func.grad(lambda z: torch.func.functional_call(
+                _Call(obj), {"obj.points": q}, (lambda: z * z * _measure(obj).sum(),)))(scale)
+            assert float(fwAD.unpack_dual(got).primal) == pytest.approx(2 * _exact(kind, 2.0)[0]), "the gradient"
+        elif where == "update-points-under-inference-mode":
+            with torch.inference_mode():
+                obj.update_points(q)
+            assert obj.points is q, "control: the points held"
+        else:
+            torch.func.grad(lambda z: torch.func.functional_call(
+                _Call(obj), {"obj.points": q}, (lambda: obj.update_points(obj.points) or z * z,)))(scale)
+        assert not any(map(_wrapped, _kept_tensors(obj))), "a dual tensor is kept"
+        obj.update_points(p.detach())
+        q = None                                          # the caller drops it (the lambdas above close over q)
+        assert _alive(refs) == 0, "the dual is kept"
+        assert _sums(obj) == pytest.approx(_exact(kind)), "the points given after it"
 
 
 # ======================================================================================

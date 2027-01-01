@@ -59,13 +59,24 @@ def _outside_transforms(build):
 def _keepable(*tensors) -> bool:
     """Whether ``tensors`` may outlive the read that made them: none (``None`` skipped) is wrapped by a
     :mod:`torch.func` transform or a forward-mode dual tensor. Where torch cannot tell wrapped tensors, only
-    while no transform is active; with neither probe, never."""
+    while no transform is active; with neither probe, never. Inference mode and a transform hide the tangent of
+    a dual tensor: while a dual level is open it is looked for with both off (under a transform that this torch
+    cannot disable, nothing is kept)."""
     if _WRAPPED is None:
         if _ACTIVE is None or _ACTIVE():
             return False
     elif any(t is not None and _WRAPPED(t) for t in tensors):
         return False
-    return not any(t is not None and forward_ad.unpack_dual(t).tangent is not None for t in tensors)
+    if getattr(forward_ad, "_current_level", 0) < 0:               # no dual level open: no tensor has a tangent
+        return True
+    if _ACTIVE is None or _ACTIVE():
+        return _DISABLE is not None and _outside_transforms(lambda: _no_tangent(tensors))
+    return _no_tangent(tensors)
+
+
+def _no_tangent(tensors) -> bool:
+    with torch.inference_mode(False):
+        return not any(t is not None and forward_ad.unpack_dual(t).tangent is not None for t in tensors)
 
 
 def _graph(tensor: torch.Tensor) -> Optional[bool]:
@@ -146,8 +157,9 @@ class EvaluatorBase(nn.Module):
       for the tensors held, without grad, stays for the reads without grad.
       Nothing is kept for points without a version counter (such as tensors
       created under :func:`torch.inference_mode`, whose in-place changes
-      cannot be tracked), for :mod:`torch.func` and dual tensors, or if the
-      points change during the computation; under
+      cannot be tracked), for :mod:`torch.func` and dual tensors (a tangent
+      that inference mode or a transform hides is looked for with both off),
+      or if the points change during the computation; under
       :func:`torch.inference_mode` the memo is read but not written. The
       memo is dropped by :meth:`update_points` with other points, by
       ``load_state_dict`` (also one that raises) and by every cast or move of
