@@ -12,8 +12,10 @@ them, without grad, leaves neither them nor their graph behind; ``update_points`
 the points it installs (those a registration hook gives it), which are cached, also after an
 in-place change of them, until an assignment, a deletion or a registration replaces them (which
 frees them at once), a call reads geometry of other points or of another connectivity, or the module
-is loaded or moved; a leaf is still cached. Nothing dual is
-kept where inference mode or a transform hides the tangent. ``update_points`` with the points
+is loaded or moved; a leaf is still cached. An assignment or a registration of the points does what
+``nn.Module`` does (the persistence an ``nn.Buffer`` asks for; a subclass that overrides
+``register_buffer`` sees them). Nothing dual is kept where inference mode or a transform hides the
+tangent. ``update_points`` with the points
 held keeps the geometry of the tensors held and drops a memo of another connectivity that a call
 left.
 
@@ -554,6 +556,47 @@ def test_update_points_caches_what_a_registration_hook_installs(installs, kind):
         assert _sums(obj) == pytest.approx(_exact(kind, 2.0 if other is None else 3.0)), "the points installed"
         first = _measure(obj)
         assert _measure(obj) is first, "the reads without grad are not served from the memo"
+
+
+# catches: an assignment of an nn.Buffer to ``points`` that kept the persistence the points had instead of
+# the one the Buffer asks for, as nn.Module gives it: temporary points went into the checkpoint, whose strict
+# load changed the geometry of another evaluator, and points asked to be saved were left out of it. Both
+# transitions, through a checkpoint: the points saved, a strict load, the geometry after it.
+@pytest.mark.skipif(not hasattr(nn, "Buffer"), reason="nn.Buffer is new in torch 2.5")
+@pytest.mark.parametrize("persistent", [False, True])
+@pytest.mark.parametrize("kind", KINDS)
+def test_points_assigned_as_a_buffer_have_the_persistence_it_asks_for(persistent, kind):
+    def make(scale):
+        obj = _square(kind)
+        obj.register_buffer("points", obj.points, persistent=not persistent)      # the other persistence first
+        obj.points = nn.Buffer(scale * obj.points, persistent=persistent)
+        return obj
+
+    source, target = make(2.0), make(1.0)
+    state = source.state_dict()
+    assert ("points" in state) == persistent, "the points saved"
+    target.load_state_dict(state, strict=True)
+    assert _sums(source) == pytest.approx(_exact(kind, 2.0)), "control: the points assigned"
+    assert _sums(target) == pytest.approx(_exact(kind, 2.0 if persistent else 1.0)), "the geometry after the load"
+
+
+# catches: update_points, and so the constructor, registering the points past the register_buffer of the
+# evaluator's class, so that a subclass that overrides it no longer saw them.
+@pytest.mark.parametrize("kind", KINDS)
+def test_a_subclass_sees_the_points_update_points_registers(kind):
+    base, seen = _square(kind), []
+
+    class Tracking(type(base)):
+        def register_buffer(self, name, tensor, persistent=True):
+            if name == "points":
+                seen.append(tensor)
+            super().register_buffer(name, tensor, persistent)
+
+    obj = Tracking(base.space, *((base.facets,) if kind == "trace" else ()))
+    q = 2.0 * obj.points
+    obj.update_points(q)
+    assert len(seen) == 2 and seen[1] is q, "the registrations of the constructor and of update_points"
+    assert _sums(obj) == pytest.approx(_exact(kind, 2.0))
 
 
 # catches: a release of the memo at the swaps of functional_call, which write the buffer itself --

@@ -274,7 +274,7 @@ class EvaluatorBase(nn.Module):
                 points = points.to(held.device)
             points = points.contiguous()
         unchanged = points is held and self._current(self._memo)
-        nn.Module.register_buffer(self, "points", points)           # not the override: the memo is handled here
+        self.register_buffer("points", points)        # as every registration (a subclass that overrides it sees it)
         points = self._buffers["points"]              # what was installed (a registration hook may replace it)
         if not (unchanged and points is held):
             self._drop_geometry()
@@ -282,19 +282,15 @@ class EvaluatorBase(nn.Module):
                 self._begin(points, given=True)
 
     def __setattr__(self, name: str, value) -> None:
-        # An assignment or a registration of ``points`` releases at once a memo of points no longer held, which
-        # would hold them (and their graph) until the next read. functional_call writes the buffer dict itself:
-        # its swaps keep it. A tensor for the points buffer goes to register_buffer as nn.Module.__setattr__
-        # sends it, without inspecting the signature of the override below at every assignment (torch 2.5 on).
-        if name != "points":
-            nn.Module.__setattr__(self, name, value)
-        elif type(value) is torch.Tensor and name in self.__dict__.get("_buffers", ()):
-            self.register_buffer(name, value, name not in self._non_persistent_buffers_set)
-        else:
-            nn.Module.__setattr__(self, name, value)
+        # An assignment to ``points`` releases at once a memo of points no longer held, which would hold them (and
+        # their graph) until the next read. functional_call writes the buffer dict itself: its swaps keep it.
+        nn.Module.__setattr__(self, name, value)
+        if name == "points":
             self._release_displaced()
 
     def register_buffer(self, name: str, tensor: Optional[torch.Tensor], persistent: bool = True) -> None:
+        # So does a registration of ``points``. With this override nn.Module.__setattr__ inspects its signature
+        # at every assignment to a buffer (torch 2.5 on), which takes about 5 us more.
         nn.Module.register_buffer(self, name, tensor, persistent)
         if name == "points":
             self._release_displaced()
