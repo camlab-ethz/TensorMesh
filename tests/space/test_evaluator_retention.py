@@ -78,6 +78,12 @@ def _of(obj, builds):
     return sum(b is obj for b in builds)
 
 
+def _switch():
+    """Whether the transforms can be disabled here (``_DISABLE``, which a test may remove): the build counts and
+    the tables kept under a transform that wraps them assume it; the values and lifetimes do not."""
+    return evaluate_module._DISABLE is not None
+
+
 # ======================================================================================
 # working tables under transforms
 # ======================================================================================
@@ -98,14 +104,16 @@ def test_a_cold_evaluator_builds_its_tables_once_under_transforms(op, kind, monk
     for call in (1, 2, 3):
         got = _transformed(op, obj, _Call(obj), u)
         assert not any(_wrapped(t) for t in _kept_tensors(obj)), "a wrapped tensor was kept by call %d" % call
-        assert _of(obj, builds) == 1, "built %d times by call %d (once, then kept)" % (_of(obj, builds), call)
+        assert not _switch() or _of(obj, builds) == 1, "built %d times by call %d (once, then kept)" % (
+            _of(obj, builds), call)
         assert torch.equal(got, _transformed(op, warm, _Call(warm), u)), "call %d: not the values of %s" % (call, op)
         with monkeypatch.context() as patch:
             patch.setattr(evaluate_module, "_DISABLE", None)
             assert torch.equal(got, _transformed(op, inside, _Call(inside), u)), "call %d: not the values of before"
     assert _of(warm, builds) == 0, "control: tables built outside the transforms are kept"
     assert _of(inside, builds) >= (3 if op in WRAPPING else 1), "control: built inside every read, not kept"
-    assert _sums(obj) == pytest.approx(_exact(kind)) and _of(obj, builds) == 1, "the plain read after the calls"
+    assert _sums(obj) == pytest.approx(_exact(kind)), "the plain read after the calls"
+    assert not _switch() or _of(obj, builds) == 1, "the plain read after the calls built the tables"
 
 
 # catches: tables kept from inside a transform that a cast or a move converts or keeps (stale dtype),
@@ -128,8 +136,9 @@ def test_casts_and_moves_after_tables_built_under_a_transform(kind, monkeypatch)
         _sums(twin)
         for call in (1, 2):
             got = _transformed("grad", obj, _Call(obj), u.to(dtype))
-            assert _of(obj, builds) == step, "after %s, call %d: built %d times in all" % (what, call, _of(obj, builds))
-            assert list(obj._work) == [(dtype, obj.points.device)], "after %s: the tables kept" % what
+            if _switch():
+                assert _of(obj, builds) == step, "after %s, call %d: built %d times" % (what, call, _of(obj, builds))
+                assert list(obj._work) == [(dtype, obj.points.device)], "after %s: the tables kept" % what
             assert not any(_wrapped(t) for t in _kept_tensors(obj)), "after %s: a wrapped tensor was kept" % what
             assert got.dtype == dtype and torch.equal(got, _transformed("grad", twin, _Call(twin), u.to(dtype))), \
                 "after %s, call %d: not the values of an evaluator cast the same way" % (what, call)
@@ -152,14 +161,17 @@ def test_points_of_another_dtype_given_to_calls_under_a_transform(kind, monkeypa
                                                                    (lambda: _pair(obj, u)[0],)))(q)
 
     got = call()
-    assert torch.equal(call(), got) and _of(obj, builds) == 1, "float32 tables built once"
-    assert list(obj._work) == [(torch.float32, obj.points.device)] and not any(map(_wrapped, _kept_tensors(obj)))
+    assert torch.equal(call(), got), "the second call"
+    assert not _switch() or _of(obj, builds) == 1, "float32 tables built once"
+    assert not _switch() or list(obj._work) == [(torch.float32, obj.points.device)], "the float32 tables kept"
+    assert not any(map(_wrapped, _kept_tensors(obj))), "a wrapped tensor was kept"
     twin = _square(kind).float()
     twin.update_points(q)
     _sums(twin)
     assert torch.equal(got, torch.func.grad(lambda z: torch.func.functional_call(
         _Call(twin), {"obj.points": z}, (lambda: _pair(twin, u)[0],)))(q)), "not the gradient at float32 points"
-    assert _sums(obj) == pytest.approx(_exact(kind)) and _of(obj, builds) == 2, "its own read: float64 tables"
+    assert _sums(obj) == pytest.approx(_exact(kind)), "its own read"
+    assert not _switch() or _of(obj, builds) == 2, "its own read: float64 tables, built once"
     assert list(obj._work) == [(DT, obj.points.device)]
 
 
@@ -186,6 +198,26 @@ def test_tables_built_inside_the_transform_where_it_cannot_be_disabled(case, kin
         assert not obj._work and not any(_wrapped(t) for t in _kept_tensors(obj)), "call %d kept tables" % call
     assert not disabled, "the transforms were disabled"
     assert _of(obj, builds) >= 3, "built inside every call"
+
+
+# catches: values or kept tensors that differ where torch has no switch to disable the transforms
+# (the build counts of the tests above assume one) -- with the switch removed, three calls of each
+# transform on a cold evaluator give, bit for bit, the results of an evaluator read once before and
+# keep nothing wrapped; a transform that wraps the tables builds them inside every call.
+@pytest.mark.parametrize("op", OPS)
+@pytest.mark.parametrize("kind", KINDS)
+def test_transforms_of_a_cold_evaluator_where_they_cannot_be_disabled(op, kind, monkeypatch):
+    obj, warm = _square(kind), _square(kind)
+    _sums(warm)
+    u = _dofs(obj)
+    monkeypatch.setattr(evaluate_module, "_DISABLE", None)
+    builds = _building(monkeypatch, type(obj))
+    for call in (1, 2, 3):
+        got = _transformed(op, obj, _Call(obj), u)
+        assert torch.equal(got, _transformed(op, warm, _Call(warm), u)), "call %d: not the values of %s" % (call, op)
+        assert not any(_wrapped(t) for t in _kept_tensors(obj)), "a wrapped tensor was kept by call %d" % call
+    assert _of(obj, builds) >= (3 if op in WRAPPING else 1), "built inside every call"
+    assert _sums(obj) == pytest.approx(_exact(kind)), "the plain read after the calls"
 
 
 # ======================================================================================
