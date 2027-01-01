@@ -16,9 +16,15 @@ def _version_counter(tensor: torch.Tensor) -> Optional[int]:
 
 
 # The recorded version once the points tensor held has been replaced other
-# than by update_points (a cast or move, a copy, a load): the replacement's
-# counter starts again, and no counter equals this value.
+# than by update_points (a cast or move, a copy, a load of the points): the
+# replacement's counter starts again, and no counter equals this value.
 _REPLACED = -1
+
+
+def _finer(dtype: torch.dtype, other: torch.dtype) -> bool:
+    """Whether the floating-point ``dtype`` resolves finer than ``other``."""
+    return (dtype.is_floating_point and other.is_floating_point
+            and torch.finfo(dtype).eps < torch.finfo(other).eps)
 
 
 class Transformation(nn.Module):
@@ -47,17 +53,30 @@ class Transformation(nn.Module):
     ``Transformation`` and notice changed points themselves.
 
     A cast or move (``.double()``, ``.to("cuda")``, ...) converts the cached
-    geometry with the points, and reads serve it until the next
-    :meth:`update_points`, which computes it again in the new dtype and on
-    the new device: a module cast to a higher precision serves values of the
-    lower one until then. After ``copy.deepcopy``, pickling or
-    ``load_state_dict``, the next :meth:`update_points` also computes the
-    geometry again; call ``update_points(module.points)`` after a load, since
-    until then a module that had been read may serve the geometry of its old
-    points. The state dict holds the cached geometry next to ``points`` and
-    ``elements``, so a strict load of the state of a module that has been
-    read into one that has not raises ``Unexpected key(s)``; load it with
-    ``strict=False``.
+    geometry and the reference tables with the points, and reads serve them
+    until the next :meth:`update_points`, which computes the geometry again
+    in the new dtype and on the new device, and after a cast to a higher
+    precision builds the tables again: until then a module cast to a higher
+    precision serves values of the lower one. After ``.half()``,
+    ``.bfloat16()`` or ``Module.type(...)``, which converts the connectivity
+    too, the geometry cannot be computed again; cast with
+    ``.to(torch.float32)`` or ``.to(torch.float64)``. After
+    ``copy.deepcopy``, pickling, or ``load_state_dict`` of a state that
+    holds ``points``, the next :meth:`update_points` also computes the
+    geometry again, and keeps the tables of the module. A default load writes into
+    the tensors held (torch counts it as an in-place edit), one with
+    ``assign=True`` replaces them; either way, call
+    ``update_points(module.points)`` after a load, since until then a module
+    that had been read may serve the geometry of its old points.
+
+    The state dict holds the reference tables and the geometry cached at
+    that moment, next to ``points`` and ``elements``: right after
+    :meth:`update_points` the geometry keys are absent until the next read,
+    and after :meth:`update_points` with points of another dtype the tables
+    are saved in that dtype. A strict load therefore needs source and target
+    to have read the same quantities, so that they hold the same buffers;
+    ``load_state_dict(state, strict=False)`` followed by
+    ``update_points(module.points)`` always works.
 
     Examples
     --------
@@ -207,11 +226,19 @@ class Transformation(nn.Module):
         ``points`` at the next read, in their dtype and on their device. It is
         kept only if ``points`` is the tensor already held and torch counts no
         in-place edit of it since the last call, so passing the same unchanged
-        coordinates again keeps the cache; a cast or move, a copy or a load of
-        the module since then drops it too. Torch does not count edits made
-        through ``.data``, through ``.numpy()`` or through a NumPy array that
-        shares memory with the tensor, so this call does not see them: pass a
-        new tensor (e.g. ``points.clone()``) after such an edit.
+        coordinates again keeps the cache; a cast or move, a copy, or a load
+        of a state that holds the points since then drops it too. Torch does
+        not count edits made through ``.data``, through ``.numpy()`` or
+        through a NumPy array that shares memory with the tensor, so this call
+        does not see them: pass a new tensor (e.g. ``points.clone()``) after
+        such an edit.
+
+        The reference tables (quadrature points and weights, shape values)
+        are kept and fitted to the dtype and device of ``points``: built
+        again, as at the first read of a new module, where they hold values
+        of a lower precision than ``points`` (after a cast to a higher
+        precision, or for points of a higher one), and otherwise converted as
+        a cast converts them.
 
         Examples
         --------
@@ -231,48 +258,63 @@ class Transformation(nn.Module):
         ------
         ValueError
             When the reference tables are built again in the dtype of
-            ``points`` (after a cast, a move, a copy or a load, or for points
-            of another dtype or device) and that dtype refuses the element's
-            order, e.g. quadrilaterals of order 4 in float32. The tables held
-            stay.
+            ``points`` and that dtype refuses the element's order, e.g.
+            quadrilaterals of order 4 in float32 after ``.half()``. The
+            module is then left as it was: points, recorded version, cached
+            geometry and tables.
         """
         held = self._buffers.get("points")
-        recorded = getattr(self, "_points_version", _REPLACED)
         version = _version_counter(points)
-        unchanged = version is not None and points is held and version == recorded
-        self.register_buffer("points", points)
-        self.n_points            = points.shape[0] 
-        self._points_version     = version
-        if not unchanged:
+        if version is not None and points is held and version == getattr(self, "_points_version", _REPLACED):
+            return
+        buffers, attributes = dict(self._buffers), dict(vars(self))
+        try:
+            self.register_buffer("points", points)
+            self.n_points            = points.shape[0]
+            self._points_version     = version
             for name in self._GEOMETRY_BUFFERS:
                 self._buffers.pop(name, None)
             # lets holders of geometry tensors (e.g. compiled assembly) notice
             self._geometry_version = getattr(self, "_geometry_version", -1) + 1
-            if held is not None and (recorded == _REPLACED or held.dtype != points.dtype
-                                     or held.device != points.device):
-                self._rebuild_reference_tables()
-
-    def _rebuild_reference_tables(self):
-        """Build the reference tables held again for the dtype and device of the points.
-
-        After a cast they hold converted values (of the lower precision, after
-        a cast to a higher one), and points of another dtype or device do not
-        fit them. They are built again as at the first read of a new module
-        of that dtype and device; the state dict keeps its keys. Where that
-        raises (at an order the dtype refuses), the tables held stay.
-        """
-        kept = {name: self._buffers.pop(name) for name in self._REFERENCE_BUFFERS
-                if self._buffers.get(name) is not None}
-        try:
-            if "_quadrature_w" in kept:
-                self.quadrature
-            if "_shape_val" in kept:
-                self.shape_val
-            if "_facet_shape_val" in kept or "_facet_shape_val_tri" in kept:
-                self.facet_shape_val
+            if held is not None:
+                self._fit_reference_tables(points)
         except BaseException:
-            self._buffers.update(kept)
+            # leave the module as it was, e.g. at an order the dtype refuses
+            vars(self).clear()
+            vars(self).update(attributes)
+            self._buffers.clear()
+            self._buffers.update(buffers)
             raise
+
+    def _fit_reference_tables(self, points:torch.Tensor):
+        """Fit the reference tables held to the dtype and device of ``points``.
+
+        Where they hold values of a lower precision than ``points`` (after a
+        cast to a higher one, or for points of a higher one) they are built
+        again, as at the first read of a new module; otherwise they are
+        converted as a cast converts them. Never in inference mode: the
+        element shares the tables it builds between modules, and training
+        saves them for backward.
+        """
+        names = [name for name in self._REFERENCE_BUFFERS if self._buffers.get(name) is not None]
+        held = self._buffers[names[0]] if names else points
+        precision = getattr(self, "_tables_precision", None) or held.dtype
+        self._tables_precision = None
+        if (held.dtype, held.device) == (points.dtype, points.device) and precision == held.dtype:
+            return
+        with torch.inference_mode(False):
+            if _finer(points.dtype, precision):
+                for name in names:
+                    del self._buffers[name]
+                if "_quadrature_w" in names:
+                    self.quadrature
+                if "_shape_val" in names:
+                    self.shape_val
+                if "_facet_shape_val" in names or "_facet_shape_val_tri" in names:
+                    self.facet_shape_val
+            elif points.dtype.is_floating_point:
+                for name in names:
+                    self._buffers[name] = self._buffers[name].to(points.device, points.dtype)
 
     def _is_cached(self, name:str)->bool:
         """Whether the geometry buffer ``name`` may be served from the cache.
@@ -348,7 +390,13 @@ class Transformation(nn.Module):
                 out = out.real.to(real_dtype)
             return out
         held = self._buffers.get("points")
+        names = [name for name in self._REFERENCE_BUFFERS if self._buffers.get(name) is not None]
+        precision = getattr(self, "_tables_precision", None) or (self._buffers[names[0]].dtype if names else None)
         module = super()._apply(_real_only, recurse=recurse)
+        if names:
+            # after a cast to a higher precision the tables hold values of the
+            # lower one, until update_points builds them again
+            self._tables_precision = precision if _finer(self._buffers[names[0]].dtype, precision) else None
         if self._buffers.get("points") is not held:
             # a real cast or move: reads serve the converted cache, and the
             # next update_points computes it again (see _REPLACED)
@@ -361,10 +409,11 @@ class Transformation(nn.Module):
         super().__setstate__(state)
         self._points_version = _REPLACED
 
-    def _load_from_state_dict(self, *args, **kwargs):
+    def _load_from_state_dict(self, state_dict, prefix, *args, **kwargs):
         # the points are written in place, or replaced with assign=True
-        super()._load_from_state_dict(*args, **kwargs)
-        self._points_version = _REPLACED
+        super()._load_from_state_dict(state_dict, prefix, *args, **kwargs)
+        if prefix + "points" in state_dict:
+            self._points_version = _REPLACED
 
     @property
     def element_coords(self)->torch.Tensor:
