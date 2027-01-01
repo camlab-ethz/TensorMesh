@@ -137,10 +137,14 @@ class EvaluatorBase(nn.Module):
     * ``points`` is the only floating-point buffer, and it is always a
       contiguous real tensor. Reference tables are float64 tables cached on
       the space; :meth:`_working` derives copies of them in the current dtype
-      and on the current device, never buffers, once per dtype and device:
-      under a :mod:`torch.func` transform too, where they are built with the
-      transforms disabled (they are constants of the transform) from plain
-      reference tables.
+      and on the current device, never buffers, and keeps one set, built
+      again when the dtype or the device changes (also for points of another
+      dtype given to a call). Under a :mod:`torch.func` transform that wraps
+      what it computes they are built with the transforms disabled (they are
+      constants of the transform) from plain reference tables, and kept; on a
+      torch without that switch or without the probe of wrapped tensors they
+      are built inside the read, as before, and kept only if they come out
+      plain.
     * Geometry is cached outside the module state, in one memo labelled with
       the points tensor it was computed from (the tensor itself, compared with
       ``is``), its version counter and the connectivity buffer. A read serves
@@ -187,10 +191,11 @@ class EvaluatorBase(nn.Module):
       requires grad, changed in place since). Such points held are therefore
       computed at every read once their memo is released or dropped (by a
       call that read geometry of other points or of another connectivity
-      tensor, a load, a cast or a move), until they are given to
-      :meth:`update_points` again. A memo that :meth:`update_points` begins
-      inside a :func:`~torch.func.functional_call` keeps the points it was
-      given after the call, until the next geometry read.
+      tensor, a load, a cast or a move), and in copies and replicas, until
+      they are given to :meth:`update_points` again
+      (``ev.update_points(ev.points)``). A memo that :meth:`update_points`
+      begins inside a :func:`~torch.func.functional_call` keeps the points it
+      was given after the call, until the next geometry read.
     * Under :func:`torch.inference_mode`, the tensors an evaluator keeps stay
       usable by autograd afterwards: index buffers are built outside inference
       mode, and a copy of the points (contiguous, moved or cast) keeps the
@@ -228,10 +233,12 @@ class EvaluatorBase(nn.Module):
         working dtype, and is moved to the device of the evaluator (and made
         contiguous, which copies a non-contiguous tensor). Points that carry
         a graph (a ``grad_fn``) are cached for the reads without grad from
-        here on, also after an in-place change of them, until a call reads
-        geometry of other points or of another connectivity tensor, or the
-        module is loaded, cast or moved: then call ``update_points`` again
-        (with the tensor held) to cache them again.
+        here on, also after an in-place change of them, while the module
+        holds them and until a call reads geometry of other points or of
+        another connectivity tensor, or the module is loaded, cast or moved;
+        a copy or a replica holding them computes them at every read. Then
+        call ``update_points`` again with the tensor held
+        (``ev.update_points(ev.points)``) to cache them again.
 
         Parameters
         ----------
@@ -330,14 +337,17 @@ class EvaluatorBase(nn.Module):
                 self._buffers["points"] = points.contiguous()
         return module
 
-    def _replicate_for_data_parallel(self):           # a replica shares no cache container: it starts cold
+    def _replicate_for_data_parallel(self):
+        # A replica shares no cache container: it starts cold (held points with a graph are computed at every
+        # read of it, until replica.update_points(replica.points)).
         replica = super()._replicate_for_data_parallel()
         replica._memo, replica._work = _UNBOUND, {}
         return replica
 
     def __getstate__(self):
         # A copy (copy, deepcopy, pickling) starts without cached geometry and working tables: the
-        # memo is never copied or saved. A shallow copy gets a buffer dict of its own, so
+        # memo is never copied or saved (held points with a graph are computed at every read of the
+        # copy, until copy.update_points(copy.points)). A shallow copy gets a buffer dict of its own, so
         # update_points on it does not reach the original. _points_version lets a version that
         # cached geometry in buffers read the pickle.
         state = super().__getstate__() if "__getstate__" in vars(nn.Module) else self.__dict__.copy()  # torch 2.0
@@ -445,7 +455,8 @@ class EvaluatorBase(nn.Module):
 
         They are constants of any transform. Under a :mod:`torch.func` transform they are built with the
         transforms disabled if every canonical table is plain (neither wrapped nor dual, and none requires
-        grad), and so kept as outside it; tables that a transform wraps are used, not kept.
+        grad), and so kept as outside it; tables that a transform wraps are used, not kept. One set is kept:
+        that of the last build, whose dtype and device a read of other ones replaces.
         """
         key = (self.points.dtype, self.points.device)
         work = self._work.get(key)
@@ -667,10 +678,13 @@ class SpaceEvaluator(EvaluatorBase):
     pass the full-precision points again with :meth:`update_points`. Any cast
     or move drops the cached geometry, which is recomputed from the cast
     points. The replicas of :class:`torch.nn.DataParallel` start without
-    cached geometry and rebuild it, with the working tables, in every forward
-    (about 3 ms per forward on two GPUs in one measurement); their results
-    are exact. Casting the module to a complex dtype leaves the geometry real;
-    complex DOF vectors need no cast.
+    cached geometry and rebuild it, with the working tables, in every
+    forward. In one measurement on two GPUs their forward outputs equalled
+    those of one GPU exactly, the gradients of the points differed from them
+    by up to 1.42e-14, and the rebuild cost about 3 ms more per forward
+    (6.69–7.09 ms, against 3.65–4.27 ms before #150). Casting the module to
+    a complex dtype leaves the geometry real; complex DOF vectors need no
+    cast.
 
     Parameters
     ----------

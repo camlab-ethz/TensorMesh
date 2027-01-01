@@ -1,16 +1,19 @@
 """What both evaluators retain between reads, and what they build again.
 
-Working tables are built once per dtype and device, also by an evaluator read only inside
-:mod:`torch.func` transforms: there they are built with the transforms disabled, from plain
-reference tables, and kept; where that cannot be done (no such switch in torch, or reference
-tables a transform could wrap) they are built inside every read and not kept, as before. Either
-way the values are those of tables built outside any transform, and casts and moves rebuild
-them. A read begins no memo for points that carry a graph (a ``grad_fn``): a call that gives
+Working tables are built once and kept while the dtype and device stay the same, also by an
+evaluator read only inside :mod:`torch.func` transforms: there they are built with the transforms
+disabled, from plain reference tables, and kept; where that cannot be done (no such switch in
+torch, or reference tables a transform could wrap) they are built inside every read and not kept,
+as before (the build counts assume the switch). Either way the values are those of tables built
+outside any transform, and casts and moves rebuild them. A read begins no memo for points that
+carry a graph (a ``grad_fn``), nor for points whose graph torch refuses to read: a call that gives
 them, without grad, leaves neither them nor their graph behind; ``update_points`` begins one for
-the points it is given, which are cached, also after an in-place change of them, until a call reads
-geometry of other points or of another connectivity, or the module is loaded or moved; a leaf is
-still cached. ``update_points`` with the points held keeps the geometry of the tensors
-held and drops a memo of another connectivity that a call left.
+the points it is given, which are cached, also after an in-place change of them, until an
+assignment replaces them (which frees them at once), a call reads geometry of other points or of
+another connectivity, or the module is loaded or moved; a leaf is still cached. Nothing dual is
+kept where inference mode or a transform hides the tangent. ``update_points`` with the points
+held keeps the geometry of the tensors held and drops a memo of another connectivity that a call
+left.
 
 Exact values: on the unit square of 2 x 2 cells (8 triangles), "Lagrange" 1, the cell evaluator
 has the sums (JxW, x) = (s^2, 24 s) at s times its points and the trace of the 8 boundary facets
