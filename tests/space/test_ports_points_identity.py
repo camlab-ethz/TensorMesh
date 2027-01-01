@@ -12,6 +12,7 @@ recorded and uses the counter only for that one; for any other tensor the coordi
   and then followed (its in-place changes are seen, those of the tensor it replaced are not).
 * A deep copy of a port whose points moved after it recorded them at version 1: refused, as the original is;
   copies (shallow and deep) of an unchanged port serve its quantities and see later changes of their points.
+* Copies keep the attributes that a subclass keeps in ``__slots__``.
 """
 import copy
 
@@ -124,3 +125,21 @@ def test_copies_of_an_unchanged_port(kind, copier):
         _refused(port)
     else:
         _same(port, values)
+
+
+class _Labelled(WavePort):
+    __slots__ = ("label",)
+
+
+# catches: a copy without the attributes that a subclass keeps in __slots__, dropped by a copy state made of the
+# instance dictionary alone
+@pytest.mark.parametrize("copier", ["copy", "deepcopy"])
+def test_copies_keep_the_slots_of_a_subclass(copier):
+    mode, _ = rectangular_te(1, 0, (0, 0, 0), (A, 0, 0), (0, B, 0))
+    port = _Labelled(TimeHarmonicMaxwell.from_spaces({"E": FunctionSpace(_mesh(), "N1curl", 1)}), "zmin", mode,
+                     dirichlet=WALLS)
+    port.label = "input"
+    values = [q.clone() for q in _quantities(port)]
+    other = getattr(copy, copier)(port)
+    assert other.label == "input"
+    _same(other, values)

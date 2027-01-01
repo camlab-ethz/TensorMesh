@@ -88,6 +88,7 @@ replaces them for the next frequency of a sweep, with the same
 
 **Experimental:** the interface may still change.
 """
+import copyreg
 import dataclasses
 import inspect
 import math
@@ -773,10 +774,12 @@ class _PortBase:
 
     def __getstate__(self):
         # A copy (copy, deepcopy, pickling) compares the coordinates at its first check: its points tensor starts
-        # a version counter of its own, which can show the recorded number.
+        # a version counter of its own, which can show the recorded number. The attributes that a subclass keeps in
+        # __slots__ are copied, as by the default state.
         state = self.__dict__.copy()
         state.pop("_marked_points", None)
-        return state
+        slots = {name: getattr(self, name) for name in copyreg._slotnames(type(self)) if hasattr(self, name)}
+        return (state, slots) if slots else state
 
     # ------------------------------------------------------------------ #
     # state
