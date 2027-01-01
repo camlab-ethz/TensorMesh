@@ -56,7 +56,7 @@ checks two layers parallel to the flow. With $k=2$ below $y=1/2$ and
 $k=1$ above, $p=1-x$ and $Q=3/2$.
 
 Finally, the script doubles the permeability in just one triangle of an
-otherwise uniform square. It tests the flux equation with the original
+otherwise uniform square. It tests the flux equation with the requested
 cell permeabilities, checks the derivative in that triangle by centered
 differences and compares $\partial Q/\partial\log k_i$ with
 $\int_i |u|^2/k_i$ in every cell.
