@@ -115,7 +115,10 @@ class ImplicitDiffusion:
     tensor; an inference tensor has none, so the object keeps a copy of each
     and compares the values on every call, which costs a pass over them (build
     the law's tensors and points outside ``torch.inference_mode`` to avoid
-    it). The assembled values carry the graph of the assembly
+    it). Build a new object also after a load in PyTorch's swap mode
+    (``torch.__future__.set_swap_module_params_on_conversion(True)``), which
+    can replace the storage of a parameter or buffer without changing its
+    identity or version. The assembled values carry the graph of the assembly
     back to the parameters of the law that require gradients, and one
     backward pass frees it, as for any tensor computed once from
     parameters: for a second backward pass through solves of the same
