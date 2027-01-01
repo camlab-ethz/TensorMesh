@@ -68,4 +68,6 @@ jobs:
         # hyper-threaded runner), one BLAS thread each.
         env:
           OMP_NUM_THREADS: "1"
-        run: pytest tests/ -v -n 4 --dist load
+        run: |
+          python examples/fluid/dg_imex/common.py --check
+          pytest tests/ -v -n 4 --dist load

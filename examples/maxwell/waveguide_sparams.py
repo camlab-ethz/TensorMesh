@@ -543,7 +543,12 @@ def main(n: int = 10, n_freq: int = 9, plot=None, degree: int = 1) -> dict:
 
 
 def check() -> bool:
-    """Check refinement, passivity and sensitivity to the permittivity of a short guide's plug."""
+    """Check refinement, passivity and sensitivity to the permittivity of a short guide's plug.
+
+    AD and FD combine the derivatives along the real and imaginary directions
+    into one complex number each. The bound on the modulus of their difference
+    is ``1e-6 * max(1, |FD|) + 1e-6 * |FD|``.
+    """
     a, b, length = 0.02, 0.01, 0.03
     plug = (0.005, 0.015)
     freqs = (9e9, 10e9)
@@ -593,13 +598,18 @@ def check() -> bool:
 
     eps = torch.tensor(lossy, dtype=torch.complex128, requires_grad=True)
     values = objectives(eps)
-    gradients = [torch.autograd.grad(v, eps, retain_graph=True)[0] for v in values]
     # For a real objective, PyTorch returns d/d(Re eps) + i d/d(Im eps).
     h = 1e-5
     real = (objectives(lossy + h) - objectives(lossy - h)) / (2 * h)
     imag = (objectives(lossy + 1j * h) - objectives(lossy - 1j * h)) / (2 * h)
     differences = torch.complex(real, imag).tolist()
-    for label, grad, fd in zip(("sum |S21|^2", "sum Re S11"), gradients, differences):
+    for label, value, fd in zip(("sum |S21|^2", "sum Re S11"), values, differences):
+        grad = None
+        if value.requires_grad:
+            grad = torch.autograd.grad(value, eps, retain_graph=True, allow_unused=True)[0]
+        if grad is None:
+            report(False, f"n=4 missing derivative, autograd cannot trace {label} to eps")
+            continue
         ad = grad.item()
         tol = 1e-6 * max(1.0, abs(fd)) + 1e-6 * abs(fd)
         report(

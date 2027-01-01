@@ -476,6 +476,13 @@ def test_waveguide_check(monkeypatch, capsys):
     assert "FAIL" in capsys.readouterr().out
 
 
+def test_waveguide_reports_missing_gradient(capsys):
+    with torch.no_grad():
+        assert not ex().check()
+    output = capsys.readouterr().out
+    assert "FAIL" in output and "missing derivative" in output and "cutoff" in output
+
+
 # catches: main that does not run, returns another schema (keys, nesting, CPU float64 frequencies
 # linspace(8e9, 10e9, n_freq), CPU complex128 [n_freq] tensors), _ref values that are not analytic's (my closed form:
 # WR-90, L = 50 mm, the plug eps_r 1.5 in (10 mm, 30 mm)), computed values far from them (at n = 6, measured with an

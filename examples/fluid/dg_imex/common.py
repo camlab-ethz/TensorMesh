@@ -168,12 +168,25 @@ def wave_energy(n, nu, t_end, steps):
 
 
 def check():
-    """Check the periodic wave on two grids and print each result and its bound."""
+    """Require a fourfold reduction in the errors of the wave and its energy derivative.
+
+    These two grids can miss small errors in the coefficients. With the reference
+    unchanged, using velocity (1.05, 0.5) or multiplying the diffusivity by 1.003
+    in the solver still passed this check.
+    """
     results = []
 
     def report(ok, message):
         print("PASS" if ok else "FAIL", message)
         results.append(ok)
+
+    def refinement(label, errors):
+        coarse, fine = errors
+        ratio = f"{coarse / fine:.6f}" if fine else "undefined (zero fine error)"
+        report(
+            all(map(math.isfinite, errors)) and fine <= coarse / 4,
+            f"{label} n=6 {coarse:.6e}, n=12 {fine:.6e}, ratio {ratio} (required >= 4)",
+        )
 
     nu = torch.tensor(0.02, dtype=torch.float64, requires_grad=True)
     steps, dt = 10, 0.001
@@ -190,7 +203,13 @@ def check():
         report(drift < 1e-11, f"n={n} mass drift {drift:.6e} < 1e-11")
         errors.append(law.error(u, lambda x: 1.0 + exact(x, t_end)).item())
 
-        ad = torch.autograd.grad(energy, nu)[0].item()
+        grad = None
+        if energy.requires_grad:
+            grad = torch.autograd.grad(energy, nu, allow_unused=True)[0]
+        if grad is None:
+            report(False, f"n={n} missing dE/dnu, autograd cannot trace E to nu")
+            continue
+        ad = grad.item()
         derivative_errors.append(abs(ad - exact_derivative))
         report(
             math.isfinite(energy.item()) and math.isfinite(ad) and ad < 0,
@@ -206,15 +225,9 @@ def check():
                 f"n={n} h={h:g} FD={fd:.12f}, |FD| > 1e-5, |AD-FD| {abs(ad - fd):.6e} <= {tol:.6e}",
             )
 
-    report(
-        all(map(math.isfinite, errors)) and errors[1] < errors[0],
-        f"L2 error at n=12 {errors[1]:.6e} < {errors[0]:.6e} at n=6",
-    )
-    report(
-        all(map(math.isfinite, derivative_errors)) and derivative_errors[1] < derivative_errors[0],
-        f"dE/dnu error at n=12 {derivative_errors[1]:.6e} < {derivative_errors[0]:.6e} at n=6 "
-        f"(exact {exact_derivative:.10f})",
-    )
+    refinement("L2 error", errors)
+    if len(derivative_errors) == 2:
+        refinement(f"dE/dnu error (exact derivative {exact_derivative:.10f})", derivative_errors)
     print("This smooth wave does not test derivatives at a shock.")
     return all(results)
 

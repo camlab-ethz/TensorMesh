@@ -371,13 +371,20 @@ def test_travelling_wave_rates_periodic(p, measured):
     check_rate(V.rate(*errors), measured, "travelling wave, periodic, p = %d, errors %s" % (p, errors))
 
 
-def test_periodic_wave_example(monkeypatch, capsys):
+@pytest.fixture(scope="module")
+def imex_example():
     path = Path(__file__).resolve().parents[2] / "examples" / "fluid" / "dg_imex" / "common.py"
     spec = importlib.util.spec_from_file_location("dg_imex_example", path)
     example = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(example)
-    assert example.check()
-    assert "shock" in capsys.readouterr().out
+    return example
+
+
+def test_periodic_wave_example(imex_example, capsys):
+    assert imex_example.check()
+    output = capsys.readouterr().out
+    assert output.count("required >= 4") == 2
+    assert "shock" in output
 
     # Integrate the returned states with independent basis tables and quadrature.
     nu = torch.tensor(0.02, dtype=DT, requires_grad=True)
@@ -388,7 +395,7 @@ def test_periodic_wave_example(monkeypatch, capsys):
     rule = R.triangle_rule(6)
     errors, derivative_errors = [], []
     for n in (6, 12):
-        energy, law, u0, u = example.wave_energy(n, nu, t_end, 10)
+        energy, law, u0, u = imex_example.wave_energy(n, nu, t_end, 10)
         W = law.space
         assert W.degree == 2 and len(law.boundary) == 0
         mass = G.own_integral(W.mesh, 2, W.cell_dofs, torch.stack((u0, u)), rule)
@@ -400,13 +407,37 @@ def test_periodic_wave_example(monkeypatch, capsys):
         grad = torch.autograd.grad(energy, nu)[0].item()
         assert grad < 0
         derivative_errors.append(abs(grad - derivative))
-    assert errors[1] < errors[0]
-    assert derivative_errors[1] < derivative_errors[0]
+    assert errors[1] <= errors[0] / 4
+    assert derivative_errors[1] <= derivative_errors[0] / 4
 
+
+def test_periodic_wave_rejects_zero_velocity(imex_example, monkeypatch, capsys):
+    # Stop advection in the law but keep the exact wave travelling at its original speed.
+    monkeypatch.setattr(imex_example, "VELOCITY", (0.0, 0.0))
+    assert not imex_example.check()
+    assert "FAIL L2 error" in capsys.readouterr().out
+
+
+def test_periodic_wave_rejects_doubled_diffusion(imex_example, monkeypatch, capsys):
+    # AD and finite differences both see the same wrong diffusivity.
+    make_law = imex_example.make_law
+    monkeypatch.setattr(imex_example, "make_law", lambda n, degree, nu: make_law(n, degree, 2 * nu))
+    assert not imex_example.check()
+    assert "FAIL dE/dnu error" in capsys.readouterr().out
+
+
+def test_periodic_wave_rejects_zero_sensitivity(imex_example, monkeypatch, capsys):
     # If time stands still, AD and finite differences agree at zero. This must fail.
-    monkeypatch.setattr(example, "imex", lambda law, scheme, implicit, u0, t_end, steps: u0)
-    assert not example.check()
+    monkeypatch.setattr(imex_example, "imex", lambda law, scheme, implicit, u0, t_end, steps: u0)
+    assert not imex_example.check()
     assert "FAIL" in capsys.readouterr().out
+
+
+def test_periodic_wave_reports_missing_gradient(imex_example, capsys):
+    with torch.no_grad():
+        assert not imex_example.check()
+    output = capsys.readouterr().out
+    assert "FAIL" in output and "missing dE/dnu" in output and "shock" in output
 
 
 _PURE = {}
