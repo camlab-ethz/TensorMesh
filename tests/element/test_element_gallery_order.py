@@ -58,7 +58,8 @@ def gallery():
 
 
 #: the options the reference files depend on, and a quiet terminal
-OPTIONS = {"General.Terminal": 0, "Mesh.ScalingFactor": 1, "Mesh.Binary": 0, "Mesh.MshFileVersion": 4.1}
+OPTIONS = {"General.Terminal": 0, "Mesh.ScalingFactor": 1, "Mesh.Binary": 0, "Mesh.MshFileVersion": 4.1,
+           "Mesh.SaveParametric": 0}
 
 
 @pytest.fixture(scope="module")
