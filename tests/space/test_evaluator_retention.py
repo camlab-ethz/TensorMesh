@@ -451,6 +451,68 @@ def test_points_whose_graph_torch_refuses_to_read(how, kind, monkeypatch):
     assert (obj.points is view) == (how != "call"), "the points held"
 
 
+# catches: points with a graph given to update_points and then replaced by an assignment or deleted,
+# which the memo update_points began kept alive with their graph until the next geometry read (also
+# with no read in between), and served to a later call given them, which left them behind -- after
+# the assignment (or the deletion) nothing of theirs is alive once the caller drops them, whatever
+# read them before (nothing, a read with grad, under inference mode or without grad), also after a
+# call without grad given them; the module reads its own points afterwards.
+@pytest.mark.parametrize("before", ["nothing", "grad", "inference", "no_grad"])
+@pytest.mark.parametrize("how", ["assignment", "deletion", "assignment-and-call"])
+@pytest.mark.parametrize("kind", KINDS)
+def test_points_given_to_update_points_and_replaced_are_not_held(how, before, kind):
+    obj = _square(kind)
+    own = obj.points
+    q, leaf, refs = _points_with_a_graph(own, 2.0)
+    obj.update_points(q)
+    if before == "grad":
+        _measure(obj).sum().backward()
+    elif before == "inference":
+        with torch.inference_mode():
+            assert _sums(obj) == pytest.approx(_exact(kind, 2.0))
+    elif before == "no_grad":
+        with torch.no_grad():
+            assert _sums(obj) == pytest.approx(_exact(kind, 2.0))
+    if how == "deletion":
+        del obj.points
+    else:
+        obj.points = own
+    if how == "assignment-and-call":
+        with torch.no_grad():
+            assert torch.func.functional_call(_Call(obj), {"obj.points": q}, (lambda: _sums(obj),)) == \
+                pytest.approx(_exact(kind, 2.0)), "the call"
+    del q, leaf
+    assert _alive(refs) == 0, "the points given to update_points, or their graph, are kept"
+    if how == "deletion":
+        obj.update_points(own)
+    assert _sums(obj) == pytest.approx(_exact(kind)), "its own points"
+
+
+# catches: a release of the memo at the swaps of functional_call, which write the buffer itself --
+# points with a graph held stay served from their memo across calls without grad given them, or
+# given other points that no geometry read reaches: nothing is computed again.
+@pytest.mark.parametrize("given", ["the-points-held", "other-points-unread"])
+@pytest.mark.parametrize("kind", KINDS)
+def test_the_swaps_of_functional_call_keep_the_memo_of_the_points_held(given, kind, monkeypatch):
+    obj = _square(kind)
+    run = _Call(obj)
+    q = _points_with_a_graph(obj.points, 1.5)[0]
+    obj.update_points(q)
+    with torch.no_grad():
+        _sums(obj)
+    memo = obj._memo
+    builds = _counting(monkeypatch, trace_module if kind == "trace" else evaluate_module)
+    with torch.no_grad():
+        for call in (1, 2):
+            if given == "the-points-held":
+                assert torch.func.functional_call(run, {"obj.points": q}, (lambda: _sums(obj),)) == \
+                    pytest.approx(_exact(kind, 1.5)), "call %d" % call
+            else:
+                torch.func.functional_call(run, {"obj.points": 2 * q.detach()}, (lambda: obj.points.shape,))
+        assert _sums(obj) == pytest.approx(_exact(kind, 1.5)), "the read after the calls"
+    assert not builds and obj._memo is memo, "the memo of the points held was released by the calls"
+
+
 # ======================================================================================
 # update_points with the tensors held
 # ======================================================================================

@@ -136,7 +136,9 @@ class EvaluatorBase(nn.Module):
       the memo only for the tensors the module holds at that moment, and
       otherwise computes from them and releases a memo it cannot serve: points
       that an assignment or :func:`torch.func.functional_call` puts in the
-      buffer get their own geometry, and no read changes the registered names.
+      buffer get their own geometry, an assignment to ``points`` (or ``del``)
+      releases at once a memo of points no longer held, and no read changes
+      the registered names.
       No new geometry is kept while the points require grad with grad mode
       on (every call then builds its own graph, the rule of
       :class:`~tensormesh.Transformation`, #68), checked again once a result
@@ -157,22 +159,26 @@ class EvaluatorBase(nn.Module):
       ``deepcopy``, pickling) and :class:`~torch.nn.DataParallel` replicas
       start without cached geometry. After a call that read geometry of other
       points without grad, the memo keeps those points, if they carry no
-      graph, until the next geometry read, ``update_points``, load or cast.
+      graph, until the next geometry read, ``update_points``, assignment to
+      ``points``, load or cast.
       Not noticed: changes no version counter records (``points.data``
       edits), in-place changes of returned geometry (a read may return the
       cached tensor itself). Calls and reads must be serialized: one that
       overlaps a call of another thread can see the buffers of that call.
     * For points that carry a graph (a ``grad_fn``) only :meth:`update_points`
       begins a memo, for the points it is given (the module holds them and
-      their graph anyway), and a read after an in-place change of them begins
-      it again; a read begins none for other such points, which would hold
-      the points of a call and their graph after the call, nor for points
-      whose graph torch refuses to read (a view made without grad of a base
-      that requires grad, changed in place since). Such points held are
-      therefore computed at every read once their memo is released or
-      dropped (by a call that read geometry of other points or of another
-      connectivity tensor, a load, a cast or a move), until they are given to
-      :meth:`update_points` again.
+      their graph anyway; an assignment of other points releases it at
+      once), and a read after an in-place change of them begins it again; a
+      read begins none for other such points, which would hold the points of
+      a call and their graph after the call, nor for points whose graph
+      torch refuses to read (a view made without grad of a base that
+      requires grad, changed in place since). Such points held are therefore
+      computed at every read once their memo is released or dropped (by a
+      call that read geometry of other points or of another connectivity
+      tensor, a load, a cast or a move), until they are given to
+      :meth:`update_points` again. A memo that :meth:`update_points` begins
+      inside a :func:`~torch.func.functional_call` keeps the points it was
+      given after the call, until the next geometry read.
     * Under :func:`torch.inference_mode`, the tensors an evaluator keeps stay
       usable by autograd afterwards: index buffers are built outside inference
       mode, and a copy of the points (contiguous, moved or cast) keeps the
@@ -249,6 +255,23 @@ class EvaluatorBase(nn.Module):
             self._drop_geometry()
             if _graph(points):                        # held, with their graph: a memo of theirs holds nothing more
                 self._begin(points, given=True)
+
+    def __setattr__(self, name: str, value) -> None:
+        # An assignment to ``points`` releases at once a memo of points no longer held, which would hold them
+        # (and their graph) until the next read. functional_call writes the buffer itself: its swaps keep it.
+        nn.Module.__setattr__(self, name, value)
+        if name == "points":
+            self._release_displaced()
+
+    def __delattr__(self, name: str) -> None:
+        nn.Module.__delattr__(self, name)
+        if name == "points":
+            self._release_displaced()
+
+    def _release_displaced(self) -> None:
+        memo = getattr(self, "_memo", _UNBOUND)
+        if memo.points is not None and memo.points is not getattr(self, "points", None):
+            self._memo = _UNBOUND
 
     @property
     def dtype(self) -> torch.dtype:
