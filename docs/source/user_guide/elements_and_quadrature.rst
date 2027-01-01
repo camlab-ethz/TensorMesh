@@ -67,10 +67,14 @@ linear and higher-order variants for each:
 
 .. note::
 
-   The quadrilaterals that load from Gmsh have every node in place, but the
-   quadrilateral basis, whatever the source of the mesh, can give inaccurate
-   integrals and Jacobians, especially at orders 8 to 10 in float64, at lower
-   orders in float32, or for coordinates large compared with the cell size.
+   Generating, reading, writing and converting meshes of these element types
+   work as before at every order. Building their shape functions, which an
+   assembler does in the dtype of the points, by default those of the mesh,
+   raises ``ValueError`` above the limit of that dtype, for example 7 for
+   quadrilaterals in float64 and 3 in float32. :ref:`basis-order-limits`
+   lists the limits of every element, when the assemblers raise, and the
+   errors below the limits, which are larger for coordinates large compared
+   with the cell size.
 
 The mapping between strings and dimensions / orders is exposed as two
 plain dicts:
@@ -262,7 +266,12 @@ Internally TensorMesh evaluates the polynomial-space terms at the
 basis nodes, inverts the resulting Vandermonde matrix, and pushes the
 coefficients into a :class:`~tensormesh.element.Polynomials` (batched
 polynomial) object. The output satisfies the Lagrange property
-:math:`\phi_b(\boldsymbol{\xi}_{b'}) = \delta_{bb'}`.
+:math:`\phi_b(\boldsymbol{\xi}_{b'}) = \delta_{bb'}` up to rounding errors
+that grow with the order. No shape functions are built above the limit of
+the dtype they are computed in, where ``get_basis_fns`` raises
+``ValueError`` instead, and up to the highest order of the mesh types the
+shape functions it returns have small errors (see
+:ref:`basis-order-limits`).
 
 .. code-block:: python
 
