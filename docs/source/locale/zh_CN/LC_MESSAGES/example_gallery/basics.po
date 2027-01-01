@@ -8,7 +8,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: TensorMesh 0.1.0\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-08-04 21:20+0200\n"
+"POT-Creation-Date: 2027-01-01 01:21+0100\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language: zh_CN\n"
@@ -17,17 +17,17 @@ msgstr ""
 "MIME-Version: 1.0\n"
 "Content-Type: text/plain; charset=utf-8\n"
 "Content-Transfer-Encoding: 8bit\n"
-"Generated-By: Babel 2.18.0\n"
+"Generated-By: Babel 2.19.0\n"
 
-#: ../../source/example_gallery/basics.rst:2 aca5249ba277455eaf7eb61ad0a9a08d
+#: ../../source/example_gallery/basics.rst:2 00790ad78d334c67b27c874bd19defc1
 msgid "Basics & Visualization"
 msgstr "基础与可视化"
 
-#: ../../source/example_gallery/basics.rst:4 1ae4e15a64ae4e00bade4bd633b3a91c
+#: ../../source/example_gallery/basics.rst:4 5bef6246e9a1489a9906068c58db7d69
 msgid "Open in Colab"
 msgstr "在 Colab 中打开"
 
-#: ../../source/example_gallery/basics.rst:8 965826cd26fe4f88bf332cdd75d711e4
+#: ../../source/example_gallery/basics.rst:8 368290e8eed5459ca54d11f84d2ac45e
 msgid ""
 "Four short scripts in ``examples/basics/`` that visualize the building "
 "blocks of FEM in TensorMesh: where interpolation nodes sit on the "
@@ -41,7 +41,7 @@ msgstr ""
 "中有限元方法的基础构件：插值节点在参考单元上的分布位置、形函数的形态、内部节点编号与 Gmsh / VTK "
 "编号的对比，以及网格生成器的产物。这些脚本都不求解偏微分方程——它们的作用是让底层对象变得直观可见，并对库中其他地方使用的约定进行合理性检查。"
 
-#: ../../source/example_gallery/basics.rst:16 2d5027986e284bdb8bd1d8a8e4156d9a
+#: ../../source/example_gallery/basics.rst:16 cf4c149998cc42089fbc68f0e72da88f
 msgid ""
 "If you are reading this page after the "
 ":doc:`../user_guide/elements_and_quadrature` user-guide page, treat these"
@@ -50,11 +50,11 @@ msgstr ""
 "如果你是在阅读 :doc:`../user_guide/elements_and_quadrature` "
 "用户指南页面之后才来到本页，可以把这些脚本当作与之配套的图册。"
 
-#: ../../source/example_gallery/basics.rst:22 1e25a46e2a274c9aaf6ff2ad8d1c647f
+#: ../../source/example_gallery/basics.rst:22 8c89396642d443d5a853d67171c434e3
 msgid "Interpolation nodes"
 msgstr "插值节点"
 
-#: ../../source/example_gallery/basics.rst:24 37f34e11e38340ca8c3354b51f8a37f5
+#: ../../source/example_gallery/basics.rst:24 f9c907f7cbd44a0c8a90c8ae93aa4b72
 msgid ""
 "``examples/basics/basis.py`` plots the spatial distribution of "
 "interpolation (Lagrange) nodes on the reference element for all seven "
@@ -71,11 +71,11 @@ msgstr ""
 ":class:`~tensormesh.Prism`——在 1 至 4 "
 "阶下，参考单元上插值（拉格朗日）节点的空间分布。每个单元类的驱动代码只有一行："
 
-#: ../../source/example_gallery/basics.rst:32 d7186df396c54d759a804d862995b91f
+#: ../../source/example_gallery/basics.rst:32 ff308e46ace1494f9ab74b3c0c88ec9e
 msgid "examples/basics/basis.py (essence)"
 msgstr "examples/basics/basis.py（核心）"
 
-#: ../../source/example_gallery/basics.rst:46 e8e59852a95348298c0294bbb419af97
+#: ../../source/example_gallery/basics.rst:46 52ac3d367e5f46e0bdbb6fab78f8462c
 #, python-brace-format
 msgid ""
 "The number of basis points grows quickly with order: :math:`(p+1)^d` for "
@@ -86,7 +86,7 @@ msgstr ""
 "基函数节点的数量随阶数迅速增长：张量单元为 :math:`(p+1)^d`\\ ，单纯形单元为 :math:`\\binom{p+d}{d}`\\"
 " 。当高阶求解出现问题时，了解这些节点的位置是首要的合理性检查。"
 
-#: ../../source/example_gallery/basics.rst:52 3d7baefe075941b99b8ef1f968709aa0
+#: ../../source/example_gallery/basics.rst:52 b7a23f47823947cbb770c38240906f5b
 msgid ""
 "The seven panels below show the Lagrange-node layout for every supported "
 "element class at orders 1–4. Each panel reads left-to-right by order; "
@@ -95,150 +95,501 @@ msgstr ""
 "下面七幅图展示了每种受支持单元类在 1–4 阶下的拉格朗日节点布局。每幅图按阶数从左到右排列；节点索引与内部 "
 "``element.get_basis(order)`` 的编号一致。"
 
-#: ../../source/example_gallery/basics.rst:57 7ac2b1f93c48423c8ff3d32c4a829d6e
+#: ../../source/example_gallery/basics.rst:57 c7531cb513f74a4b8cf6e1a40618a40b
 msgid "Line element interpolation nodes"
 msgstr "线单元插值节点"
 
-#: ../../source/example_gallery/basics.rst:61 f589fcf92f644b5f9d18dd0d216d796a
+#: ../../source/example_gallery/basics.rst:61 9878f58c5297446099ef5bc319b330c1
 msgid "``Line`` element — lexicographic ordering on :math:`[0, 1]`."
 msgstr "``Line`` 单元——在 :math:`[0, 1]` 上的字典序编号。"
 
-#: ../../source/example_gallery/basics.rst:63 d879183742984b6c8a11f701b9eefbca
+#: ../../source/example_gallery/basics.rst:63 0ccfeb4779764b8e87cb80c51402af53
 msgid "Triangle element interpolation nodes"
 msgstr "三角形单元插值节点"
 
-#: ../../source/example_gallery/basics.rst:67 64714b3facc140daa4cb7d47aa80a8fe
+#: ../../source/example_gallery/basics.rst:67 32e6d71e51f14eefb4f5f69703e32367
 msgid ""
 "``Triangle`` element — simplex ordering with vertex nodes first, then "
 "edge nodes, then interior nodes."
 msgstr "``Triangle`` 单元——单纯形编号，先排顶点节点，再排边节点，最后排内部节点。"
 
-#: ../../source/example_gallery/basics.rst:70 4023f1e430bc4aa6a331683c7d4e7927
+#: ../../source/example_gallery/basics.rst:70 3dd57cb1ebba493b90a2ee1f63e7246d
 msgid "Quadrilateral element interpolation nodes"
 msgstr "四边形单元插值节点"
 
-#: ../../source/example_gallery/basics.rst:74 d1731a20cbdc486e964b87b63114f692
+#: ../../source/example_gallery/basics.rst:74 143baa7b99a74e238df6e226f210635a
 msgid "``Quadrilateral`` element — tensor-product Lagrange nodes."
 msgstr "``Quadrilateral`` 单元——张量积拉格朗日节点。"
 
-#: ../../source/example_gallery/basics.rst:76 615942cae7b34cbbac8251a217a6bda8
+#: ../../source/example_gallery/basics.rst:76 08bd2abb8b3f474da46b15e2a0aac44b
 msgid "Tetrahedron element interpolation nodes"
 msgstr "四面体单元插值节点"
 
-#: ../../source/example_gallery/basics.rst:80 1dd3891802bd4bd092a921ee78436362
+#: ../../source/example_gallery/basics.rst:80 f2ed5bce65de4f03a0eda3a8702af664
 msgid "``Tetrahedron`` element — 3D simplex."
 msgstr "``Tetrahedron`` 单元——三维单纯形。"
 
-#: ../../source/example_gallery/basics.rst:82 39c749ea1f18418dbb6ee9fb22c94ef7
+#: ../../source/example_gallery/basics.rst:82 b8216536ef5e4401b000a9a51600451c
 msgid "Hexahedron element interpolation nodes"
 msgstr "六面体单元插值节点"
 
-#: ../../source/example_gallery/basics.rst:86 12ae2223bc884da1b94d339b4e3cdc3f
+#: ../../source/example_gallery/basics.rst:86 70a467608771458db58a1c99e0dcdceb
 msgid "``Hexahedron`` element — 3D tensor product."
 msgstr "``Hexahedron`` 单元——三维张量积。"
 
-#: ../../source/example_gallery/basics.rst:88 295d62499f734657a467c897e086b983
+#: ../../source/example_gallery/basics.rst:88 9e223215afb847b6a8ad940e11b19642
 msgid "Prism element interpolation nodes"
 msgstr "三棱柱单元插值节点"
 
-#: ../../source/example_gallery/basics.rst:92 002ba2bcd1474ed283dd0cf2a705c534
+#: ../../source/example_gallery/basics.rst:92 14db9daf4ccf45c0817940d764e949a4
 msgid "``Prism`` (wedge) element — triangle :math:`\\times` line."
 msgstr "``Prism``\\ （楔形）单元——三角形 :math:`\\times` 线。"
 
-#: ../../source/example_gallery/basics.rst:94 1a96d00e94ef4f33afc1a3172781eef1
+#: ../../source/example_gallery/basics.rst:94 b753982558ec4a0eb1243ae8b8475b7b
 msgid "Pyramid element interpolation nodes"
 msgstr "四棱锥单元插值节点"
 
-#: ../../source/example_gallery/basics.rst:98 f560dfcba35846a3b831d86c0422a734
+#: ../../source/example_gallery/basics.rst:98 22ac9bd809ac4877844e0d0fa493fe68
 msgid "``Pyramid`` element — square base, apex at the top."
 msgstr "``Pyramid`` 单元——方形底面，顶点在上方。"
 
-#: ../../source/example_gallery/basics.rst:102 bd5f9505514d4f15a55ba45544cbf084
+#: ../../source/example_gallery/basics.rst:102 a7e63ceb0fcf496aaadfd1a16f29550a
 msgid "Shape functions"
 msgstr "形函数"
 
-#: ../../source/example_gallery/basics.rst:104 8a07a9b2fa4d4329aa88b15650390a4c
+#: ../../source/example_gallery/basics.rst:104 61dc1df945d14439a80420ee67d77531
 msgid ""
 "``examples/basics/basis_fn.py`` plots the polynomial shape functions "
-"themselves. For 1D elements they appear as curves on :math:`[-1,1]`; for "
+"themselves. For 1D elements they appear as curves on :math:`[0,1]`; for "
 "2D elements as 3D surfaces on the reference triangle or square; for 3D "
 "elements one figure per order with a slice through the volume."
 msgstr ""
-"``examples/basics/basis_fn.py`` 绘制多项式形函数本身。对于一维单元，它们表现为 :math:`[-1,1]` "
+"``examples/basics/basis_fn.py`` 绘制多项式形函数本身。对于一维单元，它们表现为 :math:`[0,1]` "
 "上的曲线；对于二维单元，表现为参考三角形或方形上的三维曲面；对于三维单元，每个阶数对应一幅图，并带有一个穿过体积的切片。"
 
-#: ../../source/example_gallery/basics.rst:110 7e85fea877df4de390da32e4eabb91f8
+#: ../../source/example_gallery/basics.rst:110 ef287ee99b7f419b960df22708d7824d
 msgid ""
-"The script uses ``element.get_basis_fns(order)``, the same call "
-":class:`~tensormesh.ElementAssembler` makes during assembly. If a shape "
-"function looks wrong here, it is wrong in your assembled matrix too."
+"The script uses ``element.get_basis_fns(order, torch.float64)``, the call"
+" :class:`~tensormesh.ElementAssembler` makes when it assembles on a "
+"float64 mesh. If a shape function looks wrong here, it is wrong in your "
+"assembled matrix too."
 msgstr ""
-"该脚本使用 ``element.get_basis_fns(order)``\\ ，这与 "
-":class:`~tensormesh.ElementAssembler` "
-"在装配过程中所做的调用相同。如果某个形函数在这里看起来有误，那么它在你装配出的矩阵中同样有误。"
+"该脚本使用 ``element.get_basis_fns(order, torch.float64)``\\ ，这正是 "
+":class:`~tensormesh.ElementAssembler` 在 float64 "
+"网格上装配时所做的调用。如果某个形函数在这里看起来有误，那么它在你装配出的矩阵中同样有误。"
 
-#: ../../source/example_gallery/basics.rst:115 50f82ff4416f448d8eddd83c37832fd4
+#: ../../source/example_gallery/basics.rst:115 6279064c13a641ce97128d97e3709273
 msgid ""
-"In principle ``get_basis_fns`` accepts **arbitrary** polynomial order — "
-"there is no hard cap baked into the API. The figures below show 1D and 2D"
-" shape functions at orders 1–3 (plus the full composite view) and 3D "
-"shape functions at order 1; higher 3D orders are equally available, they "
-"are simply omitted here for space."
+"The figures below show 1D and 2D shape functions at orders 1–4 and 3D "
+"shape functions at order 1; the script also writes the 3D shape functions"
+" of orders 2–4. Orders 1–4 are accurate in float64 for every element; the"
+" orders each element accepts are listed below."
 msgstr ""
-"原则上 ``get_basis_fns`` 接受\\ **任意**\\ 多项式阶数——API 中并未内置硬性上限。下面的图展示了 1–3 "
-"阶的一维和二维形函数（外加完整的合成视图），以及 1 阶的三维形函数；更高阶的三维形函数同样可用，这里仅出于篇幅原因略去。"
+"下面的图展示了 1–4 阶的一维和二维形函数，以及 1 阶的三维形函数；脚本还会输出 2–4 阶的三维形函数。在 float64 下，每种单元的 "
+"1–4 阶形函数都是精确的；各单元接受的阶数列于下文。"
 
-#: ../../source/example_gallery/basics.rst:124 7f93fb12a6d84cfb997d8aa65d098e8d
+#: ../../source/example_gallery/basics.rst:124 102950cc17494bc08b912bd71fa029fc
+msgid "Accurate orders"
+msgstr "精确的阶数"
+
+#: ../../source/example_gallery/basics.rst:126 1acb225ebfd24cc3a73084be77e438f2
 msgid ""
-"Although arbitrary orders are supported, very high orders (in practice "
-":math:`\\geq 4` for some element classes) are evaluated through a "
-"Vandermonde matrix that becomes increasingly ill-conditioned with order. "
-"The script may print a numerical warning in that regime. The returned "
-"values are still usable — but if you see those warnings during a real "
-"solve, drop to a lower order or switch to a different element class. For "
-"most FEM workloads orders 1–3 are the sweet spot."
+"``get_basis_fns`` computes the shape functions by inverting the "
+"Vandermonde matrix of the element's monomials at its nodes. The rounding "
+"errors of this inversion grow with the order, so no shape functions are "
+"built above the limit, listed below, of the dtype they are computed in: "
+"``get_basis_fns`` and ``get_basis_grad_fns`` raise ``ValueError`` "
+"instead, and so does every computation that builds the shape functions "
+"through them. :class:`~tensormesh.ElementAssembler`, "
+":class:`~tensormesh.NodeAssembler` and "
+":class:`~tensormesh.FacetAssembler` build them at their first call "
+"(``from_mesh`` works), in the dtype of the points they are called with; "
+"the mesh only provides the default points, used when they are called "
+"without points. :class:`~tensormesh.MixedElementAssembler` builds them in"
+" ``from_mesh``, in the dtype of the mesh."
 msgstr ""
-"虽然支持任意阶数，但很高的阶数（实际中某些单元类在 :math:`\\geq 4` "
-"时）是通过范德蒙德（Vandermonde）矩阵求值的，而该矩阵随阶数升高会变得越来越病态。在此情形下脚本可能会打印数值警告。返回的值仍然可用——但如果你在真实求解过程中看到这些警告，请降低阶数或改用其他单元类。对于大多数有限元方法工作负载，1–3"
-" 阶是最佳选择。"
+"``get_basis_fns`` 通过对单元的单项式在其节点处构成的 Vandermonde "
+"矩阵求逆来计算形函数。该求逆的舍入误差随阶数增长，因此高于计算形函数所用 dtype 的上限（列于下文）时，不会构建任何形函数：\\ "
+"``get_basis_fns`` 和 ``get_basis_grad_fns`` 会改为引发 ``ValueError``\\ "
+"，所有通过它们构建形函数的计算也是如此。\\ :class:`~tensormesh.ElementAssembler`\\ 、\\ "
+":class:`~tensormesh.NodeAssembler` 和 :class:`~tensormesh.FacetAssembler` "
+"在首次调用时构建形函数（\\ ``from_mesh`` 可以正常使用），所用的是调用时传入的点的 "
+"dtype；网格只提供默认的点，即调用时不传入点时所用的点。\\ "
+":class:`~tensormesh.MixedElementAssembler` 则在 ``from_mesh`` 中以网格的 dtype "
+"构建形函数。"
 
-#: ../../source/example_gallery/basics.rst:135 ea87e2e2f36944f892dbee7a20afc3e8
+#: ../../source/example_gallery/basics.rst:140 1d11abf107d243598b0d07ac1bc41106
+msgid ""
+"Generating, reading, writing and converting meshes do not evaluate the "
+"shape functions and work as before at every order. The plotting functions"
+" of ``tensormesh.element.plot`` take the shape functions from the caller "
+"and do not check them. ``tensormesh.space`` and ``Mesh.make_periodic`` "
+"build their tables of triangles and tetrahedra in float64, where these "
+"elements have no limit, and the pyramid has its own construction, without"
+" a limit."
+msgstr ""
+"生成、读取、写入和转换网格不会对形函数求值，在任意阶数下都与以前一样可用。\\ ``tensormesh.element.plot`` "
+"中的绘图函数使用调用者传入的形函数，不对其进行检查。\\ ``tensormesh.space`` 和 "
+"``Mesh.make_periodic`` 以 float64 构建三角形和四面体的数据表，这些单元在 float64 "
+"下没有上限；四棱锥采用自身的构造，也没有上限。"
+
+#: ../../source/example_gallery/basics.rst:148 04b04e5c675f40d1937507a42a317e13
+msgid "Highest order at which the shape functions are accurate"
+msgstr "形函数保持精确的最高阶数"
+
+#: ../../source/example_gallery/basics.rst:151 978b88ad1b054c739fba3385691eec06
+msgid "Element"
+msgstr "单元"
+
+#: ../../source/example_gallery/basics.rst:152 3d5e28fe6956419f84205c9dbf8205ab
+msgid "float64"
+msgstr "float64"
+
+#: ../../source/example_gallery/basics.rst:153 295da9f1dd1d4207bb7ce0a3d4bababd
+msgid "float32"
+msgstr "float32"
+
+#: ../../source/example_gallery/basics.rst:154 dbcb9c4ec02743e78e954efd72d96677
+msgid "``Line``"
+msgstr "``Line``"
+
+#: ../../source/example_gallery/basics.rst:155
+#: ../../source/example_gallery/basics.rst:158 02aebbd1c605477b854179450d4b4f6d
+#: 11aacdc8bac4417e96c5bbd9ef4d61ab
+msgid "no limit (accurate up to 10, the highest order surveyed)"
+msgstr "无上限（直到所考察的最高阶 10 阶均精确）"
+
+#: ../../source/example_gallery/basics.rst:156 08dd0f9c5d5d4cb8ada8d1263cb36cf1
+msgid "6"
+msgstr "6"
+
+#: ../../source/example_gallery/basics.rst:157 605fec3d67ae459d8163379e65f7d395
+msgid "``Triangle``"
+msgstr "``Triangle``"
+
+#: ../../source/example_gallery/basics.rst:159
+#: ../../source/example_gallery/basics.rst:167 25204ea7f12a4da7a562dd697ed3f6a9
+#: 3c4d9c0b52bb46ccbb4656feb275e910
+msgid "5"
+msgstr "5"
+
+#: ../../source/example_gallery/basics.rst:160 fca0bfca8ca14e0ab8333f6a7003d72c
+msgid "``Quadrilateral``"
+msgstr "``Quadrilateral``"
+
+#: ../../source/example_gallery/basics.rst:161
+#: ../../source/example_gallery/basics.rst:170 3f281165a47f46b9be2fdf3a75709936
+#: 5c2d01bf1be6420886ca4976308a26bb
+msgid "7"
+msgstr "7"
+
+#: ../../source/example_gallery/basics.rst:162
+#: ../../source/example_gallery/basics.rst:171 592d2cc85a3643b39b1fb1db322a39a0
+#: c038490aa7594313bc76aa825d34ffdb
+msgid "3"
+msgstr "3"
+
+#: ../../source/example_gallery/basics.rst:163 4b4a27b7351f48a9b432b41823634988
+msgid "``Tetrahedron``"
+msgstr "``Tetrahedron``"
+
+#: ../../source/example_gallery/basics.rst:164 329a44094e6d4da6bd7ed07a226cf78c
+msgid "no limit (TensorMesh has orders 1–4, all accurate)"
+msgstr "无上限（TensorMesh 提供 1–4 阶，均精确）"
+
+#: ../../source/example_gallery/basics.rst:165 136b41239aad483c86aa01f0d0feeae4
+msgid "no limit (orders 1–4, all accurate)"
+msgstr "无上限（1–4 阶，均精确）"
+
+#: ../../source/example_gallery/basics.rst:166 42ce86ab7ddb4b569648a93960e64163
+msgid "``Hexahedron``"
+msgstr "``Hexahedron``"
+
+#: ../../source/example_gallery/basics.rst:168 70740d8229e44d47895e019b662e9ae9
+msgid "2"
+msgstr "2"
+
+#: ../../source/example_gallery/basics.rst:169 c8d94fb841d343a9b02627f7947cb724
+msgid "``Prism``"
+msgstr "``Prism``"
+
+#: ../../source/example_gallery/basics.rst:172 233214085966423c83c12c0246824e8c
+msgid "``Pyramid``"
+msgstr "``Pyramid``"
+
+#: ../../source/example_gallery/basics.rst:173 b607f476a5194b33b143d880519b4fa4
+msgid ""
+"no limit (its own construction, in float64; the mesh types have orders 1 "
+"and 2)"
+msgstr "无上限（采用自身的构造，以 float64 计算；网格类型提供 1 阶和 2 阶）"
+
+#: ../../source/example_gallery/basics.rst:175 274af0b54ee240f6b5a891d94364c7f5
+msgid "no limit (as in float64)"
+msgstr "无上限（同 float64）"
+
+#: ../../source/example_gallery/basics.rst:177 9e42666100e94b0eaefd3dfb3acbc5d6
+#, python-brace-format
+msgid ""
+"Each limit is the highest order whose errors on the reference cell stay "
+"within :math:`10^{-6}` in float64 and :math:`10^{-3}` in float32, in a "
+"survey of the orders of the mesh types (1–4 for tetrahedra) on a CPU with"
+" PyTorch 2.16. For an order :math:`p`, five errors are measured. The "
+"first three are the largest over their points, and the last two compare a"
+" quadrature sum over the cell with its exact value:"
+msgstr ""
+"每个上限都是这样的最高阶数：在参考单元上的误差在 float64 下不超过 :math:`10^{-6}`\\ ，在 float32 下不超过 "
+":math:`10^{-3}`\\ ；这些误差是在 CPU 上用 PyTorch 2.16 对网格类型的各个阶数（四面体为 1–4 "
+"阶）考察得到的。对于 :math:`p` 阶，共测量五种误差。前三种取其所有采样点上的最大值，后两种则将单元上的求积和与其精确值进行比较："
+
+#: ../../source/example_gallery/basics.rst:184 501f412bca7b4ac5b2afbdc667ec5c00
+msgid ""
+"the error of the Kronecker delta property at the nodes: each shape "
+"function is 1 at its own node and 0 at the others;"
+msgstr "节点处 Kronecker delta 性质的误差：每个形函数在自身节点处为 1，在其他节点处为 0；"
+
+#: ../../source/example_gallery/basics.rst:186 be2e155c60ca44538372d0387bcf1148
+msgid "the error of the partition of unity: the shape functions sum to 1;"
+msgstr "单位分解的误差：形函数之和为 1；"
+
+#: ../../source/example_gallery/basics.rst:187 105131f74b014ed89b20ab0eda1371c9
+msgid ""
+"the sum of the gradients, which is 0, divided by the largest absolute "
+"value of a gradient component;"
+msgstr "梯度之和（应为 0）除以梯度分量绝对值的最大值；"
+
+#: ../../source/example_gallery/basics.rst:189 be82804d60134fc79675cc1ab492deff
+msgid "the relative error of the measure of the cell;"
+msgstr "单元测度的相对误差；"
+
+#: ../../source/example_gallery/basics.rst:190 be35fa761af647b5bd3e7171b53525f8
+msgid ""
+"the relative error of the integral over the cell of the interpolant of a "
+"monomial of the element's full degree."
+msgstr "达到单元完整次数的单项式，其插值函数在单元上的积分的相对误差。"
+
+#: ../../source/example_gallery/basics.rst:193 6853f42701ce4eb3af8061a5afc6469b
+#, python-brace-format
+msgid ""
+"All but the first are taken at the points of the quadrature rule of order"
+" :math:`2p+2` (:math:`p+3` for hexahedra and prisms). The measure and the"
+" integral use the Jacobian built from the gradients of the shape "
+"functions, as assembly does, and their sums can be more accurate than "
+"this Jacobian at a point: for prisms of order 7 in float64 the measure is"
+" off by :math:`3.5\\times10^{-8}`, while the determinant of the Jacobian,"
+" 1 on the reference cell, is off by up to :math:`2.0\\times10^{-6}` at a "
+"quadrature point. The shape functions are evaluated in the dtype of the "
+"limit, and the errors are computed in float64."
+msgstr ""
+"除第一种外，其余误差都在 :math:`2p+2` 阶求积规则（六面体和三棱柱为 :math:`p+3` "
+"阶）的求积点上取值。测度和积分与装配一样，使用由形函数梯度构建的雅可比矩阵，而它们的求和结果可能比单个点上的雅可比矩阵更精确：对于 float64"
+" 下的 7 阶三棱柱，测度的相对误差为 :math:`3.5\\times10^{-8}`\\ ，而雅可比行列式（在参考单元上为 "
+"1）在求积点上的偏差最大可达 :math:`2.0\\times10^{-6}`\\ 。形函数在该上限所对应的 dtype 下求值，误差则以 "
+"float64 计算。"
+
+#: ../../source/example_gallery/basics.rst:204 f066ab33b171429ca4f4557287171b08
+msgid ""
+"``torch.complex128`` has the float64 limits, and every other floating-"
+"point or complex dtype (``torch.float16``, ``torch.bfloat16``, "
+"``torch.complex64``) has the float32 limits; the errors were measured in "
+"float64 and float32 only. If an order is refused in float32 but accepted "
+"in float64, compute in float64: call ``mesh.double()`` before building "
+"the assembler, building it again if it was built before, and call it with"
+" float64 points or without points. The ``from_mesh`` methods take no "
+"``dtype``: ``dtype=torch.float64`` is an argument of ``get_basis_fns`` "
+"and ``get_basis_grad_fns`` when you call them directly. Otherwise use a "
+"lower order."
+msgstr ""
+"``torch.complex128`` 采用 float64 的上限，其他所有浮点或复数 dtype（\\ "
+"``torch.float16``\\ 、\\ ``torch.bfloat16``\\ 、\\ ``torch.complex64``\\ "
+"）采用 float32 的上限；误差只在 float64 和 float32 下测量过。如果某个阶数在 float32 下被拒绝而在 "
+"float64 下被接受，请改用 float64 计算：在构建装配器之前调用 ``mesh.double()``\\ "
+"（若装配器此前已构建，则需重新构建），并以 float64 的点调用装配器，或调用时不传入点。\\ ``from_mesh`` 方法不接受 "
+"``dtype`` 参数：\\ ``dtype=torch.float64`` 是直接调用 ``get_basis_fns`` 和 "
+"``get_basis_grad_fns`` 时的参数。否则请使用更低的阶数。"
+
+#: ../../source/example_gallery/basics.rst:216 7808a88c3d1e400fa76cc7a35a463149
+msgid ""
+"At the accepted orders of the mesh types the shape functions are "
+"accurate, not exact. Their errors grow with the order, and at the highest"
+" accepted orders of some elements they come close to the bounds:"
+msgstr "在网格类型提供的可接受阶数下，形函数是精确的，但并非严格无误差。其误差随阶数增长，对于部分单元，在可接受的最高阶数处接近上述界限："
+
+#: ../../source/example_gallery/basics.rst:220 57851e13440d440b964912f074ef14e0
+#, python-brace-format
+msgid ""
+"In float64 the errors stay below :math:`10^{-10}` up to order 8 for "
+"lines, 7 for triangles, 4 for quadrilaterals, tetrahedra and prisms, and "
+"3 for hexahedra. At the highest accepted orders of quadrilaterals, "
+"hexahedra and prisms they are close to :math:`10^{-6}`, and solutions "
+"show it. For a Poisson problem on the unit square, the :math:`L^2` error "
+"of quadrilaterals of order 6 stops decreasing at about :math:`10^{-8}` "
+"(:math:`8.7\\times10^{-9}` on 64 cells), and at order 7 it grows under "
+"refinement, from :math:`4.0\\times10^{-8}` on 4 cells to "
+":math:`1.0\\times10^{-7}` on 64. Triangles of orders 9 and 10 are 2 to 3 "
+"digits short: :math:`1.4\\times10^{-10}` and :math:`7.7\\times10^{-10}` "
+"on 42 cells, against :math:`5.5\\times10^{-13}` and "
+":math:`8.7\\times10^{-13}` with shape functions in closed form."
+msgstr ""
+"在 float64 下，线单元直到 8 阶、三角形直到 7 阶、四边形、四面体和三棱柱直到 4 阶、六面体直到 3 阶，误差都保持在 "
+":math:`10^{-10}` 以下。在四边形、六面体和三棱柱可接受的最高阶数处，误差接近 :math:`10^{-6}`\\ "
+"，并会体现在解中。对于单位正方形上的泊松问题，6 阶四边形的 :math:`L^2` 误差在约 :math:`10^{-8}` 处停止下降（64 "
+"个单元上为 :math:`8.7\\times10^{-9}`\\ ），而 7 阶时误差随网格加密反而增大，从 4 个单元上的 "
+":math:`4.0\\times10^{-8}` 增至 64 个单元上的 :math:`1.0\\times10^{-7}`\\ 。9 阶和 "
+"10 阶三角形少了 2 到 3 位有效数字：在 42 个单元上分别为 :math:`1.4\\times10^{-10}` 和 "
+":math:`7.7\\times10^{-10}`\\ ，而使用闭式形函数时为 :math:`5.5\\times10^{-13}` 和 "
+":math:`8.7\\times10^{-13}`\\ 。"
+
+#: ../../source/example_gallery/basics.rst:233 d5c856e785924fd7b57f25cd95940907
+#, python-brace-format
+msgid ""
+"In float32 the errors exceed :math:`10^{-6}` from order 2 "
+"(quadrilaterals, hexahedra, prisms) or 3 (lines, triangles, tetrahedra), "
+"and reach :math:`6\\times10^{-5}` to :math:`3\\times10^{-4}` at the "
+"highest accepted orders (hexahedra: :math:`2.6\\times10^{-6}` at order "
+"2). For the same Poisson problem, triangles of orders 4 and 5 give "
+":math:`L^2` errors of :math:`1.3\\times10^{-5}` and "
+":math:`1.1\\times10^{-4}` on 162 cells, against :math:`2.0\\times10^{-7}`"
+" and :math:`4.2\\times10^{-9}` in float64."
+msgstr ""
+"在 float32 下，误差从 2 阶（四边形、六面体、三棱柱）或 3 阶（线单元、三角形、四面体）起超过 :math:`10^{-6}`\\ "
+"，并在可接受的最高阶数处达到 :math:`6\\times10^{-5}` 至 :math:`3\\times10^{-4}`\\ （六面体：2"
+" 阶时为 :math:`2.6\\times10^{-6}`\\ ）。对于同一泊松问题，4 阶和 5 阶三角形在 162 个单元上的 "
+":math:`L^2` 误差分别为 :math:`1.3\\times10^{-5}` 和 :math:`1.1\\times10^{-4}`\\"
+" ，而在 float64 下为 :math:`2.0\\times10^{-7}` 和 :math:`4.2\\times10^{-9}`\\ 。"
+
+#: ../../source/example_gallery/basics.rst:242 78e251bf31fa4117b6e4fdc8a4f3cdb4
+#, python-brace-format, python-format
+msgid ""
+"The errors depend on rounding, which can differ between machines and "
+"PyTorch versions. Recomputing the shape functions at the highest accepted"
+" orders with the nodes in other orders, which changes only the rounding, "
+"sometimes went past the bounds: in float64 for quadrilaterals of order 7 "
+"(up to :math:`1.9\\times10^{-6}`, in about 7% of 1220 tries), hexahedra "
+"of order 5 (:math:`1.2\\times10^{-6}`, in fewer than 1%) and prisms of "
+"order 7 (:math:`4.6\\times10^{-6}`, in more than a quarter), and in "
+"float32 for lines of order 6 (:math:`1.8\\times10^{-3}`, in about 2%). In"
+" float32 the other elements stayed below :math:`10^{-3}` (at most "
+":math:`5.0\\times10^{-4}` in 1020 tries each); lines, triangles and "
+"tetrahedra were not tried in float64. TensorMesh's tests check every "
+"accepted order up to the highest order of the mesh types against "
+":math:`10^{-5}` in float64 and :math:`3\\times10^{-3}` in float32. These "
+"tries and the tests measure two of the five errors: the Kronecker delta "
+"property and the partition of unity."
+msgstr ""
+"误差取决于舍入，而舍入在不同机器和 PyTorch "
+"版本之间可能不同。在可接受的最高阶数下，以其他节点顺序重新计算形函数（这只改变舍入）时，误差有时会超出上述界限：在 float64 下，7 "
+"阶四边形（最大 :math:`1.9\\times10^{-6}`\\ ，在 1220 次尝试中约占 7%）、5 阶六面体（\\ "
+":math:`1.2\\times10^{-6}`\\ ，不到 1%）和 7 阶三棱柱（\\ "
+":math:`4.6\\times10^{-6}`\\ ，超过四分之一）；在 float32 下，6 阶线单元（\\ "
+":math:`1.8\\times10^{-3}`\\ ，约 2%）。在 float32 下，其他单元保持在 :math:`10^{-3}` "
+"以下（每种单元 1020 次尝试中最大为 :math:`5.0\\times10^{-4}`\\ ）；线单元、三角形和四面体未在 float64 "
+"下尝试。TensorMesh 的测试会以 float64 下 :math:`10^{-5}`\\ 、float32 下 "
+":math:`3\\times10^{-3}` "
+"为界，检查直到网格类型最高阶数的每个可接受阶数。这些尝试和测试只测量五种误差中的两种：Kronecker delta 性质的误差和单位分解的误差。"
+
+#: ../../source/example_gallery/basics.rst:258 5e536707be9c401bb9c4fdca1ef9b2bb
+msgid ""
+"In such tries the construction itself sometimes failed: for hexahedra in "
+"float64 the SVD inside ``torch.linalg.pinv`` did not converge, once in "
+"128 tries at order 4 and twice in about 2100 tries at order 5. With "
+"TensorMesh's node order it converges, but under other rounding "
+"``get_basis_fns`` could raise ``torch.linalg.LinAlgError`` at these "
+"accepted orders."
+msgstr ""
+"在这样的尝试中，构造本身有时也会失败：对于 float64 下的六面体，\\ ``torch.linalg.pinv`` 内部的 SVD "
+"未能收敛，4 阶时在 128 次尝试中出现 1 次，5 阶时在约 2100 次尝试中出现 2 次。按 TensorMesh 的节点顺序时 SVD "
+"可以收敛，但在其他舍入下，\\ ``get_basis_fns`` 可能会在这些可接受的阶数上引发 "
+"``torch.linalg.LinAlgError``\\ 。"
+
+#: ../../source/example_gallery/basics.rst:264 f4666698fc5349bcb05e700938d33003
+msgid ""
+"At some accepted orders ``get_basis_fns`` still logs the warning ``basis "
+"functions are not accurate``: in float64 for quadrilaterals of order 7, "
+"hexahedra of order 5, prisms of orders 6 and 7 and triangles of order 10;"
+" in float32 from order 3, for every element but the hexahedron and the "
+"pyramid."
+msgstr ""
+"在部分可接受的阶数下，\\ ``get_basis_fns`` 仍会记录警告 ``basis functions are not "
+"accurate``\\ ：在 float64 下为 7 阶四边形、5 阶六面体、6 阶和 7 阶三棱柱以及 10 阶三角形；在 float32 "
+"下为除六面体和四棱锥外的所有单元，从 3 阶起。"
+
+#: ../../source/example_gallery/basics.rst:269 e0e5acb4e2c8440ba59d83a23e4b226c
+#, python-brace-format
+msgid ""
+"The limits are measured on the reference cell. On a cell far from the "
+"origin compared with its size, the Jacobian and the integrals lose more "
+"digits: on the reference square moved to :math:`[1000, 1001]^2`, the area"
+" of a quadrilateral is off by :math:`1.3\\times10^{-5}` at order 1 and "
+":math:`4.1\\times10^{-2}` at order 3 in float32, and by "
+":math:`2.6\\times10^{-5}` at order 7 in float64."
+msgstr ""
+"上述上限是在参考单元上测得的。对于距原点很远（相对于其尺寸而言）的单元，雅可比矩阵和积分会损失更多有效数字：将参考正方形平移到 "
+":math:`[1000, 1001]^2` 后，四边形面积的误差在 float32 下 1 阶为 "
+":math:`1.3\\times10^{-5}`\\ 、3 阶为 :math:`4.1\\times10^{-2}`\\ ，在 float64 "
+"下 7 阶为 :math:`2.6\\times10^{-5}`\\ 。"
+
+#: ../../source/example_gallery/basics.rst:276 1bdd3b03058a4e349a44bb0969fc3fc0
+msgid ""
+"An assembler that has built its tables in float64 keeps them when it is "
+"cast to float32 (``assembler.float()``), even at an order that float32 "
+"refuses. Where it reuses these tables, for points that are not changed "
+"afterwards, on cells near the origin, its results stay accurate: on a "
+"unit square of quadrilaterals of order 4 they agree with float64 up to "
+"float32 rounding, and far from the origin they lose digits as in the item"
+" above. Shape functions built in float32 still raise at such an order, so"
+" after the cast an assembler raises where it builds a table: an element, "
+"node or facet assembler computes its geometry again at every call while "
+"the points require grad and when it is called with another points tensor,"
+" even one with equal values; a node assembler called with "
+"``batch_size=1`` has built only part of its tables."
+msgstr ""
+"已经在 float64 下构建好数据表的装配器在转换为 float32（\\ ``assembler.float()``\\ "
+"）后仍保留这些数据表，即使该阶数在 float32 下被拒绝。在复用这些数据表时，对于此后未被修改的点、位于原点附近的单元，其结果仍然精确：在由 "
+"4 阶四边形构成的单位正方形上，结果与 float64 的结果在 float32 "
+"舍入误差范围内一致；远离原点时，结果会如上一条所述损失有效数字。在这样的阶数下，以 float32 构建的形函数仍会引发 "
+"``ValueError``\\ "
+"，因此转换后，装配器在需要构建数据表时会引发该错误：当点需要梯度时，单元、节点或面装配器在每次调用时都会重新计算几何量，以另一个点张量调用时（即使其值相同）也是如此；以"
+" ``batch_size=1`` 调用的节点装配器只构建了部分数据表。"
+
+#: ../../source/example_gallery/basics.rst:292 aab99396a78a4963bdea60b778f77b00
 msgid "1D and 2D shape functions"
 msgstr "一维与二维形函数"
 
-#: ../../source/example_gallery/basics.rst:137 6ad8fa3a6c9e4a3a9e8b615e65bc7289
-msgid "1D Lagrange shape functions at orders 1, 2, 3 plus composite"
-msgstr "1、2、3 阶的一维拉格朗日形函数及合成视图"
+#: ../../source/example_gallery/basics.rst:294 64968be731594bf69df6388312c35547
+msgid "1D Lagrange shape functions at orders 1, 2, 3 and 4"
+msgstr "1、2、3、4 阶的一维拉格朗日形函数"
 
-#: ../../source/example_gallery/basics.rst:141 d56f127557154fc18a271c539796a798
+#: ../../source/example_gallery/basics.rst:298 2aa44a722c3548a3b31526f43bf5feab
 msgid ""
-"``Line`` shape functions at orders 1–3, plus a composite view of the "
-"highest order. Stars mark the interpolation nodes."
-msgstr "1–3 阶的 ``Line`` 形函数，以及最高阶的合成视图。星号标记插值节点。"
+"``Line`` shape functions at orders 1 (left) to 4 (right). Stars mark the "
+"interpolation nodes."
+msgstr "从 1 阶（左）到 4 阶（右）的 ``Line`` 形函数。星号标记插值节点。"
 
-#: ../../source/example_gallery/basics.rst:144 26849ad5928b4654a48b74e51d7995ae
-msgid "Triangle shape function surfaces at orders 1, 2, 3"
-msgstr "1、2、3 阶的三角形形函数曲面"
+#: ../../source/example_gallery/basics.rst:301 d26cfecf682343f29c12c5d7229a4573
+msgid "Triangle shape function surfaces at orders 1, 2, 3 and 4"
+msgstr "1、2、3、4 阶的三角形形函数曲面"
 
-#: ../../source/example_gallery/basics.rst:148 a0793eea37a84c52bf55d7003d8842ed
+#: ../../source/example_gallery/basics.rst:305 104226db084f430da71682585f56667b
 msgid ""
-"``Triangle`` shape functions plotted as 3D surfaces over the reference "
-"triangle."
-msgstr "``Triangle`` 形函数，以参考三角形上的三维曲面形式绘制。"
+"``Triangle`` shape functions at orders 1 (left) to 4 (right), plotted as "
+"3D surfaces over the reference triangle."
+msgstr "从 1 阶（左）到 4 阶（右）的 ``Triangle`` 形函数，以参考三角形上的三维曲面形式绘制。"
 
-#: ../../source/example_gallery/basics.rst:151 3117cbb3c3d748df8fef14e13f8d74f0
-msgid "Quadrilateral shape function surfaces at orders 1, 2, 3"
-msgstr "1、2、3 阶的四边形形函数曲面"
+#: ../../source/example_gallery/basics.rst:308 947441c95e7a45cdb36c7862ec5f5644
+msgid "Quadrilateral shape function surfaces at orders 1, 2, 3 and 4"
+msgstr "1、2、3、4 阶的四边形形函数曲面"
 
-#: ../../source/example_gallery/basics.rst:155 913005baee2448afa0d80fb8da938bbd
-msgid "``Quadrilateral`` shape functions on the reference square."
-msgstr "参考方形上的 ``Quadrilateral`` 形函数。"
+#: ../../source/example_gallery/basics.rst:312 0acbae04b88e408c81f95e06902a0b8d
+msgid ""
+"``Quadrilateral`` shape functions at orders 1 (left) to 4 (right) on the "
+"reference square."
+msgstr "参考方形上从 1 阶（左）到 4 阶（右）的 ``Quadrilateral`` 形函数。"
 
-#: ../../source/example_gallery/basics.rst:159 9f5871ac2f514f3f83c839de521cdbcb
+#: ../../source/example_gallery/basics.rst:317 d3c1d0f087d245c59191a87d8048aa8b
 msgid "3D shape functions (order 1)"
 msgstr "三维形函数（1 阶）"
 
-#: ../../source/example_gallery/basics.rst:161 c427b9a2866f4cc893ca1f6b9c075ab5
+#: ../../source/example_gallery/basics.rst:319 489ecf3bc4aa4e89a97eff85d417c391
 msgid ""
 "For 3D elements the script renders one volumetric figure per element / "
 "order combination; only the order-1 panels are shown below. The full set "
@@ -249,49 +600,49 @@ msgstr ""
 "对于三维单元，脚本为每个单元 / 阶数组合渲染一幅体绘制图；下面仅展示 1 阶的图。运行脚本后，完整集合（包括 2–4 阶）会保存到 "
 "``examples/basics/output/<element>/<order>.png``\\ 。"
 
-#: ../../source/example_gallery/basics.rst:167 f3210458bcb241d8b0bc9b2cd8efadc4
+#: ../../source/example_gallery/basics.rst:325 3fb428aff78744b8abf4e7ab1602e60d
 msgid "Hexahedron order-1 shape functions"
 msgstr "六面体 1 阶形函数"
 
-#: ../../source/example_gallery/basics.rst:171 5faddefc8e364ec685881788b39dbf11
+#: ../../source/example_gallery/basics.rst:329 8a8c7f3817cf4a4586db879da8cbd543
 msgid ""
 "``Hexahedron`` order-1 shape functions — eight trilinear basis functions,"
 " one per vertex."
 msgstr "``Hexahedron`` 1 阶形函数——八个三线性基函数，每个顶点对应一个。"
 
-#: ../../source/example_gallery/basics.rst:174 f299a8c3463a417c83f47882227a7eff
+#: ../../source/example_gallery/basics.rst:332 5d1c4dcf154e41ad8a71a3ad01830138
 msgid "Tetrahedron order-1 shape functions"
 msgstr "四面体 1 阶形函数"
 
-#: ../../source/example_gallery/basics.rst:178 c245f29d07ac4b80bae61b69a018bdba
+#: ../../source/example_gallery/basics.rst:336 914567776f6d44b29cf60a9a81de3cdb
 msgid "``Tetrahedron`` order-1 shape functions — four barycentric coordinates."
 msgstr "``Tetrahedron`` 1 阶形函数——四个重心坐标。"
 
-#: ../../source/example_gallery/basics.rst:181 633c094dfdcd4c688020927e91d97207
+#: ../../source/example_gallery/basics.rst:339 2f98f39f52044df3b5ae781c8c6d9358
 msgid "Prism order-1 shape functions"
 msgstr "三棱柱 1 阶形函数"
 
-#: ../../source/example_gallery/basics.rst:185 c09ff11929ba4bd3aaa0f3575e71ed27
+#: ../../source/example_gallery/basics.rst:343 daef09673bef46e5876484b15bcd2082
 msgid ""
 "``Prism`` order-1 shape functions — six basis functions, one per vertex "
 "of the triangular prism."
 msgstr "``Prism`` 1 阶形函数——六个基函数，三棱柱每个顶点对应一个。"
 
-#: ../../source/example_gallery/basics.rst:188 5b81cf5faecf4b8fb942a2fc459a9588
+#: ../../source/example_gallery/basics.rst:346 9d9f4609aed24ded9e313c4afdf3d465
 msgid "Pyramid order-1 shape functions"
 msgstr "四棱锥 1 阶形函数"
 
-#: ../../source/example_gallery/basics.rst:192 0c356e98a74a4d3aa4e8ba90475bb305
+#: ../../source/example_gallery/basics.rst:350 54d0fb9db2204a98a7fa8686912081ee
 msgid ""
 "``Pyramid`` order-1 shape functions — five basis functions, one per "
 "vertex."
 msgstr "``Pyramid`` 1 阶形函数——五个基函数，每个顶点对应一个。"
 
-#: ../../source/example_gallery/basics.rst:199 ababcad1b7d74ae29f38558500216f56
+#: ../../source/example_gallery/basics.rst:357 35f16e4fdb394702838015c0027903b7
 msgid "Gmsh / VTK ↔ TensorMesh node ordering"
 msgstr "Gmsh / VTK ↔ TensorMesh 节点编号"
 
-#: ../../source/example_gallery/basics.rst:201 95974407d8f647e494c9ae2f2f7f7a17
+#: ../../source/example_gallery/basics.rst:359 b7d41b91205540bebff3b45e16f3f731
 msgid ""
 "``examples/basics/element_gallery.py`` puts TensorMesh's internal node "
 "numbering side-by-side with the Gmsh / VTK convention, for 2D and 3D "
@@ -303,7 +654,7 @@ msgstr ""
 "约定并排展示，覆盖 2–4 阶的二维和三维单元。输出为每种单元类型一幅两行图：上一行是 TensorMesh / FEniCS "
 "风格的编号；下一行是 Gmsh / VTK 编号。"
 
-#: ../../source/example_gallery/basics.rst:207 d7d72d54e7e74cca8484b7e0db2c1493
+#: ../../source/example_gallery/basics.rst:365 8fdd155072af4599a1fcb81498539c8b
 msgid ""
 "This is the visual companion to the ``reorder=True`` story in "
 ":doc:`../user_guide/meshes`: when you load a Gmsh ``.msh`` or write a VTU"
@@ -317,7 +668,7 @@ msgstr ""
 "``element.get_gmsh_permutation(order)`` "
 "返回的逆置换，从而使内部连接性始终采用同一约定。如果你不确定某个数组采用的是哪种编号，这个脚本能让答案一目了然。"
 
-#: ../../source/example_gallery/basics.rst:215 ed6139f7257c4599ae68a30b519fe26f
+#: ../../source/example_gallery/basics.rst:373 b49aa1b9b80f48839607cad68ee1b8b2
 msgid ""
 "Four representative comparisons are shown below — one per element family."
 " The remaining element types (line, prism, pyramid) follow the same two-"
@@ -327,21 +678,21 @@ msgstr ""
 "下面展示了四个代表性对比——每个单元族一个。其余单元类型（线、三棱柱、四棱锥）采用相同的两行布局；完整集合位于 "
 "``examples/basics/output/element_gallery/``\\ 。"
 
-#: ../../source/example_gallery/basics.rst:220 23ae3b665b164389a29fdeb60eacff1f
+#: ../../source/example_gallery/basics.rst:378 c78709e1a1204765985709f5d690f5ac
 msgid "Triangle node ordering, TensorMesh vs Gmsh/VTK, orders 2-4"
 msgstr "三角形节点编号，TensorMesh 与 Gmsh/VTK 对比，2-4 阶"
 
-#: ../../source/example_gallery/basics.rst:224 68c8d81143c24d8393b41d9a54339eee
+#: ../../source/example_gallery/basics.rst:382 96bfa9e6ee6344439baa232226af81c3
 msgid ""
 "``Triangle`` — top row: TensorMesh / FEniCS ordering; bottom row: Gmsh / "
 "VTK ordering."
 msgstr "``Triangle``——上一行：TensorMesh / FEniCS 编号；下一行：Gmsh / VTK 编号。"
 
-#: ../../source/example_gallery/basics.rst:227 72494100513246228ad67c7fffeeb450
+#: ../../source/example_gallery/basics.rst:385 13c6e20f8b44404d9d39a6fa50f3930e
 msgid "Quadrilateral node ordering, TensorMesh vs Gmsh/VTK, orders 2-4"
 msgstr "四边形节点编号，TensorMesh 与 Gmsh/VTK 对比，2-4 阶"
 
-#: ../../source/example_gallery/basics.rst:231 91409f44b27147819f485569d901d073
+#: ../../source/example_gallery/basics.rst:389 91b48f51eb55468e94b5929611faddc4
 msgid ""
 "``Quadrilateral`` — note that the TensorMesh layout is lexicographic, "
 "while Gmsh's order-3 / order-4 quad layouts spiral around the boundary."
@@ -349,31 +700,31 @@ msgstr ""
 "``Quadrilateral``——注意 TensorMesh 的布局是字典序的，而 Gmsh 的 3 阶 / 4 "
 "阶四边形布局是沿边界螺旋排列的。"
 
-#: ../../source/example_gallery/basics.rst:235 162a09ab14ee451cab5bdf26ad7fa014
+#: ../../source/example_gallery/basics.rst:393 3bb27108fcf5460ba2e491533e319205
 msgid "Tetrahedron node ordering, TensorMesh vs Gmsh/VTK, orders 2-4"
 msgstr "四面体节点编号，TensorMesh 与 Gmsh/VTK 对比，2-4 阶"
 
-#: ../../source/example_gallery/basics.rst:239 c4e0fdbaa277439491eeae34849b45ea
+#: ../../source/example_gallery/basics.rst:397 4fa8a9a81e6e44a8a0c4826b409ac829
 msgid ""
 "``Tetrahedron`` — vertex / edge / face / interior groupings are preserved"
 " across both orderings, only the indices within each group differ."
 msgstr "``Tetrahedron``——顶点 / 边 / 面 / 内部的分组在两种编号下都保持一致，仅各组内的索引有所不同。"
 
-#: ../../source/example_gallery/basics.rst:243 10dece500c8743c7a1e3a434238cb2a4
+#: ../../source/example_gallery/basics.rst:401 99c86aadfeec48a99dca9de9b6d21fee
 msgid "Hexahedron node ordering, TensorMesh vs Gmsh/VTK, orders 2-4"
 msgstr "六面体节点编号，TensorMesh 与 Gmsh/VTK 对比，2-4 阶"
 
-#: ../../source/example_gallery/basics.rst:247 168a4d3d1d2e47b99ba7ad5b80e98cd0
+#: ../../source/example_gallery/basics.rst:405 927831b26b574861917df24930b0a7c8
 msgid ""
 "``Hexahedron`` — the largest discrepancy in the gallery, since Gmsh's hex"
 " ordering walks along edges while TensorMesh's is plain lexicographic."
 msgstr "``Hexahedron``——本画廊中差异最大的情形，因为 Gmsh 的六面体编号沿边游走，而 TensorMesh 的是单纯的字典序。"
 
-#: ../../source/example_gallery/basics.rst:255 67cff95869224440bfde07466bb671ce
+#: ../../source/example_gallery/basics.rst:413 92bd72003b23456bbfbdb4f6025922f6
 msgid "Mesh generation gallery"
 msgstr "网格生成画廊"
 
-#: ../../source/example_gallery/basics.rst:257 72839293dd6a4257900fa3fb15082d2b
+#: ../../source/example_gallery/basics.rst:415 562cb9d243b24e9b865842059fd6f736
 msgid ""
 "``examples/basics/plot_mesh.py`` is the picture catalog of what "
 "TensorMesh's mesh tools can produce, plus a few visualization helpers "
@@ -382,7 +733,7 @@ msgstr ""
 "``examples/basics/plot_mesh.py`` 是 TensorMesh 网格工具产物的图册，并附带 "
 ":mod:`tensormesh.visualization` 中的几个可视化辅助函数："
 
-#: ../../source/example_gallery/basics.rst:261 b5ce15b4058340819abae4a5013c4d4a
+#: ../../source/example_gallery/basics.rst:419 584e16f1d35745f0bc911242b28e460c
 msgid ""
 "**Built-in primitives** — rectangle (triangle and quadrilateral), cube "
 "(tetrahedral and hexahedral, the latter with quadratic basis), and a unit"
@@ -391,7 +742,7 @@ msgstr ""
 "**内置基元**——矩形（三角形和四边形）、立方体（四面体和六面体，后者采用二次基），以及通过 "
 ":class:`~tensormesh.MeshGen` 生成的单位圆盘。"
 
-#: ../../source/example_gallery/basics.rst:264 2d9d7ff2ec3b47238478e339974cbde7
+#: ../../source/example_gallery/basics.rst:422 4cd85abbf57c47b2a957b729f25f8c51
 msgid ""
 "**Hybrid meshes** — half the rectangle is meshed with triangles, the "
 "other half with quadrilaterals, and a circular hole is punched in the "
@@ -401,7 +752,7 @@ msgstr ""
 "**混合网格**——矩形一半用三角形剖分，另一半用四边形剖分，并在交界处开了一个圆孔。\\ ``mesh.cells`` 是一个以单元类型为键的 "
 "``BufferDict``\\ ，因此所有装配器会自动遍历这两种单元类型。"
 
-#: ../../source/example_gallery/basics.rst:269 c5856005414a4f69800c0dc9866bf465
+#: ../../source/example_gallery/basics.rst:427 7572a1299b0b4e5f8812f953b9f6bce6
 msgid ""
 "**Adjacency graphs** — node-to-node and element-to-element connectivity "
 "drawn over the mesh, in 2D and 3D. Useful for debugging coloring and "
@@ -410,21 +761,21 @@ msgstr ""
 "**邻接图**——在二维和三维网格上绘制的节点到节点、单元到单元的连接性。可用于调试着色和划分算法（参见 "
 ":doc:`../user_guide/distributed`\\ ）。"
 
-#: ../../source/example_gallery/basics.rst:273 50cb9987a5b245f4a98546539da8e092
+#: ../../source/example_gallery/basics.rst:431 72e492a12aaa4614bbc4244a839293b6
 msgid ""
 "**Field visualization** — scalar fields painted as nodal values "
 "(interpolated to the mesh) or as per-element constants."
 msgstr "**场可视化**——将标量场绘制为节点值（插值到网格上）或逐单元常量。"
 
-#: ../../source/example_gallery/basics.rst:276 b98de5751958489b9761f95013a0a9f0
+#: ../../source/example_gallery/basics.rst:434 73aec0bbfdb646e7914fb525bca4b6fe
 msgid "A representative snippet for the hybrid mesh:"
 msgstr "混合网格的一段代表性代码片段："
 
-#: ../../source/example_gallery/basics.rst:278 47c5dcfc3c50432eb8c39484a2f9370d
+#: ../../source/example_gallery/basics.rst:436 384b47ccad904235b9226548de0328fd
 msgid "examples/basics/plot_mesh.py (essence)"
 msgstr "examples/basics/plot_mesh.py（核心）"
 
-#: ../../source/example_gallery/basics.rst:290 732ef95c89914859b630d3c7220066c5
+#: ../../source/example_gallery/basics.rst:448 1e2e53fed83947cfb5b5355b5db113d3
 msgid ""
 "The corresponding 3D scripts use ``dimension=3`` plus ``add_cube`` / "
 "``remove_sphere`` for CSG."
@@ -432,11 +783,11 @@ msgstr ""
 "相应的三维脚本使用 ``dimension=3``\\ ，并配合 ``add_cube`` / ``remove_sphere`` 进行 "
 "CSG（构造实体几何）操作。"
 
-#: ../../source/example_gallery/basics.rst:293 70fca55959244f6689ac564b1cd7a3fc
+#: ../../source/example_gallery/basics.rst:451 553323a8314b43708cf6ec55bf629fc9
 msgid "Hybrid 2D mesh with triangles, quadrilaterals, and a circular hole"
 msgstr "包含三角形、四边形和一个圆孔的二维混合网格"
 
-#: ../../source/example_gallery/basics.rst:298 e05a367b710f467d985c49b11dbc2051
+#: ../../source/example_gallery/basics.rst:456 deb39453b86644efbda3f2a46a9d35bd
 msgid ""
 "Hybrid 2D mesh produced by the snippet above: order-2 triangles on the "
 "left, order-2 quadrilaterals on the right, and a circular hole at the "
@@ -444,15 +795,15 @@ msgid ""
 "nodes from the order-2 elements)."
 msgstr "上面代码片段生成的二维混合网格：左侧为 2 阶三角形，右侧为 2 阶四边形，交界处有一个圆孔。橙色圆点为插值节点（包括 2 阶单元的边中点节点）。"
 
-#: ../../source/example_gallery/basics.rst:305 dae0891efec642009e1bebfa438b1c4d
+#: ../../source/example_gallery/basics.rst:463 9f2c56d2132a48cbbd928d90f6db26ee
 msgid "Running the scripts"
 msgstr "运行脚本"
 
-#: ../../source/example_gallery/basics.rst:307 ecfac2396a8847dab0fddcea019b564b
+#: ../../source/example_gallery/basics.rst:465 7c3fdb62af4a4a2bb34820799d837343
 msgid "All four are standalone:"
 msgstr "这四个脚本都可独立运行："
 
-#: ../../source/example_gallery/basics.rst:317 90518e608fca43058c79ed120e27e718
+#: ../../source/example_gallery/basics.rst:475 740e908d50c74d52b4faf14dfbb9d4a0
 msgid ""
 "Outputs land under ``examples/basics/output/`` — one PNG per script or, "
 "for the multi-element scripts, one PNG per (element, order) combination."
@@ -460,17 +811,17 @@ msgstr ""
 "输出保存在 ``examples/basics/output/`` 下——每个脚本生成一张 "
 "PNG，对于多单元脚本，则每个（单元，阶数）组合生成一张 PNG。"
 
-#: ../../source/example_gallery/basics.rst:323 0533a42cd50c4b5ca527be7ce084e93b
+#: ../../source/example_gallery/basics.rst:481 dbca8e124c4343babb700633e91c9ca3
 msgid "What's next"
 msgstr "接下来"
 
-#: ../../source/example_gallery/basics.rst:325 0f5e5108f6f24dfba8273dbd3ff37992
+#: ../../source/example_gallery/basics.rst:483 839758259f6a4b878b8163f9a75a37e0
 msgid ""
 ":doc:`../user_guide/elements_and_quadrature` — the element zoo and the "
 "basis / quadrature interface these scripts call into."
 msgstr ":doc:`../user_guide/elements_and_quadrature`——单元大全，以及这些脚本所调用的基函数 / 求积接口。"
 
-#: ../../source/example_gallery/basics.rst:327 bee22fe3968c4ed4b49083e3d7686c9e
+#: ../../source/example_gallery/basics.rst:485 f39f0bfc5eb34c00ac0eeab435f2974e
 msgid ""
 ":doc:`../user_guide/meshes` — meshing API, ``reorder=True``, and per-node"
 " / per-element data."
@@ -478,7 +829,7 @@ msgstr ""
 ":doc:`../user_guide/meshes`——网格剖分 API、\\ ``reorder=True``\\ ，以及逐节点 / "
 "逐单元数据。"
 
-#: ../../source/example_gallery/basics.rst:329 784b266c7f3443f7a7f960c4ea0cb559
+#: ../../source/example_gallery/basics.rst:487 4cbdcf22b97747a8b42142acc5684875
 msgid ""
 ":doc:`poisson` — first PDE solve, using the same "
 ":class:`~tensormesh.Mesh` objects you just learned to build."

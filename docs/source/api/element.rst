@@ -142,10 +142,13 @@ the source rather than here.
 a single multivariate polynomial; :class:`tensormesh.element.Polynomials`
 represents an arbitrarily-shaped batch. They are the building blocks of
 every shape-function set:
-:meth:`~tensormesh.Element.get_basis_fns` solves a small Vandermonde
-system to obtain the Lagrange-interpolation coefficients on top of a
-chosen polynomial space (full ``poly_exp``, tensor-product ``tens_exp``,
-or the prism's ad-hoc space). To add a new element you
+:meth:`~tensormesh.Element.get_basis_fns` inverts the Vandermonde
+matrix of a chosen polynomial space (full ``poly_exp``, tensor-product
+``tens_exp``, or the prism's ad-hoc space) at the nodes to obtain the
+Lagrange-interpolation coefficients, and raises ``ValueError`` above the
+limit of the dtype it computes in, which keeps the rounding errors of this
+inversion small up to the highest order of the mesh types (see
+:ref:`basis-order-limits`). To add a new element you
 typically override :meth:`~tensormesh.Element.get_polynomial` to return
 the right polynomial space and let the base class produce the basis
 functions for you.
