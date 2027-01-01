@@ -63,9 +63,9 @@ class Transformation(nn.Module):
     ``.to(torch.float32)`` or ``.to(torch.float64)``. After
     ``copy.deepcopy``, pickling, or ``load_state_dict`` of a state that
     holds ``points``, the next :meth:`update_points` also computes the
-    geometry again, and keeps the tables of the module. A default load writes into
-    the tensors held (torch counts it as an in-place edit), one with
-    ``assign=True`` replaces them; either way, call
+    geometry again, and keeps the tables of the module. A default load
+    writes into the tensors held (torch counts it as an in-place edit), one
+    with ``assign=True`` replaces them; either way, call
     ``update_points(module.points)`` after a load, since until then a module
     that had been read may serve the geometry of its old points.
 
@@ -234,11 +234,11 @@ class Transformation(nn.Module):
         such an edit.
 
         The reference tables (quadrature points and weights, shape values)
-        are kept and fitted to the dtype and device of ``points``: built
-        again, as at the first read of a new module, where they hold values
-        of a lower precision than ``points`` (after a cast to a higher
-        precision, or for points of a higher one), and otherwise converted as
-        a cast converts them.
+        are fitted to the dtype and device of ``points``: built again, as at
+        the first read of a new module, where they hold values of a lower
+        precision than ``points`` (after a cast to a higher precision, or for
+        points of a higher one), and otherwise converted as a cast converts
+        them, so kept as they are for points of their dtype and device.
 
         Examples
         --------
