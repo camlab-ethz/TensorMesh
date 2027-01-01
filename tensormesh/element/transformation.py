@@ -15,6 +15,12 @@ def _version_counter(tensor: torch.Tensor) -> Optional[int]:
         return None
 
 
+# The recorded version once the points tensor held has been replaced other
+# than by update_points (a cast or move, a copy, a load): the replacement's
+# counter starts again, and no counter equals this value.
+_REPLACED = -1
+
+
 class Transformation(nn.Module):
     """Reference-to-physical mapping for one element-type block of a mesh.
 
@@ -25,10 +31,33 @@ class Transformation(nn.Module):
     and follows the module's ``.to()``/``.cuda()``/``.double()``.
 
     Geometric quantities (shape gradients, ``JxW``, facet Jacobians, ...) are
-    computed on first use and cached. :meth:`update_points` drops them when
-    the coordinates change. While the points require grad (and grad mode is
-    on) nothing geometric is cached, so every call builds its own autograd
-    graph.
+    computed on first use and cached. While the points require grad (and grad
+    mode is on) nothing geometric is cached, so every call builds its own
+    autograd graph.
+
+    A read does not look at the points: it serves the cache. After changing
+    the points, call :meth:`update_points`, with a new tensor or with the
+    tensor held after editing it in place; it drops the cached geometry. The
+    assemblers call it on every ``Transformation`` they hold when they are
+    called with ``points=``; called without, they use the points held as they
+    are. Edits through ``.data``, ``.numpy()`` or a NumPy array that shares
+    memory with the points are not seen even then (torch does not count
+    them): pass a new tensor after such an edit. The evaluators of
+    :mod:`tensormesh.space` and :mod:`tensormesh.dg` hold no
+    ``Transformation`` and notice changed points themselves.
+
+    A cast or move (``.double()``, ``.to("cuda")``, ...) converts the cached
+    geometry with the points, and reads serve it until the next
+    :meth:`update_points`, which computes it again in the new dtype and on
+    the new device: a module cast to a higher precision serves values of the
+    lower one until then. After ``copy.deepcopy``, pickling or
+    ``load_state_dict``, the next :meth:`update_points` also computes the
+    geometry again; call ``update_points(module.points)`` after a load, since
+    until then a module that had been read may serve the geometry of its old
+    points. The state dict holds the cached geometry next to ``points`` and
+    ``elements``, so a strict load of the state of a module that has been
+    read into one that has not raises ``Unexpected key(s)``; load it with
+    ``strict=False``.
 
     Examples
     --------
@@ -121,6 +150,12 @@ class Transformation(nn.Module):
         "_facet_normal", "_facet_normal_tri", "_facet_normal_quad",
         "_jxf", "_jxf_tri", "_jxf_quad",
     )
+    # The reference tables, kept by update_points: they depend on the dtype
+    # and device of the points, not on their values.
+    _REFERENCE_BUFFERS = (
+        "_quadrature_w", "_quadrature_q", "_shape_val",
+        "_facet_shape_val", "_facet_shape_val_tri", "_facet_shape_val_quad",
+    )
 
     def __init__(self, 
                  points:torch.Tensor,
@@ -164,12 +199,19 @@ class Transformation(nn.Module):
     def update_points(self, points:torch.Tensor):
         """Replace the cached node coordinates and reset derived buffers.
 
-        Use this after deforming the mesh — e.g. in a moving-mesh or
-        topology-optimization loop — when the connectivity does not change
-        but the geometry does. The cached geometry (shape gradients, ``JxW``,
-        facet quantities) is dropped unless ``points`` is the tensor already
-        held and has not been modified in place since, so passing the same
-        unchanged coordinates again keeps the cache.
+        Call this after changing the points — e.g. in a moving-mesh or
+        topology-optimization loop, when the connectivity does not change
+        but the geometry does — with a new tensor, or with the tensor held
+        after editing it in place. The cached geometry (shape gradients,
+        ``JxW``, facet quantities) is dropped and computed again from
+        ``points`` at the next read, in their dtype and on their device. It is
+        kept only if ``points`` is the tensor already held and torch counts no
+        in-place edit of it since the last call, so passing the same unchanged
+        coordinates again keeps the cache; a cast or move, a copy or a load of
+        the module since then drops it too. Torch does not count edits made
+        through ``.data``, through ``.numpy()`` or through a NumPy array that
+        shares memory with the tensor, so this call does not see them: pass a
+        new tensor (e.g. ``points.clone()``) after such an edit.
 
         Examples
         --------
@@ -184,10 +226,20 @@ class Transformation(nn.Module):
             Point coordinates tensor of shape :math:`[N_p, D]` where
             :math:`N_p` is the number of points and :math:`D` the spatial
             dimension.
+
+        Raises
+        ------
+        ValueError
+            When the reference tables are built again in the dtype of
+            ``points`` (after a cast, a move, a copy or a load, or for points
+            of another dtype or device) and that dtype refuses the element's
+            order, e.g. quadrilaterals of order 4 in float32. The tables held
+            stay.
         """
+        held = self._buffers.get("points")
+        recorded = getattr(self, "_points_version", _REPLACED)
         version = _version_counter(points)
-        unchanged = (version is not None and points is self._buffers.get("points")
-                     and version == getattr(self, "_points_version", None))
+        unchanged = version is not None and points is held and version == recorded
         self.register_buffer("points", points)
         self.n_points            = points.shape[0] 
         self._points_version     = version
@@ -196,6 +248,31 @@ class Transformation(nn.Module):
                 self._buffers.pop(name, None)
             # lets holders of geometry tensors (e.g. compiled assembly) notice
             self._geometry_version = getattr(self, "_geometry_version", -1) + 1
+            if held is not None and (recorded == _REPLACED or held.dtype != points.dtype
+                                     or held.device != points.device):
+                self._rebuild_reference_tables()
+
+    def _rebuild_reference_tables(self):
+        """Build the reference tables held again for the dtype and device of the points.
+
+        After a cast they hold converted values (of the lower precision, after
+        a cast to a higher one), and points of another dtype or device do not
+        fit them. They are built again as at the first read of a new module
+        of that dtype and device; the state dict keeps its keys. Where that
+        raises (at an order the dtype refuses), the tables held stay.
+        """
+        kept = {name: self._buffers.pop(name) for name in self._REFERENCE_BUFFERS
+                if self._buffers.get(name) is not None}
+        try:
+            if "_quadrature_w" in kept:
+                self.quadrature
+            if "_shape_val" in kept:
+                self.shape_val
+            if "_facet_shape_val" in kept or "_facet_shape_val_tri" in kept:
+                self.facet_shape_val
+        except BaseException:
+            self._buffers.update(kept)
+            raise
 
     def _is_cached(self, name:str)->bool:
         """Whether the geometry buffer ``name`` may be served from the cache.
@@ -270,8 +347,25 @@ class Transformation(nn.Module):
                 )
                 out = out.real.to(real_dtype)
             return out
-        return super()._apply(_real_only, recurse=recurse)
-    
+        held = self._buffers.get("points")
+        module = super()._apply(_real_only, recurse=recurse)
+        if self._buffers.get("points") is not held:
+            # a real cast or move: reads serve the converted cache, and the
+            # next update_points computes it again (see _REPLACED)
+            self._points_version = _REPLACED
+            self._geometry_version = getattr(self, "_geometry_version", -1) + 1
+        return module
+
+    def __setstate__(self, state):
+        # copy.deepcopy and pickling: the copy holds a new points tensor
+        super().__setstate__(state)
+        self._points_version = _REPLACED
+
+    def _load_from_state_dict(self, *args, **kwargs):
+        # the points are written in place, or replaced with assign=True
+        super()._load_from_state_dict(*args, **kwargs)
+        self._points_version = _REPLACED
+
     @property
     def element_coords(self)->torch.Tensor:
         """Get the physical coordinates of element nodes.
