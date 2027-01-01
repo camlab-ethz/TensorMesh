@@ -19,9 +19,9 @@ rows for the boundary data: ``g(t) = e^{−σt} (cos(ωt) g₁ − sin(ωt) g₂
 state of the laws whose Dirichlet data are ``sin(k·x)`` and ``cos(k·x)``
 (the residual is linear in the data).
 
-Run ``python common.py --check`` to add a unit mean to the periodic wave and
-check conservation, spatial refinement and the derivative of its energy
-with respect to diffusion on the CPU.
+Run ``python common.py --check`` on the CPU to check conservation, spatial
+refinement and the energy derivative with respect to diffusion. It uses the
+periodic wave above and a wave travelling along x, both with a unit mean.
 """
 import argparse
 import math
@@ -157,27 +157,31 @@ def timed(fn, device):
     return out, time.perf_counter() - start
 
 
-def wave_energy(n, nu, t_end, steps):
+def x_wave(nu):
+    """The wave with k = 2π (1, 0) travels at unit speed along x."""
+
+    def fn(x, t=0.0):
+        t = torch.as_tensor(t, dtype=x.dtype, device=x.device)
+        return torch.exp(-nu * 4 * math.pi**2 * t) * torch.sin(2 * math.pi * (x[..., 0] - t))
+
+    return fn
+
+
+def wave_energy(n, nu, t_end, steps, profile=wave):
     """Return the energy ∫(u − 1)², the law and the initial and final states of the periodic wave."""
     law = make_law(n, 2, nu)
-    u0 = law.project(lambda x: 1.0 + wave(nu)(x))
+    u0 = law.project(lambda x: 1.0 + profile(nu)(x))
     # The factors depend on nu. Reuse them over time, but rebuild them for each perturbation.
     u = imex(law, ARS232, ImplicitDiffusion(law), u0, t_end, steps)
     energy = law.error(u, lambda x: torch.ones_like(x[..., 0])).square()[0]
     return energy, law, u0, u
 
 
-def check():
-    """Require a fourfold reduction in the errors of the wave and its energy derivative.
-
-    These two grids can miss small errors in the coefficients. With the reference
-    unchanged, using velocity (1.05, 0.5) or multiplying the diffusivity by 1.003
-    in the solver still passed this check.
-    """
+def _check_wave(profile, k_squared, prefix=""):
     results = []
 
     def report(ok, message):
-        print("PASS" if ok else "FAIL", message)
+        print("PASS" if ok else "FAIL", prefix + message)
         results.append(ok)
 
     def refinement(label, errors):
@@ -191,14 +195,14 @@ def check():
     nu = torch.tensor(0.02, dtype=torch.float64, requires_grad=True)
     steps, dt = 10, 0.001
     t_end = steps * dt
-    exact = wave(nu.item())
+    exact = profile(nu.item())
     # The sine has mean square 1/2 and its amplitude decays at rate nu |k|².
-    decay = 2 * SIGMA_PER_NU * t_end
+    decay = 2 * k_squared * t_end
     exact_energy = math.exp(-decay * nu.item()) / 2
     exact_derivative = -decay * exact_energy
     errors, derivative_errors = [], []
     for n in (6, 12):
-        energy, law, u0, u = wave_energy(n, nu, t_end, steps)
+        energy, law, u0, u = wave_energy(n, nu, t_end, steps, profile)
         drift = (law.integral(u) - law.integral(u0)).abs().item()
         report(drift < 1e-11, f"n={n} mass drift {drift:.6e} < 1e-11")
         errors.append(law.error(u, lambda x: 1.0 + exact(x, t_end)).item())
@@ -216,8 +220,8 @@ def check():
             f"n={n} E={energy.item():.10f}, dE/dnu (AD) {ad:.12f} < 0",
         )
         for h in (1e-6, 5e-7):
-            plus = wave_energy(n, nu.detach() + h, t_end, steps)[0]
-            minus = wave_energy(n, nu.detach() - h, t_end, steps)[0]
+            plus = wave_energy(n, nu.detach() + h, t_end, steps, profile)[0]
+            minus = wave_energy(n, nu.detach() - h, t_end, steps, profile)[0]
             fd = (plus - minus).item() / (2 * h)
             tol = 1e-6 * max(1.0, abs(fd))
             report(
@@ -228,14 +232,30 @@ def check():
     refinement("L2 error", errors)
     if len(derivative_errors) == 2:
         refinement(f"dE/dnu error (exact derivative {exact_derivative:.10f})", derivative_errors)
-    print("This smooth wave does not test derivatives at a shock.")
     return all(results)
+
+
+def check():
+    """Require a fourfold reduction in each wave's L² and energy derivative errors.
+
+    On these grids, changing only the solver velocity by ±0.011 along x or
+    ±0.056 along y passed. Changes of ±0.012 along x or ±0.058 along y failed.
+    Scaling either the solver diffusivity or final time by 0.99972 or 1.00030
+    passed, while factors of 0.99971 and 1.00031 failed.
+
+    For symmetric diffusion, the waves measure Dxx and Dxx + 2 Dxy + Dyy.
+    Changes in Dxy and Dyy can therefore cancel.
+    """
+    diagonal_ok = _check_wave(wave, SIGMA_PER_NU)
+    x_ok = _check_wave(x_wave, 4 * math.pi**2, "x wave ")
+    print("These smooth waves do not test derivatives at a shock or separate Dxy from Dyy.")
+    return diagonal_ok and x_ok
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument(
-        "--check", action="store_true", help="check the periodic wave and its sensitivity on CPU"
+        "--check", action="store_true", help="check both waves and their sensitivities on CPU"
     )
     if parser.parse_args().check:
         raise SystemExit(0 if check() else 1)
