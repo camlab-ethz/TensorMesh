@@ -312,9 +312,10 @@ def test_no_inaccurate_build_whatever_the_default_dtype_and_the_caches(spelling,
                                                                        fresh_caches):
     # torch.Tensor gives the default dtype, and the caches of get_basis and get_polynomial can
     # hold nodes or monomials computed under another default: fill them under float32 and call
-    # under float64, or build the shape functions under float64 and call under float32. Each
-    # call raises or returns shape functions computed in a dtype that accepts the order, and
-    # with float32 nodes and monomials under a float64 default it raises the limit's error.
+    # under float64, or build the shape functions under float64 and call under float32. With
+    # float32 nodes and monomials under a float64 default the call raises the limit's error, and
+    # with only one of them cached it may fail on the mix of dtypes; every other call returns
+    # shape functions computed in a dtype that accepts the order.
     cls, order = Quadrilateral, 4                         # accepted in float64, not in float32
     torch.set_default_dtype(torch.float32)
     if warm in ("nodes", "both"):
@@ -336,10 +337,13 @@ def test_no_inaccurate_build_whatever_the_default_dtype_and_the_caches(spelling,
             assert (f"order 4 are not accurate in torch.float32 (dtype={_named(spelling)})"
                     in str(error.value))
             continue
-        try:
+        if warm in ("nodes", "monomials"):
+            try:
+                fns = method(order, spelling)
+            except (ValueError, AssertionError):    # refused, or nodes and monomials of two dtypes
+                continue
+        else:                                       # cold under float64, or built in float64
             fns = method(order, spelling)
-        except (ValueError, AssertionError):    # refused, or nodes and monomials of two dtypes
-            continue
         _assert_built_where_accepted(cls, order, fns, gradients)
 
 
@@ -349,7 +353,9 @@ def test_no_inaccurate_build_whatever_the_default_dtype_and_the_caches(spelling,
 @pytest.mark.parametrize("cls, order", [(Quadrilateral, 4), (Line, 7)])
 def test_no_inaccurate_build_inside_a_device_context(cls, order, spelling, fresh_caches):
     # inside torch.device("meta") the shape functions are refused as on the CPU: with the nodes
-    # and monomials of the CPU cached they would be built on the CPU in float32
+    # and monomials of the CPU cached they would be built on the CPU in float32. The default dtype
+    # is set here (the fixture restores it), as torch.Tensor follows it
+    torch.set_default_dtype(torch.float32)
     cls.get_basis(order, spelling, CPU)
     cls.get_polynomial(order, spelling, CPU)
     with torch.device("meta"):
@@ -510,3 +516,46 @@ def test_a_cast_before_the_tables_are_built_raises(tmp_path):
     laplace.float()
     with pytest.raises(ValueError, match=FLOAT32_ORDER4):
         laplace(mesh.points.float())
+
+
+@pytest.mark.parametrize("case", ["grad", "new points"])
+def test_a_cast_raises_where_the_geometry_is_computed_again(tmp_path, case):
+    # the element, node and facet assemblers compute the geometry again at every call while the
+    # points require grad, and when they are called with another points tensor, even one with
+    # equal values: after the cast they build these tables in float32, which raises. The mixed
+    # assembler built its shape functions in from_mesh and keeps them.
+    mesh, _ = _unit_square(tmp_path, 4)
+    if case == "grad":
+        mesh.points.requires_grad_(True)
+    laplace = LaplaceElementAssembler.from_mesh(mesh, quadrature_order=10)
+    area = _Area.from_mesh(mesh, quadrature_order=10)
+    perimeter = _Perimeter.from_mesh(mesh, quadrature_order=6)
+    mass = _Mass.from_mesh(mesh)
+    runs = [(laplace, {}), (area, {"batch_size": -1}), (perimeter, {}), (mass, {})]
+    before = [_dense(assembler(**kwargs)).detach() for assembler, kwargs in runs]
+    for assembler, _ in runs:
+        assembler.float()
+    # no points: those the assemblers hold, now float32; or the same values in a new tensor
+    points = [] if case == "grad" else [mesh.points.float()]
+    for assembler, kwargs in runs[:3]:
+        with pytest.raises(ValueError, match=FLOAT32_ORDER4):
+            assembler(*points, **kwargs)
+    result = _dense(mass(*points)).detach()
+    assert result.dtype == torch.float32
+    assert _relative(result, before[-1]) < 1e-5
+
+
+def test_float32_points_are_refused_after_mesh_double(tmp_path):
+    # the element, node and facet assemblers build in the dtype of the points they are called
+    # with: the mesh only gives the points used without arguments
+    mesh, _ = _unit_square(tmp_path, 4)
+    mesh.float()
+    points = mesh.points
+    mesh.double()
+    assert points.dtype == torch.float32 and mesh.points.dtype == torch.float64
+    for cls in (LaplaceElementAssembler, _Area, _Perimeter):
+        with pytest.raises(ValueError, match=FLOAT32_ORDER4):
+            cls.from_mesh(mesh)(points)
+        assert _dense(cls.from_mesh(mesh)(mesh.points)).dtype == torch.float64
+    # the mixed assembler has built its shape functions in from_mesh, in float64
+    assert _dense(_Mass.from_mesh(mesh)(points)).dtype == torch.float32
