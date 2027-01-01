@@ -18,7 +18,12 @@ rows for the boundary data: ``g(t) = e^{−σt} (cos(ωt) g₁ − sin(ωt) g₂
 ``σ = ν|k|²``, ``ω = k·a`` and ``g₁``, ``g₂`` the right-hand sides at the zero
 state of the laws whose Dirichlet data are ``sin(k·x)`` and ``cos(k·x)``
 (the residual is linear in the data).
+
+Run ``python common.py --check`` to add a unit mean to the periodic wave and
+check conservation, spatial refinement and the derivative of its energy
+with respect to diffusion on the CPU.
 """
+import argparse
 import math
 import os
 import sys
@@ -28,7 +33,7 @@ import torch
 
 sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), "../../..")))
 
-from tensormesh.dg import ImplicitDiffusion, LinearAdvection     # noqa: E402,F401
+from tensormesh.dg import ImplicitDiffusion, LinearAdvection  # noqa: E402
 from tensormesh.mesh import structured_box                         # noqa: E402
 from tensormesh.ode import ARK324L2SA, ARS222, ARS232, SSPRK3      # noqa: E402
 from tensormesh.space import FunctionSpace                         # noqa: E402
@@ -150,3 +155,74 @@ def timed(fn, device):
     out = fn()
     synchronize(device)
     return out, time.perf_counter() - start
+
+
+def wave_energy(n, nu, t_end, steps):
+    """Return the energy ∫(u − 1)², the law and the initial and final states of the periodic wave."""
+    law = make_law(n, 2, nu)
+    u0 = law.project(lambda x: 1.0 + wave(nu)(x))
+    # The factors depend on nu. Reuse them over time, but rebuild them for each perturbation.
+    u = imex(law, ARS232, ImplicitDiffusion(law), u0, t_end, steps)
+    energy = law.error(u, lambda x: torch.ones_like(x[..., 0])).square()[0]
+    return energy, law, u0, u
+
+
+def check():
+    """Check the periodic wave on two grids and print each result and its bound."""
+    results = []
+
+    def report(ok, message):
+        print("PASS" if ok else "FAIL", message)
+        results.append(ok)
+
+    nu = torch.tensor(0.02, dtype=torch.float64, requires_grad=True)
+    steps, dt = 10, 0.001
+    t_end = steps * dt
+    exact = wave(nu.item())
+    # The sine has mean square 1/2 and its amplitude decays at rate nu |k|².
+    decay = 2 * SIGMA_PER_NU * t_end
+    exact_energy = math.exp(-decay * nu.item()) / 2
+    exact_derivative = -decay * exact_energy
+    errors, derivative_errors = [], []
+    for n in (6, 12):
+        energy, law, u0, u = wave_energy(n, nu, t_end, steps)
+        drift = (law.integral(u) - law.integral(u0)).abs().item()
+        report(drift < 1e-11, f"n={n} mass drift {drift:.6e} < 1e-11")
+        errors.append(law.error(u, lambda x: 1.0 + exact(x, t_end)).item())
+
+        ad = torch.autograd.grad(energy, nu)[0].item()
+        derivative_errors.append(abs(ad - exact_derivative))
+        report(
+            math.isfinite(energy.item()) and math.isfinite(ad) and ad < 0,
+            f"n={n} E={energy.item():.10f}, dE/dnu (AD) {ad:.12f} < 0",
+        )
+        for h in (1e-6, 5e-7):
+            plus = wave_energy(n, nu.detach() + h, t_end, steps)[0]
+            minus = wave_energy(n, nu.detach() - h, t_end, steps)[0]
+            fd = (plus - minus).item() / (2 * h)
+            tol = 1e-6 * max(1.0, abs(fd))
+            report(
+                math.isfinite(fd) and abs(fd) > 1e-5 and abs(ad - fd) <= tol,
+                f"n={n} h={h:g} FD={fd:.12f}, |FD| > 1e-5, |AD-FD| {abs(ad - fd):.6e} <= {tol:.6e}",
+            )
+
+    report(
+        all(map(math.isfinite, errors)) and errors[1] < errors[0],
+        f"L2 error at n=12 {errors[1]:.6e} < {errors[0]:.6e} at n=6",
+    )
+    report(
+        all(map(math.isfinite, derivative_errors)) and derivative_errors[1] < derivative_errors[0],
+        f"dE/dnu error at n=12 {derivative_errors[1]:.6e} < {derivative_errors[0]:.6e} at n=6 "
+        f"(exact {exact_derivative:.10f})",
+    )
+    print("This smooth wave does not test derivatives at a shock.")
+    return all(results)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    parser.add_argument(
+        "--check", action="store_true", help="check the periodic wave and its sensitivity on CPU"
+    )
+    if parser.parse_args().check:
+        raise SystemExit(0 if check() else 1)

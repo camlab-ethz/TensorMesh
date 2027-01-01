@@ -34,6 +34,7 @@ Run::
 
     python examples/maxwell/waveguide_sparams.py --n 10 --n-freq 9 --plot sparams.png
     python examples/maxwell/waveguide_sparams.py --n 6 --degree 2
+    python examples/maxwell/waveguide_sparams.py --check
 """
 from __future__ import annotations
 
@@ -541,6 +542,76 @@ def main(n: int = 10, n_freq: int = 9, plot=None, degree: int = 1) -> dict:
     return results
 
 
+def check() -> bool:
+    """Check refinement, passivity and sensitivity to the permittivity of a short guide's plug."""
+    a, b, length = 0.02, 0.01, 0.03
+    plug = (0.005, 0.015)
+    freqs = (9e9, 10e9)
+    meshes = {n: box_mesh(a, b, length, n, planes=plug) for n in (4, 8)}
+    results = []
+
+    def report(ok, message):
+        print("PASS" if ok else "FAIL", message)
+        results.append(ok)
+
+    def sweep(n, eps):
+        return solve_sweep(meshes[n], a, b, length, freqs, eps_r=eps, plug=plug, degree=1)
+
+    lossy = 1.5 - 0.4j
+    for eps in (1.5, lossy):
+        reference = torch.stack(analytic(a, length, freqs, eps_r=eps, plug=plug))
+        errors = {}
+        for n in meshes:
+            s11, s21 = sweep(n, eps)
+            errors[n] = (torch.stack((s11, s21)) - reference).abs()
+            if eps == 1.5:
+                power = s11.abs().square() + s21.abs().square()
+                for freq, value in zip(freqs, power.tolist()):
+                    report(
+                        value <= 1 + 1e-10,
+                        f"{freq / 1e9:g} GHz n={n} real plug power {value:.12f} <= 1 + 1e-10",
+                    )
+        for index, name in enumerate(("S11", "S21")):
+            for j, freq in enumerate(freqs):
+                coarse, fine = errors[4][index, j].item(), errors[8][index, j].item()
+                report(
+                    math.isfinite(coarse) and fine <= 0.5 * coarse and fine < 0.08,
+                    f"{freq / 1e9:g} GHz eps={eps} |{name} - exact| at n=8 {fine:.6e} "
+                    f"<= 0.5 * {coarse:.6e} at n=4 and < 0.08",
+                )
+
+    def objectives(eps):
+        s11, s21 = sweep(4, eps)
+        values = torch.stack((s21.abs().square().sum(), s11.real.sum()))
+        if not torch.isfinite(torch.cat((s11, s21, values))).all():
+            report(
+                False,
+                f"n=4 eps={eps} expected finite amplitudes and objectives, got "
+                f"{s11.tolist()}, {s21.tolist()}, {values.tolist()}",
+            )
+        return values
+
+    eps = torch.tensor(lossy, dtype=torch.complex128, requires_grad=True)
+    values = objectives(eps)
+    gradients = [torch.autograd.grad(v, eps, retain_graph=True)[0] for v in values]
+    # For a real objective, PyTorch returns d/d(Re eps) + i d/d(Im eps).
+    h = 1e-5
+    real = (objectives(lossy + h) - objectives(lossy - h)) / (2 * h)
+    imag = (objectives(lossy + 1j * h) - objectives(lossy - 1j * h)) / (2 * h)
+    differences = torch.complex(real, imag).tolist()
+    for label, grad, fd in zip(("sum |S21|^2", "sum Re S11"), gradients, differences):
+        ad = grad.item()
+        tol = 1e-6 * max(1.0, abs(fd)) + 1e-6 * abs(fd)
+        report(
+            math.isfinite(abs(fd)) and abs(ad - fd) <= tol,
+            f"n=4 eps={lossy} h={h:g} d({label})/d(Re eps, Im eps) "
+            f"AD=({ad.real:.12f}, {ad.imag:.12f}) FD=({fd.real:.12f}, {fd.imag:.12f}) "
+            f"|AD-FD| {abs(ad - fd):.6e} <= {tol:.6e}",
+        )
+    print("These frequencies do not test derivatives near a waveguide cutoff.")
+    return all(results)
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="S-parameters of a WR-90 waveguide, empty and with a "
                                                  "dielectric plug, against the analytic values.")
@@ -549,5 +620,12 @@ if __name__ == "__main__":
     parser.add_argument("--plot", type=str, default=None, help="write a figure to this path")
     parser.add_argument("--degree", type=int, default=1,
                         help="degree of the Nédélec elements, 1 to 4 (default 1, the lowest order)")
+    parser.add_argument(
+        "--check",
+        action="store_true",
+        help="run a fixed CPU check of a short guide and its plug sensitivity",
+    )
     args = parser.parse_args()
+    if args.check:
+        raise SystemExit(0 if check() else 1)
     main(n=args.n, n_freq=args.n_freq, plot=args.plot, degree=args.degree)

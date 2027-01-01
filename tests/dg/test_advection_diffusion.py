@@ -9,7 +9,9 @@ References: my dense inviscid residual (``_reference_dg.py``), my dense BR2 term
 law's time_step. Rates are asserted in intervals around the values measured on an independent implementation (stated at
 each test). Periodic versions skip while tensormesh.Mesh has no make_periodic.
 """
+import importlib.util
 import math
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -367,6 +369,44 @@ def test_travelling_wave_rates_periodic(p, measured):
         U, _ = run_to(law, U0, 0.1)
         errors.append(own_error(W, U, lambda x: exact(x, 0.1), error_order(W)))
     check_rate(V.rate(*errors), measured, "travelling wave, periodic, p = %d, errors %s" % (p, errors))
+
+
+def test_periodic_wave_example(monkeypatch, capsys):
+    path = Path(__file__).resolve().parents[2] / "examples" / "fluid" / "dg_imex" / "common.py"
+    spec = importlib.util.spec_from_file_location("dg_imex_example", path)
+    example = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(example)
+    assert example.check()
+    assert "shock" in capsys.readouterr().out
+
+    # Integrate the returned states with independent basis tables and quadrature.
+    nu = torch.tensor(0.02, dtype=DT, requires_grad=True)
+    t_end = 0.01
+    exact = V.heat_solution([2 * math.pi] * 2, nu.item(), phase=0, velocity=[1.0, 0.5], offset=1.0)
+    decay = 16 * math.pi**2 * t_end
+    derivative = -decay * math.exp(-decay * nu.item()) / 2
+    rule = R.triangle_rule(6)
+    errors, derivative_errors = [], []
+    for n in (6, 12):
+        energy, law, u0, u = example.wave_energy(n, nu, t_end, 10)
+        W = law.space
+        assert W.degree == 2 and len(law.boundary) == 0
+        mass = G.own_integral(W.mesh, 2, W.cell_dofs, torch.stack((u0, u)), rule)
+        assert (mass - 1).abs().max().item() < 1e-11
+        reference = G.own_error(W.mesh, 2, W.cell_dofs, u, lambda x: 1.0, rule).square()
+        close(energy, reference[0], rtol=1e-12, atol=1e-12, what="wave energy")
+        error = G.own_error(W.mesh, 2, W.cell_dofs, u, lambda x: exact(x, t_end), rule)
+        errors.append(error.item())
+        grad = torch.autograd.grad(energy, nu)[0].item()
+        assert grad < 0
+        derivative_errors.append(abs(grad - derivative))
+    assert errors[1] < errors[0]
+    assert derivative_errors[1] < derivative_errors[0]
+
+    # If time stands still, AD and finite differences agree at zero. This must fail.
+    monkeypatch.setattr(example, "imex", lambda law, scheme, implicit, u0, t_end, steps: u0)
+    assert not example.check()
+    assert "FAIL" in capsys.readouterr().out
 
 
 _PURE = {}
