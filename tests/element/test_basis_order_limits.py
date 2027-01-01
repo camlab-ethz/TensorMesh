@@ -217,20 +217,51 @@ def _same_bits(a, b):
             and torch.equal(a.reshape(-1).view(torch.uint8), b.reshape(-1).view(torch.uint8)))
 
 
+def _assert_close(mine, theirs, rtol, cap=float("inf")):
+    """The same dtype, shape and device, and no entry further from theirs than rtol times the
+    largest magnitude of theirs, nor than cap."""
+    atol = min(rtol * theirs.abs().max().item(), cap)
+    torch.testing.assert_close(mine, theirs, rtol=0, atol=atol)
+
+
 @pytest.mark.parametrize("spelling, dtype", _spelling_params(REAL_SPELLINGS))
 def test_tensor_type_spellings_give_the_same_basis_at_accepted_orders(spelling, dtype):
-    # at the highest accepted (or, without a limit, measured) order a spelling computes exactly
-    # what its dtype does, values and gradients
+    # at the highest accepted (or, without a limit, measured) order a spelling computes what its
+    # dtype does, values and gradients. Each spelling, and the device argument that
+    # get_basis_grad_fns passes on, is an entry of its own in the caches, so each inverts the
+    # Vandermonde matrix again, and from order 3, where that is pinv, its SVD need not round the
+    # same way twice: on CI a gradient that should be 0 came out -4.65e-13 for torch.DoubleTensor
+    # and -5.58e-13 for torch.float64 (Tetrahedron, order 4). So the nodes and the exponents,
+    # elementwise arithmetic on the same input, are compared bit for bit, and the rest within
+    # rtol, 100 times the errors of the dtype's own table (_errors, at least 100 eps), which grow
+    # with the order: the values at every node, the gradients at the first four nodes and the
+    # coefficients of both. The values are also held within 2 * BOUND: two tables within BOUND of
+    # the Kronecker delta, as test_accepted_orders_are_accurate asks, differ by at most that at
+    # any node, so a table off by more than 3 * BOUND at a node cannot pass. Gradients and
+    # coefficients have no such bound (those of recomputed tables differ by more than 2 * BOUND
+    # in most cases here), so rtol alone holds them. With the last bits of the Vandermonde matrix
+    # changed at random, in 300 draws per element and dtype, the tables moved by at most 0.37 of
+    # what is allowed. A float64 table rounded through or built in float32, or with the basis
+    # function of its last node scaled by 1.02, was off by at least 1000 times it; a float32
+    # table rounded through float16 by 5 times it at Tetrahedron order 4, and one with all its
+    # basis functions, or only that of its last node (at Tetrahedron 4 the interior one), scaled
+    # by 1.02 by at least 3 times it.
     dtype = dtype or torch.get_default_dtype()
     for cls in (Line, Triangle, Quadrilateral, Tetrahedron, Hexahedron, Prism):
         order = LIMITS[cls][dtype] or max(ORDERS[cls])
-        nodes = cls.get_basis(order, dtype, CPU)[:4]
-        for method in (cls.get_basis_fns, cls.get_basis_grad_fns):       # values and gradients
+        basis = cls.get_basis(order, dtype, CPU)
+        assert _same_bits(cls.get_basis(order, spelling, CPU), basis)
+        rtol = 100 * max(*_errors(cls, order, dtype), 100 * torch.finfo(dtype).eps)
+        for method, nodes, cap in (
+                (cls.get_basis_fns, basis, 2 * BOUND[dtype]),          # values at every node
+                (cls.get_basis_grad_fns, basis[:4], float("inf"))):    # gradients at four
             mine, theirs = method(order, spelling), method(order, dtype)
-            assert _same_bits(mine.map(nodes), theirs.map(nodes))
-            # the same polynomials: every buffer (coefficients and exponents) bit for bit
+            _assert_close(mine.map(nodes), theirs.map(nodes), rtol, cap)
+            # the same polynomials: the exponents bit for bit, the coefficients within rtol
             a, b = mine.state_dict(), theirs.state_dict()
-            assert a.keys() == b.keys() and all(_same_bits(a[k], b[k]) for k in a)
+            assert a.keys() == b.keys() == {"_coef", "_exp"}
+            assert _same_bits(a["_exp"], b["_exp"])
+            _assert_close(a["_coef"], b["_coef"], rtol)
 
 
 def test_complex_type_names_still_build_orders_1_and_2():
