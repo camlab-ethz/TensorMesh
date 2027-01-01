@@ -12,7 +12,8 @@ the objects its state names, so that no other object takes their addresses meanw
 * The neighbours: in-place changes of a coefficient and of the points, ``load_state_dict`` (copying, and with
   ``assign=True``), casts (one that changes nothing keeps the operator), ``torch.func.functional_call`` with
   another coefficient (refused inside, served again after it), copies (``deepcopy``, pickling: refused, as before).
-* Inference tensors, which have no version counter: compared by value with copies kept since construction.
+* Inference tensors, which have no version counter: compared bit for bit with copies kept since construction,
+  sparse ones and ones holding NaN included; one that cannot be compared (on the meta device) is not compared.
 """
 import copy
 import gc
@@ -177,3 +178,42 @@ def test_in_place_changes_of_inference_tensors_are_seen(change):
     for name in ("jacobian", "mass_matrix"):
         with pytest.raises(RuntimeError, match="law changed"):
             getattr(implicit, name)
+
+
+def _inference_buffer(kind):
+    with torch.inference_mode():
+        if kind == "nan":
+            return torch.tensor([float("nan"), 1.0], dtype=DT)
+        if kind == "meta":
+            return torch.empty(3, dtype=DT, device="meta")
+        eye = torch.eye(3, dtype=DT)
+        return eye.to_sparse() if kind == "sparse coo" else eye.to_sparse_csr()
+
+
+# catches: an unchanged inference tensor taken for a changed one where torch.equal cannot tell: a sparse buffer (no
+# torch.equal for sparse tensors on the CPU) or one holding NaN (not equal to itself) made every use raise, also of an
+# operator built again; one on the meta device too
+@pytest.mark.parametrize("kind", ["sparse coo", "sparse csr", "nan", "meta"])
+@pytest.mark.filterwarnings("ignore:Sparse CSR tensor support is in beta")
+def test_unchanged_inference_tensors_are_served(kind):
+    law, _, r = make(0.1)
+    law.register_buffer("diagnostics", _inference_buffer(kind))
+    assert law.diagnostics.is_inference(), "control: an inference tensor, without a version counter"
+    implicit = ImplicitDiffusion(law, backend="scipy")
+    served(implicit, r, law)
+    served(implicit, r, law)
+
+
+# catches: a comparison that works for unchanged sparse and NaN-holding inference tensors but misses their changes
+@pytest.mark.parametrize("kind", ["sparse coo", "sparse csr", "nan"])
+@pytest.mark.filterwarnings("ignore:Sparse CSR tensor support is in beta")
+def test_changes_of_sparse_and_nan_inference_tensors_are_seen(kind):
+    law, _, r = make(0.1)
+    law.register_buffer("diagnostics", _inference_buffer(kind))
+    implicit = ImplicitDiffusion(law, backend="scipy")
+    served(implicit, r, law)
+    buffer = law.diagnostics
+    with torch.inference_mode():
+        values = buffer if kind == "nan" else buffer._values() if kind == "sparse coo" else buffer.values()
+        values[-1] = 2.0                                         # the NaN stays
+    refused(implicit, r)

@@ -104,21 +104,29 @@ class ImplicitDiffusion:
     solve factorises again and keeps the new factorisation instead. The
     operator and its factorisations belong to the law as it was at
     construction: :meth:`solve`, :meth:`matrix`, :attr:`jacobian` and
-    :attr:`mass_matrix` raise :class:`RuntimeError` after a change of the
-    parameters or buffers of the law or of its submodules (other than its
-    evaluators), of the mesh points, penalty, device or precision; build a
-    new object then (once per evaluation of a loss whose parameters change,
-    for instance). A change is an in-place change of a tensor, or another
-    tensor or value in its place: the object keeps those it was built with
-    alive, so that a new tensor is told from the one it replaced whatever its
-    address in memory. An in-place change shows in the version counter of a
-    tensor; an inference tensor has none, so the object keeps a copy of each
-    and compares the values on every call, which costs a pass over them (build
-    the law's tensors and points outside ``torch.inference_mode`` to avoid
-    it). Build a new object also after a load in PyTorch's swap mode
+    :attr:`mass_matrix` raise :class:`RuntimeError` when they see a change
+    of the parameters or buffers of the law or of its submodules (other
+    than its evaluators), of the mesh points, penalty, device or precision;
+    build a new object then (once per evaluation of a loss whose parameters
+    change, for instance). They see another tensor or value in the place of
+    one (the object keeps those it was built with alive, so that a new
+    tensor is told from the one it replaced whatever its address in memory),
+    an in-place change that the version counter of a tensor records, and a
+    change of the contents of an inference tensor, which has no version
+    counter: the object keeps a copy of each and compares it bit for bit on
+    every call (so NaN equals NaN at the same position), which costs a pass
+    over them (build the law's tensors and points outside
+    ``torch.inference_mode`` to avoid it). An inference tensor that cannot
+    be compared so (on the meta device, or of a layout other than strided
+    and sparse) is not compared, and a change of it is not seen. They do not
+    see a write that the version counter does not record: through ``.data``
+    (as :func:`torch.nn.utils.vector_to_parameters` writes), through a NumPy
+    or DLPack view of a tensor, or by a load in PyTorch's swap mode
     (``torch.__future__.set_swap_module_params_on_conversion(True)``), which
     can replace the storage of a parameter or buffer without changing its
-    identity or version. The assembled values carry the graph of the assembly
+    identity or version. After such a write build a new object; after one
+    to the mesh points, give the law new points first
+    (``law.update_points(points.clone())``). The assembled values carry the graph of the assembly
     back to the parameters of the law that require gradients, and one
     backward pass frees it, as for any tensor computed once from
     parameters: for a second backward pass through solves of the same
@@ -275,8 +283,8 @@ class ImplicitDiffusion:
 
         The ids of the state name the objects held since then. The objects are compared too for a copy (``deepcopy``,
         pickling): it holds copies of them, and its state the ids of the originals, which other objects can take once
-        the originals are freed. Tensors without a version counter (inference tensors) are compared by value with
-        the copies made at construction."""
+        the originals are freed. Tensors without a version counter (inference tensors) are compared bit for bit
+        with the copies made at construction, those that can be compared."""
         state, objects = _law_state(self.law)
         if (state != self._state or any(map(operator.is_not, objects, self._objects))
                 or self._values and not all(_same_values(objects[i], copy) for i, copy in self._values)):
@@ -448,14 +456,43 @@ def _law_state(law):
 
 def _unversioned_copies(objects):
     """``(index, copy)`` of each tensor of ``objects`` without a version counter (an inference tensor), whose
-    in-place changes show only in its values."""
-    return tuple((i, value.detach().clone()) for i, value in enumerate(objects)
-                 if isinstance(value, torch.Tensor) and _version_counter(value) is None)
+    in-place changes show only in its contents, once for a tensor named twice. A tensor that its copy does not
+    equal (one without the comparison, on the meta device or of another layout) is not compared."""
+    copies, seen = [], set()
+    for i, value in enumerate(objects):
+        if isinstance(value, torch.Tensor) and _version_counter(value) is None and id(value) not in seen:
+            seen.add(id(value))
+            copy = value.detach().clone()
+            if _same_values(value, copy):
+                copies.append((i, copy))
+    return tuple(copies)
+
+
+def _parts(tensor):
+    """The dense tensors that hold the contents of ``tensor``: itself, or the indices and values of a sparse one."""
+    layout = tensor.layout
+    if layout == torch.strided:
+        return (tensor,)
+    if layout == torch.sparse_coo:
+        return tensor._indices(), tensor._values()
+    if layout in (torch.sparse_csr, torch.sparse_bsr):
+        return tensor.crow_indices(), tensor.col_indices(), tensor.values()
+    if layout in (torch.sparse_csc, torch.sparse_bsc):
+        return tensor.ccol_indices(), tensor.row_indices(), tensor.values()
+    raise NotImplementedError(f"no comparison of the layout {layout}")
 
 
 def _same_values(tensor, copy) -> bool:
-    """Whether ``tensor`` still has the values of ``copy``, made from it by :func:`_unversioned_copies`."""
+    """Whether ``tensor`` still holds what ``copy``, made from it by :func:`_unversioned_copies`, holds: the same
+    shape, and the same bytes in each of its parts, so that NaN equals NaN at the same position."""
     try:
-        return torch.equal(tensor, copy)
-    except (RuntimeError, NotImplementedError):     # no comparison on this device (meta)
+        parts, kept = _parts(tensor.detach()), _parts(copy)
+        return (tensor.shape == copy.shape and len(parts) == len(kept)
+                and all(a.dtype == b.dtype and torch.equal(_bytes(a), _bytes(b)) for a, b in zip(parts, kept)))
+    except (RuntimeError, NotImplementedError):     # no comparison on this device (meta) or of this layout
         return False
+
+
+def _bytes(tensor):
+    """The bytes of the elements of ``tensor``, in the order of its elements."""
+    return tensor.resolve_conj().resolve_neg().reshape(-1).contiguous().view(torch.uint8)
