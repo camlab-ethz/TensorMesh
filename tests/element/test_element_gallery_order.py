@@ -57,15 +57,28 @@ def gallery():
     return module
 
 
+#: the options the reference files depend on, and a quiet terminal
+OPTIONS = {"General.Terminal": 0, "Mesh.ScalingFactor": 1, "Mesh.Binary": 0, "Mesh.MshFileVersion": 4.1}
+
+
 @pytest.fixture(scope="module")
 def session():
+    """Gmsh with ``OPTIONS``: a session of its own, without the local configuration files, or the running one, whose
+    current model and options are restored afterwards."""
     started = not gmsh.isInitialized()
     if started:
-        gmsh.initialize()
-    gmsh.option.setNumber("General.Terminal", 0)
+        gmsh.initialize(readConfigFiles=False)
+    else:
+        current, saved = gmsh.model.getCurrent(), {name: gmsh.option.getNumber(name) for name in OPTIONS}
+    for name, value in OPTIONS.items():
+        gmsh.option.setNumber(name, value)
     yield
     if started:
         gmsh.finalize()
+    else:
+        for name, value in saved.items():
+            gmsh.option.setNumber(name, value)
+        gmsh.model.setCurrent(current)
 
 
 def _draw(gallery, name, order, gmsh_order):
