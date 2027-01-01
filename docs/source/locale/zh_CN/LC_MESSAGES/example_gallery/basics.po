@@ -707,8 +707,13 @@ msgstr "四面体节点编号，TensorMesh 与 Gmsh/VTK 对比，2-4 阶"
 #: ../../source/example_gallery/basics.rst:397 4fa8a9a81e6e44a8a0c4826b409ac829
 msgid ""
 "``Tetrahedron`` — vertex / edge / face / interior groupings are preserved"
-" across both orderings, only the indices within each group differ."
-msgstr "``Tetrahedron``——顶点 / 边 / 面 / 内部的分组在两种编号下都保持一致，仅各组内的索引有所不同。"
+" across both orderings, only the indices within each group differ. The "
+"bottom row numbers the nodes as meshio reads them from a Gmsh file: as "
+"Gmsh does for p3 and p4, and for p2 as VTK does, which swaps Gmsh's nodes"
+" 8 and 9 (on the edges 3–2 and 3–1)."
+msgstr ""
+"``Tetrahedron``——顶点 / 边 / 面 / 内部的分组在两种编号下都保持一致，仅各组内的索引有所不同。下排按 meshio "
+"从 Gmsh 文件读入时的顺序为节点编号：p3 与 p4 与 Gmsh 相同；p2 则与 VTK 相同，即交换了 Gmsh 的 8 号与 9 号节点（分别位于边 3–2 与 3–1 上）。"
 
 #: ../../source/example_gallery/basics.rst:401 99c86aadfeec48a99dca9de9b6d21fee
 msgid "Hexahedron node ordering, TensorMesh vs Gmsh/VTK, orders 2-4"
