@@ -105,6 +105,13 @@ def _building(monkeypatch, cls):
     return builds
 
 
+def _fast_build():
+    """Whether an evaluator read only inside transforms builds its working tables once here: that takes the switch
+    that disables the transforms and both probes of torch.func (any of which a test may remove). The one-build
+    checks assume it; the values and lifetimes do not."""
+    return None not in (evaluate_module._DISABLE, evaluate_module._WRAPPED, evaluate_module._ACTIVE)
+
+
 # ======================================================================================
 # the named buffers
 # ======================================================================================
@@ -645,7 +652,7 @@ def _expected_transform(op, kind):
 # ("escaped") or serves values of the transform, and a dual tensor kept; geometry kept for the
 # points held served inside a transform over other points; and working tables built again at every
 # read inside a transform (a cold evaluator builds them once, in its first run, where torch can
-# disable the transforms). Each transform runs twice, cold and warm, and is followed by two plain
+# disable the transforms and has both probes). Each transform runs twice, cold and warm, and is followed by two plain
 # reads, a backward and a third read. Both runs of a transform over the points use one wrapper
 # module and one dictionary, collected before the first run: the points alone, or all buffers
 # (strict: a name that a run added or removed fails the second); each call puts its points into the
@@ -672,7 +679,7 @@ def test_transforms_keep_nothing_they_wrap(op, given, state, kind, monkeypatch):
         assert not any(_wrapped(t) for t in _kept_tensors(obj)), "a wrapped tensor was kept by %s" % op
         assert tensors.keys() == collected.keys() and all(tensors[k] is t for k, t in collected.items()), \
             "control: the dictionary holds what was collected before the first run"
-        assert evaluate_module._DISABLE is None or len(tables) == (state == "cold"), \
+        assert not _fast_build() or len(tables) == (state == "cold"), \
             "working tables built %d times by run %d" % (len(tables), attempt)      # counts that assume the switch
     for read in (1, 2):
         assert _sums(obj) == pytest.approx(_exact(kind)), "plain read %d after %s" % (read, op)
@@ -683,7 +690,7 @@ def test_transforms_keep_nothing_they_wrap(op, given, state, kind, monkeypatch):
     # the measure is homogeneous of degree D (cells) or 1 (facets) in the points: grad . p = degree * measure
     assert float((points.grad * points).sum()) == pytest.approx((2 if kind == "cell" else 1) * _exact(kind)[0])
     assert _sums(obj) == pytest.approx(_exact(kind)) and obj._cached_geometry(), "the reads after the backward"
-    assert evaluate_module._DISABLE is None or len(tables) == (state == "cold"), \
+    assert not _fast_build() or len(tables) == (state == "cold"), \
         "the reads after the runs built working tables again"
 
 
@@ -696,10 +703,11 @@ def test_without_the_probe_of_wrapped_tensors(probes, kind, monkeypatch):
     monkeypatch.setattr(evaluate_module, "_WRAPPED", None)
     if probes == "none":
         monkeypatch.setattr(evaluate_module, "_ACTIVE", None)
+    kept = evaluate_module._ACTIVE is not None                    # "active-only" on a torch without that probe: none
     obj = _square(kind)
     assert _sums(obj) == pytest.approx(_exact(kind))
-    assert bool(obj._cached_geometry()) == (probes == "active-only"), "kept outside transforms"
-    assert bool(obj._work) == (probes == "active-only"), "tables kept outside transforms"
+    assert bool(obj._cached_geometry()) == kept, "kept outside transforms"
+    assert bool(obj._work) == kept, "tables kept outside transforms"
     fresh = _square(kind)
     close(torch.atleast_1d(_transform("fixed-grad", None, fresh)),
           torch.tensor(_expected_transform("fixed-grad", kind), dtype=DT), what="grad over a scalar")

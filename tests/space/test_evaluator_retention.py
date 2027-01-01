@@ -2,9 +2,10 @@
 
 Working tables are built once and kept while the dtype and device stay the same, also by an
 evaluator read only inside :mod:`torch.func` transforms: there they are built with the transforms
-disabled, from plain reference tables, and kept; where that cannot be done (no such switch in
-torch, or reference tables a transform could wrap) they are built inside every read and not kept,
-as before (the build counts assume the switch). Either way the values are those of tables built
+disabled, from plain reference tables, and kept; where that cannot be done (no such switch or no
+probe of torch.func in torch, or reference tables a transform could wrap) they are built inside
+every read and not kept, as before (the one-build checks assume the switch and both probes). Either
+way the values are those of tables built
 outside any transform, and casts and moves rebuild them. A read begins no memo for points that
 carry a graph (a ``grad_fn``), nor for points whose graph torch refuses to read: a call that gives
 them, without grad, leaves neither them nor their graph behind; ``update_points`` begins one for
@@ -32,7 +33,8 @@ import tensormesh.space.evaluate as evaluate_module
 import tensormesh.space.trace as trace_module
 
 from ._reference import DT
-from .test_evaluator_memo import _building, _counting, _exact, _kept_tensors, _measure, _square, _sums, _wrapped
+from .test_evaluator_memo import (_building, _counting, _exact, _fast_build, _kept_tensors, _measure, _square, _sums,
+                                  _wrapped)
 from .test_evaluator_swaps import KINDS, _alive, _Call
 
 #: the transforms over the points given to functional_call, or over the DOF vector at the points held ("-u")
@@ -83,12 +85,6 @@ def _of(obj, builds):
     return sum(b is obj for b in builds)
 
 
-def _switch():
-    """Whether the transforms can be disabled here (``_DISABLE``, which a test may remove): the build counts and
-    the tables kept under a transform that wraps them assume it; the values and lifetimes do not."""
-    return evaluate_module._DISABLE is not None
-
-
 # ======================================================================================
 # working tables under transforms
 # ======================================================================================
@@ -109,7 +105,7 @@ def test_a_cold_evaluator_builds_its_tables_once_under_transforms(op, kind, monk
     for call in (1, 2, 3):
         got = _transformed(op, obj, _Call(obj), u)
         assert not any(_wrapped(t) for t in _kept_tensors(obj)), "a wrapped tensor was kept by call %d" % call
-        assert not _switch() or _of(obj, builds) == 1, "built %d times by call %d (once, then kept)" % (
+        assert not _fast_build() or _of(obj, builds) == 1, "built %d times by call %d (once, then kept)" % (
             _of(obj, builds), call)
         assert torch.equal(got, _transformed(op, warm, _Call(warm), u)), "call %d: not the values of %s" % (call, op)
         with monkeypatch.context() as patch:
@@ -118,7 +114,7 @@ def test_a_cold_evaluator_builds_its_tables_once_under_transforms(op, kind, monk
     assert _of(warm, builds) == 0, "control: tables built outside the transforms are kept"
     assert _of(inside, builds) >= (3 if op in WRAPPING else 1), "control: built inside every read, not kept"
     assert _sums(obj) == pytest.approx(_exact(kind)), "the plain read after the calls"
-    assert not _switch() or _of(obj, builds) == 1, "the plain read after the calls built the tables"
+    assert not _fast_build() or _of(obj, builds) == 1, "the plain read after the calls built the tables"
 
 
 # catches: tables kept from inside a transform that a cast or a move converts or keeps (stale dtype),
@@ -141,7 +137,7 @@ def test_casts_and_moves_after_tables_built_under_a_transform(kind, monkeypatch)
         _sums(twin)
         for call in (1, 2):
             got = _transformed("grad", obj, _Call(obj), u.to(dtype))
-            if _switch():
+            if _fast_build():
                 assert _of(obj, builds) == step, "after %s, call %d: built %d times" % (what, call, _of(obj, builds))
                 assert list(obj._work) == [(dtype, obj.points.device)], "after %s: the tables kept" % what
             assert not any(_wrapped(t) for t in _kept_tensors(obj)), "after %s: a wrapped tensor was kept" % what
@@ -167,8 +163,8 @@ def test_points_of_another_dtype_given_to_calls_under_a_transform(kind, monkeypa
 
     got = call()
     assert torch.equal(call(), got), "the second call"
-    assert not _switch() or _of(obj, builds) == 1, "float32 tables built once"
-    assert not _switch() or list(obj._work) == [(torch.float32, obj.points.device)], "the float32 tables kept"
+    assert not _fast_build() or _of(obj, builds) == 1, "float32 tables built once"
+    assert not _fast_build() or list(obj._work) == [(torch.float32, obj.points.device)], "the float32 tables kept"
     assert not any(map(_wrapped, _kept_tensors(obj))), "a wrapped tensor was kept"
     twin = _square(kind).float()
     twin.update_points(q)
@@ -176,7 +172,7 @@ def test_points_of_another_dtype_given_to_calls_under_a_transform(kind, monkeypa
     assert torch.equal(got, torch.func.grad(lambda z: torch.func.functional_call(
         _Call(twin), {"obj.points": z}, (lambda: _pair(twin, u)[0],)))(q)), "not the gradient at float32 points"
     assert _sums(obj) == pytest.approx(_exact(kind)), "its own read"
-    assert not _switch() or _of(obj, builds) == 2, "its own read: float64 tables, built once"
+    assert not _fast_build() or _of(obj, builds) == 2, "its own read: float64 tables, built once"
     assert list(obj._work) == [(DT, obj.points.device)]
 
 
@@ -206,7 +202,7 @@ def test_tables_built_inside_the_transform_where_it_cannot_be_disabled(case, kin
 
 
 # catches: values or kept tensors that differ where torch has no switch to disable the transforms
-# (the build counts of the tests above assume one) -- with the switch removed, three calls of each
+# (the one-build checks of the tests above assume one) -- with the switch removed, three calls of each
 # transform on a cold evaluator give, bit for bit, the results of an evaluator read once before and
 # keep nothing wrapped; a transform that wraps the tables builds them inside every call.
 @pytest.mark.parametrize("op", OPS)
