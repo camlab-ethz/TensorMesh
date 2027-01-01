@@ -286,7 +286,7 @@ assembler needs them where it computes its geometry again: at every call
 with float32 points, even the points it holds; at every call without
 points while no geometry is cached, as after such a call; and at every
 call while the points require grad and grad mode is enabled, since
-nothing geometric is cached then. An assembler that has built only part
+such calls do not reuse geometry. An assembler that has built only part
 of its tables, as a node assembler at its default ``batch_size=1`` or an
 element assembler called with ``batch_size=1``, raises even without
 points. Called with float64 points after the cast, an assembler works in

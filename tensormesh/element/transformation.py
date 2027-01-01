@@ -31,9 +31,10 @@ class Transformation(nn.Module):
     and follows the module's ``.to()``/``.cuda()``/``.double()``.
 
     Geometric quantities (shape gradients, ``JxW``, facet Jacobians, ...) are
-    computed on first use and cached. While the points require grad (and grad
-    mode is on) nothing geometric is cached, so every call builds its own
-    autograd graph.
+    computed on first use and cached. Grad-enabled reads with grad-requiring
+    points do not reuse geometry: each computes it again, with its own
+    autograd graph, and registers it in place of the geometry buffers held.
+    The state dict holds these buffers as after any other read.
 
     A read does not look at the points: it serves the cache. After changing
     the points, call :meth:`update_points`, with a new tensor or with the
@@ -47,19 +48,20 @@ class Transformation(nn.Module):
     ``Transformation`` and notice changed points themselves.
 
     A cast or move (``.double()``, ``.to("cuda")``, ...) converts the cached
-    geometry and the reference tables with the points, and reads serve them
-    until the next :meth:`update_points`, which drops the geometry: the next
-    read computes it again in the new dtype and on the new device, from the
-    converted tables. The tables are never built again, so a module built in
-    float32 and cast to float64 keeps tables of float32 accuracy (see
-    :meth:`update_points`). After ``.half()``, ``.bfloat16()`` or
-    ``Module.type(...)``, which converts the connectivity too, the geometry
-    cannot be computed again; cast with ``.to(torch.float32)`` or
-    ``.to(torch.float64)``. After ``copy.deepcopy``, pickling, or
-    ``load_state_dict`` of a state that holds ``points``, the next
-    :meth:`update_points` drops the geometry too and keeps the tables of the
-    module. A default load writes into the tensors held (torch counts it as
-    an in-place edit), one with ``assign=True`` replaces them; either way,
+    geometry and the reference tables held with the points, and reads serve
+    them until the next :meth:`update_points`, which drops the geometry: the
+    next read computes it again in the new dtype and on the new device, from
+    the converted tables. Only tables already held are converted, and they are
+    never built again: a table not read yet is built at its first read, in the
+    dtype of the points then, and tables read in float32 keep float32 accuracy
+    after a cast to float64 (see :meth:`update_points`). After ``.half()``,
+    ``.bfloat16()`` or ``Module.type(...)``, which converts the connectivity
+    too, the geometry cannot be computed again; cast with
+    ``.to(torch.float32)`` or ``.to(torch.float64)``. After ``copy.deepcopy``,
+    pickling, or ``load_state_dict`` of a state that holds ``points``, the
+    next :meth:`update_points` drops the geometry too and keeps the tables of
+    the module. A default load writes into the tensors held (torch counts it
+    as an in-place edit), one with ``assign=True`` replaces them; either way,
     call ``update_points(module.points)`` after a load, since until then a
     module that had been read may serve the geometry of its old points.
 
@@ -230,13 +232,20 @@ class Transformation(nn.Module):
 
         The reference tables held (quadrature points and weights, shape
         values) are converted to the dtype and device of ``points``, as a cast
-        converts them; they are never built again. So a module built in
-        float32 and then cast to float64, or given float64 points, keeps
-        reference tables of float32 accuracy: on the meshes measured, its
-        tables are 2.0e-8 (triangles) and 5.2e-9 (hexahedra of order 2) off
-        those of a module built in float64, and its geometry after new points
-        2.98e-8 and 2.76e-8 (relative errors). For full float64 accuracy,
-        build the module in float64.
+        converts them; they are never built again (a table not read yet is
+        built at its first read). So tables read in float32 keep float32
+        accuracy after a cast to float64 or with float64 points. At
+        quadrature order 2 on the meshes measured, against a module built in
+        float64, maximum absolute differences in quadrature points and weights
+        were 2.0e-8 and 5.2e-9, and maximum relative differences across
+        ``JxW`` and shape gradients after new points were 2.98e-8 and 2.76e-8,
+        respectively for triangles and second-order hexahedra. These figures
+        do not bound the errors of the shape values: for second-order
+        hexahedra whose shape values had been read in float32, the maximum
+        relative differences were 1.31e-5 in ``shape_val`` and 1.72e-5 in
+        ``facet_shape_val``, and the constant 1 interpolated on the facets
+        was 9.54e-6 off. For full float64 accuracy, build the module in
+        float64.
 
         Examples
         --------
@@ -432,6 +441,11 @@ class Transformation(nn.Module):
     @property 
     def quadrature(self)->Tensorx2:
         """Get quadrature weights and points.
+
+        The first read takes them from the element, in the dtype and on the
+        device of the points at that moment, and the module holds them from
+        then on. Only these held tables are converted by a cast, or by
+        :meth:`update_points` with points of another dtype or device.
 
         Examples
         --------

@@ -176,9 +176,10 @@ Changing the points: ``points=`` and ``update_points``
 An assembler holds one :class:`~tensormesh.Transformation` per element
 type, built on the mesh's ``points`` tensor itself, not on a copy. The
 geometry (shape gradients, ``JxW``, facet normals and Jacobians) is
-computed at its first use and cached (except while the points require
-grad and grad mode is enabled), and a later call does not look at the
-points again. So after changing the points, say so:
+computed at its first use and cached, and a later call does not look at
+the points again (grad-enabled calls with grad-requiring points do not
+reuse the geometry: each computes it again). So after changing the
+points, say so:
 
 - Called with ``points=``, an assembler calls
   :meth:`~tensormesh.Transformation.update_points` with them on every
@@ -197,18 +198,19 @@ points again. So after changing the points, say so:
   not see them: pass a new tensor after such an edit, e.g.
   ``asm(points=mesh.points.clone())``.
 - A cast or move (``asm.double()``, ``asm.to("cuda")``) converts the
-  cached geometry and the reference tables (quadrature points and
+  cached geometry and the reference tables held (quadrature points and
   weights, shape values), and a call without ``points=`` serves them;
   the next call with ``points=`` computes the geometry again in the new
-  dtype and on the new device, from the converted tables. The tables are
-  never built again, so an assembler built in float32 and cast to
-  float64, or called with float64 points, keeps reference tables of
-  float32 accuracy: for full float64 accuracy, build it in float64, from
-  a float64 mesh. Cast with ``.to(torch.float32)`` or
-  ``.to(torch.float64)``, as the assemblers' own ``type`` does: after
-  ``.half()`` or ``.bfloat16()``, and after ``torch.nn.Module.type`` of
-  a module that holds a ``Transformation``, which converts its
-  connectivity too, the geometry cannot be computed again.
+  dtype and on the new device, from the converted tables. Only tables
+  already held are converted, and they are never built again, so the
+  tables an assembler has read in float32 keep float32 accuracy after a
+  cast to float64 or in a call with float64 points: for full float64
+  accuracy, build it in float64, from a float64 mesh. Cast with
+  ``.to(torch.float32)`` or ``.to(torch.float64)``, as the assemblers'
+  own ``type`` does: after ``.half()`` or ``.bfloat16()``, and after
+  ``torch.nn.Module.type`` of a module that holds a ``Transformation``,
+  which converts its connectivity too, the geometry cannot be computed
+  again.
 - After ``copy.deepcopy``, pickling, or ``load_state_dict`` of a state
   that holds the points, the next call with ``points=`` also computes
   the geometry again, and the assembler keeps its own tables. A default
