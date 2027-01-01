@@ -168,6 +168,75 @@ inputs into your ``forward`` parameters (see
 :ref:`forms-batching`.
 
 
+.. _forms-points:
+
+Changing the points: ``points=`` and ``update_points``
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+An assembler holds one :class:`~tensormesh.Transformation` per element
+type, built on the mesh's ``points`` tensor itself, not on a copy. The
+geometry (shape gradients, ``JxW``, facet normals and Jacobians) is
+computed at its first use and cached, and a later call does not look at
+the points again (grad-enabled calls with grad-requiring points do not
+reuse the geometry: each computes it again). So after changing the
+points, say so:
+
+- Called with ``points=``, an assembler calls
+  :meth:`~tensormesh.Transformation.update_points` with them on every
+  ``Transformation`` it holds. The cached geometry is dropped and
+  computed again at its next use, unless ``points`` is the tensor held
+  and torch has counted no in-place edit of it since the last call, so
+  calling again with the same unchanged tensor keeps the cache.
+  ``asm(points=mesh.points)`` thus sees an in-place edit of
+  ``mesh.points``; ``asm()`` does not, once the geometry is cached.
+- Methods that take no points, such as ``NeoHookeanModel.energy(u)``
+  and ``update_state`` of the plasticity models, use the points held:
+  after changing the points, call ``update_points`` yourself, with
+  ``for t in asm.transformation.values(): t.update_points(points)``.
+- Torch does not count edits through ``.data``, ``.numpy()`` or a NumPy
+  array that shares memory with the points, so ``update_points`` does
+  not see them: pass a new tensor after such an edit, e.g.
+  ``asm(points=mesh.points.clone())``.
+- A cast or move (``asm.double()``, ``asm.to("cuda")``) converts the
+  cached geometry and the reference tables held (quadrature points and
+  weights, shape values), and a call without ``points=`` serves them;
+  the next call with ``points=`` computes the geometry again in the new
+  dtype and on the new device, from the converted tables. Only tables
+  already held are converted, and they are never built again, so the
+  tables an assembler has read in float32 keep float32 accuracy after a
+  cast to float64 or in a call with float64 points: for full float64
+  accuracy, build it in float64, from a float64 mesh. Cast with
+  ``.to(torch.float32)`` or ``.to(torch.float64)``, as the assemblers'
+  own ``type`` does: after ``.half()`` or ``.bfloat16()``, and after
+  ``torch.nn.Module.type`` of a module that holds a ``Transformation``,
+  which converts its connectivity too, the geometry cannot be computed
+  again.
+- After ``copy.deepcopy``, pickling, or ``load_state_dict`` of a state
+  that holds the points, the next call with ``points=`` also computes
+  the geometry again, and the assembler keeps its own tables. A default
+  load writes the saved values into the tensors the assembler holds
+  (torch counts it as an in-place edit), one with ``assign=True``
+  replaces them by the saved tensors. Either way, after a load, call
+  ``t.update_points(t.points)`` for every ``t`` in
+  ``asm.transformation.values()``, or the assembler with ``points=`` the
+  points it loaded; until then one that had been called may serve the
+  geometry of its old points.
+- The state dict holds the reference tables and the geometry cached at
+  that moment. Only updates that drop the geometry remove its keys,
+  which are then absent until the next read; after ``update_points``
+  with points of another dtype the tables are saved in that dtype. A
+  strict load (the default ``strict=True``) therefore needs source and
+  target to have read the same quantities, so that they hold the same
+  buffers, as two assemblers called alike; otherwise it raises
+  ``Unexpected key(s)`` or ``Missing key(s)``. Non-strict loading
+  (``strict=False``) handles missing or unexpected keys if matching
+  tensors have compatible shapes; after it, as after any load, call
+  ``update_points`` or the assembler with ``points=``.
+
+The evaluators of :mod:`tensormesh.space` and :mod:`tensormesh.dg` hold
+no ``Transformation`` and notice changed points themselves.
+
+
 Parameters that vary by mesh: ``point_data``, ``element_data``, ``scalar_data``
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
