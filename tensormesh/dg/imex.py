@@ -126,7 +126,8 @@ class ImplicitDiffusion:
     can replace the storage of a parameter or buffer without changing its
     identity or version. After such a write build a new object; after one
     to the mesh points, give the law new points first
-    (``law.update_points(points.clone())``). The assembled values carry the graph of the assembly
+    (``law.update_points(points.clone())``).
+    The assembled values carry the graph of the assembly
     back to the parameters of the law that require gradients, and one
     backward pass frees it, as for any tensor computed once from
     parameters: for a second backward pass through solves of the same
