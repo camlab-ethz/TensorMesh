@@ -217,26 +217,32 @@ def _same_bits(a, b):
             and torch.equal(a.reshape(-1).view(torch.uint8), b.reshape(-1).view(torch.uint8)))
 
 
-def _assert_close(mine, theirs, rtol):
+def _assert_close(mine, theirs, rtol, cap=float("inf")):
     """The same dtype, shape and device, and no entry further from theirs than rtol times the
-    largest magnitude of theirs."""
-    torch.testing.assert_close(mine, theirs, rtol=0, atol=rtol * theirs.abs().max().item())
+    largest magnitude of theirs, nor than cap."""
+    atol = min(rtol * theirs.abs().max().item(), cap)
+    torch.testing.assert_close(mine, theirs, rtol=0, atol=atol)
 
 
 @pytest.mark.parametrize("spelling, dtype", _spelling_params(REAL_SPELLINGS))
 def test_tensor_type_spellings_give_the_same_basis_at_accepted_orders(spelling, dtype):
     # at the highest accepted (or, without a limit, measured) order a spelling computes what its
     # dtype does, values and gradients. Each spelling, and the device argument that
-    # get_basis_grad_fns passes on, is an entry of its own in the caches, so each computes the
-    # pseudo-inverse of the Vandermonde matrix again, and its SVD need not round the same way
-    # twice: on CI a gradient that should be 0 came out -4.65e-13 for torch.DoubleTensor and
-    # -5.58e-13 for torch.float64 (Tetrahedron, order 4). The nodes and the exponents, elementwise
-    # arithmetic on the same input, are compared bit for bit, and the rest within 100 times the
-    # errors of the dtype's own table (_errors, at least 100 eps), which grow with the order: the
-    # pseudo-inverse of the Vandermonde matrix changed in its last bits, or with its rows and
-    # columns permuted, moved the tables by up to 50 times these errors, and a float32 table
-    # passed off as float64 (built in float32 or rounded through it) is off by more than 2000
-    # times them.
+    # get_basis_grad_fns passes on, is an entry of its own in the caches, so each inverts the
+    # Vandermonde matrix again, and from order 3, where that is pinv, its SVD need not round the
+    # same way twice: on CI a gradient that should be 0 came out -4.65e-13 for torch.DoubleTensor
+    # and -5.58e-13 for torch.float64 (Tetrahedron, order 4). So the nodes and the exponents,
+    # elementwise arithmetic on the same input, are compared bit for bit, and the rest within
+    # rtol, 100 times the errors of the dtype's own table (_errors, at least 100 eps), which grow
+    # with the order. The values at the nodes are also held within 2 * BOUND: two tables within
+    # BOUND of the Kronecker delta, as test_accepted_orders_are_accurate asks, differ there by at
+    # most that, and a table off by more than 3 * BOUND cannot pass. Gradients and coefficients
+    # have no such bound (those of recomputed tables differ by more than 2 * BOUND in most cases
+    # here), so rtol alone holds them. In samples of 300 recomputations per element and dtype
+    # with the Vandermonde matrix changed in its last bits, the tables moved by at most 0.25 of
+    # what is allowed; a float64 table rounded through or built in float32 was off by at least 48
+    # times it, and a float32 table rounded through float16 by 5 times it at Tetrahedron order
+    # 4, scaled by 1.02 by 3 times it.
     dtype = dtype or torch.get_default_dtype()
     for cls in (Line, Triangle, Quadrilateral, Tetrahedron, Hexahedron, Prism):
         order = LIMITS[cls][dtype] or max(ORDERS[cls])
@@ -244,9 +250,10 @@ def test_tensor_type_spellings_give_the_same_basis_at_accepted_orders(spelling, 
         assert _same_bits(cls.get_basis(order, spelling, CPU), basis)
         nodes = basis[:4]
         rtol = 100 * max(*_errors(cls, order, dtype), 100 * torch.finfo(dtype).eps)
-        for method in (cls.get_basis_fns, cls.get_basis_grad_fns):       # values and gradients
+        for method, cap in ((cls.get_basis_fns, 2 * BOUND[dtype]),           # values
+                            (cls.get_basis_grad_fns, float("inf"))):          # gradients
             mine, theirs = method(order, spelling), method(order, dtype)
-            _assert_close(mine.map(nodes), theirs.map(nodes), rtol)
+            _assert_close(mine.map(nodes), theirs.map(nodes), rtol, cap)
             # the same polynomials: the exponents bit for bit, the coefficients within rtol
             a, b = mine.state_dict(), theirs.state_dict()
             assert a.keys() == b.keys() == {"_coef", "_exp"}
