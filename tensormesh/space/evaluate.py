@@ -138,14 +138,15 @@ class EvaluatorBase(nn.Module):
     * ``points`` is the only floating-point buffer, and it is always a
       contiguous real tensor. Reference tables are float64 tables cached on
       the space; :meth:`_working` derives copies of them in the current dtype
-      and on the current device, never buffers, and keeps one set, built
-      again when the dtype or the device changes (also for points of another
-      dtype given to a call). Under a :mod:`torch.func` transform that wraps
-      what it computes they are built with the transforms disabled (they are
-      constants of the transform) from plain reference tables, and kept; on a
-      torch without that switch or without either probe (of wrapped tensors,
-      of active transforms) they are built inside the read, as before, and
-      kept only if they come out plain.
+      and on the current device, never buffers, and keeps one set until a cast
+      or a move of the module (also one that changes nothing, such as
+      ``.to("cpu")`` on the CPU) or a read in another dtype or on another
+      device (also for points of another dtype given to a call). Under a
+      :mod:`torch.func` transform that wraps what it computes they are built
+      with the transforms disabled (they are constants of the transform) from
+      plain reference tables, and kept; on a torch without that switch or
+      without either probe (of wrapped tensors, of active transforms) they are
+      built inside the read, as before, and kept only if they come out plain.
     * Geometry is cached outside the module state, in one memo labelled with
       the points tensor it was computed from (the tensor itself, compared with
       ``is``), its version counter and the connectivity buffer. A read serves
@@ -155,9 +156,10 @@ class EvaluatorBase(nn.Module):
       buffer get their own geometry, and no read changes the registered names.
       :meth:`update_points`, an assignment to ``points`` (or ``del``),
       :meth:`register_buffer`, loads, casts and moves release at once a memo
-      of points no longer held; a direct write to the module's buffer dict,
-      which is how :func:`~torch.func.functional_call` swaps tensors, is by
-      design noticed only at the next geometry read.
+      of points no longer held (an assignment or a registration of the tensor
+      held keeps its memo); a direct write to the module's buffer dict, which
+      is how :func:`~torch.func.functional_call` swaps tensors, is by design
+      noticed only at the next geometry read.
       No new geometry is kept while the points require grad with grad mode
       on (every call then builds its own graph, the rule of
       :class:`~tensormesh.Transformation`, #68), checked again once a result
@@ -192,9 +194,10 @@ class EvaluatorBase(nn.Module):
       their graph after the call, nor for points whose graph torch refuses to
       read (a view made without grad of a base that requires grad, changed in
       place since). Such points held are therefore computed at every read
-      once their memo is released or dropped (by a call that read geometry of
-      other points or of another connectivity tensor, a load, a cast or a
-      move), after a direct assignment (``ev.points = q``), and in copies and
+      after a direct assignment (``ev.points = q`` begins no memo; assigning
+      the tensor held again keeps its memo), once their memo is released or
+      dropped (by a call that read geometry of other points or of another
+      connectivity tensor, a load, a cast or a move), and in copies and
       replicas, until they are given to :meth:`update_points`
       (``ev.update_points(ev.points)``). A memo that :meth:`update_points`
       begins inside a :func:`~torch.func.functional_call` keeps the points it
@@ -241,8 +244,8 @@ class EvaluatorBase(nn.Module):
         here on, also after an in-place change of them, while the module
         holds them and until a call reads geometry of other points or of
         another connectivity tensor, or the module is loaded, cast or moved;
-        such points assigned directly (``ev.points = q``), or held by a copy
-        or a replica, are computed at every read. Then call ``update_points``
+        other such points assigned directly (``ev.points = q``) or held by a
+        copy or a replica are computed at every read. Call ``update_points``
         with the tensor held (``ev.update_points(ev.points)``) to cache them.
 
         Parameters
@@ -327,9 +330,9 @@ class EvaluatorBase(nn.Module):
         super()._load_from_state_dict(*args, **kwargs)
 
     def _apply(self, fn, *args, **kwargs):
-        # Derived state is dropped before the cast or move, never converted: it
-        # is recomputed from the cast points on the next use. Other arguments
-        # (recurse, from torch 2.1 on) go to Module._apply as they come.
+        # Derived state is dropped before every cast or move, also one that changes nothing (.to("cpu") on the CPU),
+        # never converted: it is recomputed from the cast points on the next use. Other arguments (recurse, from
+        # torch 2.1 on) go to Module._apply as they come.
         self._drop_geometry()
         self._work = {}
 
@@ -468,8 +471,8 @@ class EvaluatorBase(nn.Module):
 
         They are constants of any transform. Under a :mod:`torch.func` transform they are built with the
         transforms disabled if every canonical table is plain (neither wrapped nor dual, and none requires
-        grad), and so kept as outside it; tables that a transform wraps are used, not kept. One set is kept:
-        that of the last build, whose dtype and device a read of other ones replaces.
+        grad), and so kept as outside it; tables that a transform wraps are used, not kept. One set is kept
+        until a cast or a move (also one that changes nothing) or a read in another dtype or on another device.
         """
         key = (self.points.dtype, self.points.device)
         work = self._work.get(key)
