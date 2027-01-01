@@ -4,6 +4,7 @@ from collections import OrderedDict
 
 import torch
 import torch_sla
+from torch.nn.parameter import UninitializedBuffer, UninitializedParameter
 from torch_sla import SparseFactorization, SparseTensor
 
 from ..sparse import SparseMatrix
@@ -109,16 +110,23 @@ class ImplicitDiffusion:
     than its evaluators), of the mesh points, penalty, device or precision;
     build a new object then (once per evaluation of a loss whose parameters
     change, for instance). They see another tensor or value in the place of
-    one (the object keeps those it was built with alive, so that a new
+    one, also under a name switched to another tensor or submodule of the
+    law (the object keeps those it was built with alive, so that a new
     tensor is told from the one it replaced whatever its address in memory),
     an in-place change that the version counter of a tensor records, and a
     change of the contents of an inference tensor, which has no version
     counter: the object keeps a copy of the bytes of each and compares them
-    on every call (so NaN equals NaN at the same position), which costs a
-    pass over them (build the law's tensors and points outside
+    on every call (so NaN equals NaN only with the same bits at the same
+    position: a NaN whose payload changes is a change), which costs a pass
+    over them and can allocate temporary copies of conjugate, negative and
+    quantized tensors (build the law's tensors and points outside
     ``torch.inference_mode`` to avoid it). An inference tensor on the meta
-    device (it holds no contents) or of a layout other than strided and
-    sparse is not compared, and a change of it is not seen. They do not see
+    device (it holds no contents), of a layout other than strided and
+    sparse, or an uninitialized parameter or buffer of a lazy module (it
+    holds no contents yet) is not compared, and a change of it is not seen.
+    Use only views whose conjugation and negation PyTorch can resolve: the
+    construction raises for a negative view of a ``bool`` tensor (which
+    only the private ``torch._neg_view`` makes). They do not see
     a write to a tensor with a version counter that leaves both its identity
     and its version as they were: through ``.data`` (as
     :func:`torch.nn.utils.vector_to_parameters` writes), through a NumPy or
@@ -288,7 +296,8 @@ class ImplicitDiffusion:
         The ids of the state name the objects held since then. The objects are compared too for a copy (``deepcopy``,
         pickling): it holds copies of them, and its state the ids of the originals, which other objects can take once
         the originals are freed. Tensors without a version counter (inference tensors) are compared bit for bit
-        with the copies of their bytes made at construction, all but those on the meta device or of another layout."""
+        with the copies of their bytes made at construction, all but those on the meta device, of another layout or
+        uninitialized (of a lazy module)."""
         state, objects = _law_state(self.law)
         if (state != self._state or any(map(operator.is_not, objects, self._objects))
                 or self._values and not all(_same_values(objects[i], key, kept) for i, key, kept in self._values)):
@@ -442,18 +451,23 @@ def _law_state(law):
         return ("object", id(value))
 
     # the tensors of the law and of its submodules, except its evaluators (which cache geometry lazily; the points
-    # stand for them), and its settings
+    # stand for them), and its settings. Every name is recorded, also a second name of a tensor or submodule (the
+    # named iterators skip those by default), so that a name switched to another tensor or submodule of the law is seen
     items = [law.dtype, law.device, float(law.viscous_penalty), identity(law.shock_capturing),
              identity(law.evaluator.points)]
     stack, seen = [("", law)], {id(law)}
     while stack:
         prefix, module = stack.pop()
-        items += [(prefix + name, identity(value)) for name, value in module.named_parameters(recurse=False)]
-        items += [(prefix + name, identity(value)) for name, value in module.named_buffers(recurse=False)]
-        for name, child in module.named_children():
-            if not isinstance(child, EvaluatorBase) and id(child) not in seen:   # each module once
-                seen.add(id(child))
-                stack.append((f"{prefix}{name}.", child))
+        items += [(prefix + name, identity(value))
+                  for name, value in module.named_parameters(recurse=False, remove_duplicate=False)]
+        items += [(prefix + name, identity(value))
+                  for name, value in module.named_buffers(recurse=False, remove_duplicate=False)]
+        for name, child in module._modules.items():
+            if not isinstance(child, EvaluatorBase):
+                items.append((prefix + name, identity(child)))
+                if child is not None and id(child) not in seen:              # the tensors of each module once
+                    seen.add(id(child))
+                    stack.append((f"{prefix}{name}.", child))
     items += [(name, identity(getattr(law, name, None))) for name in type(law)._CONSTANTS]
     return tuple(items), tuple(objects)
 
@@ -467,11 +481,13 @@ def _unversioned_copies(objects):
     """``(index, key, bytes)`` of each tensor of ``objects`` without a version counter (an inference tensor), whose
     in-place changes show only in its contents, once for a tensor named twice: its :func:`_key` and a copy of the
     bytes of its parts (a copy of the tensor would not do: one of a ``bool`` tensor can change its bytes). A tensor
-    on the meta device (it holds no contents) or of another layout is not compared; every other one is."""
+    on the meta device or an uninitialized parameter or buffer of a lazy module (neither holds contents), or one of
+    another layout, is not compared; every other one is."""
     copies, seen = [], set()
     for i, value in enumerate(objects):
         if (isinstance(value, torch.Tensor) and _version_counter(value) is None and id(value) not in seen
-                and value.device.type != "meta" and value.layout in _COMPARED_LAYOUTS):
+                and value.device.type != "meta" and value.layout in _COMPARED_LAYOUTS
+                and not isinstance(value, (UninitializedParameter, UninitializedBuffer))):
             seen.add(id(value))
             copies.append((i, _key(value), tuple(_bytes(part).clone() for part in _parts(value.detach()))))
     return tuple(copies)
@@ -485,7 +501,8 @@ def _key(tensor):
 
 def _parts(tensor):
     """The dense tensors that hold the contents of ``tensor``: itself, the tensors of a nested one, the integers and
-    the quantization parameters of a quantized one, or the indices and values of a sparse one."""
+    the quantization parameters of a quantized one, or the indices and values of a sparse one. Those of a quantized
+    tensor are temporary copies; the others are views."""
     layout = tensor.layout
     if tensor.is_nested:
         return tensor.unbind()
@@ -506,7 +523,8 @@ def _parts(tensor):
 
 def _same_values(tensor, key, kept) -> bool:
     """Whether ``tensor`` still holds what it held when :func:`_unversioned_copies` kept its ``key`` and the bytes
-    ``kept`` of its parts: the same bytes, so that NaN equals NaN at the same position."""
+    ``kept`` of its parts: the same bytes, so that NaN equals NaN only with the same bits at the same position (a
+    NaN whose payload changes is a change)."""
     if _key(tensor) != key:
         return False
     parts = _parts(tensor.detach())
@@ -514,6 +532,7 @@ def _same_values(tensor, key, kept) -> bool:
 
 
 def _bytes(tensor):
-    """The bytes of the elements of ``tensor``, ``[*shape, itemsize]``, as a view whatever its strides and dtype: a
-    view as bytes needs a last stride of 1, which the dimension of size 1 added at the end has."""
+    """The bytes of the elements of ``tensor``, ``[*shape, itemsize]``: a view of an ordinary dense tensor whatever
+    its strides and dtype (a view as bytes needs a last stride of 1, which the dimension of size 1 added at the end
+    has), of a temporary copy with the conjugation or negation of a conjugate or negative view resolved."""
     return tensor.resolve_conj().resolve_neg().unsqueeze(-1).view(torch.uint8)

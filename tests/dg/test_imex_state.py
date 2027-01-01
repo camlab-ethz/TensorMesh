@@ -12,6 +12,9 @@ the objects its state names, so that no other object takes their addresses meanw
 * The neighbours: in-place changes of a coefficient and of the points, ``load_state_dict`` (copying, and with
   ``assign=True``), casts (one that changes nothing keeps the operator), ``torch.func.functional_call`` with
   another coefficient (refused inside, served again after it), copies (``deepcopy``, pickling: refused, as before).
+* Second names: one of a tensor or submodule of the law switched to another that the law holds (buffers, inference
+  buffers, tied parameters, a partial ``load_state_dict(..., assign=True)``, child modules) is refused; one bound
+  again to the same is served.
 * Inference tensors, which have no version counter: compared bit for bit with copies of their bytes kept since
   construction, whatever their strides (one element or none with any stride), views (conjugated, negated), dtype
   (each that PyTorch has; quantized ones with their scales) or layout (strided, nested, sparse), and ones holding
@@ -160,8 +163,9 @@ def test_a_copy_is_refused(copier):
 
 
 # catches: an inference tensor has no version counter, so an in-place change of it (under inference mode) went
-# unseen: the operator of diffusion 0.1 was served for 0.2 (a relative error of 0.5 in the Jacobian, 0.43 in a stage
-# solve), and that of the points before for doubled x coordinates (0.5 in the mass matrix)
+# unseen: the operator of diffusion 0.1 was served for 0.2 (relative errors of 0.5 in the Jacobian, 0.44 in the stage
+# matrix and 0.70 in the stage solve of the right-hand side here), and that of the points before for doubled x
+# coordinates (0.5 in the mass matrix)
 @pytest.mark.parametrize("change", ["coefficient", "points"])
 def test_in_place_changes_of_inference_tensors_are_seen(change):
     with torch.inference_mode():
@@ -399,7 +403,9 @@ CASES = (
 # a last stride other than 1, as a column of a one-row table; a nested one) or crashed (quantized), or compared
 # wrongly (a copy of a bool tensor of bytes other than 0 and 1 has other bytes; the integers of a quantized tensor
 # leave out its scale): each, held by the law as a buffer, must be served while unchanged and refused after a change
-# of one element, index, bit or scale
+# of its contents: of one element, index, bit or scale in most cases, of more in some (an empty tensor grows to one
+# element, an element of an expanded tensor is seen in several places, a nested tensor is scaled, both scales of a
+# tensor quantized per row change)
 @pytest.mark.parametrize("build, change", CASES)
 @pytest.mark.filterwarnings("ignore:Sparse .* tensor support is in beta", "ignore:Sparse invariant checks",
                             "ignore:torch.quantize_per_tensor", "ignore:torch.quantize_per_channel",
@@ -428,7 +434,8 @@ class _MaterialColumn(LinearAdvection):
 
 
 # catches: the material of a law, a column of a one-row inference table (one element, stride 2), left out of the
-# comparison: an in-place change of it served the old operator (Jacobian off by 0.5, the solve by 0.425)
+# comparison: an in-place change of it served the old operator (the Jacobian off by 0.5, the stage matrix by 0.44,
+# the stage solve of the right-hand side here by 0.70)
 def test_an_inference_column_of_a_table_is_compared():
     mesh = structured_box((0.0, 0.0), (1.0, 1.0), cells=(2, 2))
     law = _MaterialColumn.from_space(FunctionSpace(mesh, "DG", 1), velocity=[1.0, 0.5], inflow=1.0, diffusion=0.1)
@@ -442,6 +449,87 @@ def test_an_inference_column_of_a_table_is_compared():
     with torch.inference_mode():
         law.material.fill_(0.2)
     refused(implicit, r)
-    for name in ("jacobian", "mass_matrix"):
+    for name in ("matrix", "jacobian", "mass_matrix"):
         with pytest.raises(RuntimeError, match="law changed"):
-            getattr(implicit, name)
+            getattr(implicit, name)(H) if name == "matrix" else getattr(implicit, name)
+
+
+class _Scale(torch.nn.Module):
+    """``coefficient * grad``, a module of a coefficient."""
+
+    def __init__(self, coefficient):
+        super().__init__()
+        self.register_buffer("coefficient", torch.tensor(coefficient, dtype=DT))
+
+    def forward(self, grad):
+        return self.coefficient * grad
+
+
+class _MaterialModule(LinearAdvection):
+    """A diffusive flux given by ``material``, a submodule the law is given."""
+
+    def viscous_flux(self, u, grad_u, x, t):
+        return self.material(grad_u)
+
+
+ALIASES = ["buffers", "inference buffers", "tied parameters", "a partial load with assign=True", "child modules"]
+
+
+def _aliased(kind):
+    """A law whose diffusive flux is scaled by ``material``, a second name of its ``slow`` (0.1) beside ``fast``
+    (0.2), its implicit part and a right-hand side."""
+    mesh = structured_box((0.0, 0.0), (1.0, 1.0), cells=(2, 2))
+    cls = _MaterialModule if kind == "child modules" else _MaterialColumn
+    law = cls.from_space(FunctionSpace(mesh, "DG", 1), velocity=[1.0, 0.5], inflow=1.0, diffusion=0.1)
+    if kind == "child modules":
+        law.slow, law.fast = _Scale(0.1), _Scale(0.2)
+        law.material = law.slow
+    elif kind == "tied parameters":
+        law.slow = torch.nn.Parameter(torch.tensor(0.1, dtype=DT))
+        law.fast = torch.nn.Parameter(torch.tensor(0.2, dtype=DT))
+        law.material = law.slow
+    else:
+        with torch.inference_mode(kind == "inference buffers"):
+            slow, fast = torch.tensor(0.1, dtype=DT), torch.tensor(0.2, dtype=DT)
+        law.register_buffer("slow", slow)
+        law.register_buffer("fast", fast)
+        law.register_buffer("material", law.slow)
+    return law, ImplicitDiffusion(law, backend="scipy"), law.project(lambda x: torch.cos(3 * x[..., 0] - x[..., 1]))
+
+
+def _bind(law, kind, value):
+    """``material`` bound to ``value``: assigned, or loaded with ``assign=True`` (outside PyTorch's swap mode) with
+    the description of the law's boundary groups, which a checkpoint of it holds."""
+    if kind == "a partial load with assign=True":
+        assert not torch.__future__.get_swap_module_params_on_conversion(), "control: the load assigns"
+        law.load_state_dict({"material": value, "_extra_state": law.get_extra_state()}, assign=True, strict=False)
+    else:
+        law.material = value
+    assert law.material is value, "control: the name is bound to the other tensor or module"
+
+
+# catches: a second name of a tensor or submodule of the law switched to another one that the law holds went unseen
+# (the named iterators skip a second name of one already named, so the state did not record it): the operator of
+# the material 0.1 was served for 0.2 (relative errors of 0.5 in the Jacobian, 0.44 in the stage matrix, 0.70 in the
+# stage solve of the right-hand side here)
+@pytest.mark.parametrize("kind", ALIASES)
+def test_a_name_switched_to_another_tensor_or_module_of_the_law_is_seen(kind):
+    law, implicit, r = _aliased(kind)
+    served(implicit, r, law)                                     # the names as they were: served
+    before = implicit.solve(0.0, H, r)
+    _bind(law, kind, law.fast)
+    refused(implicit, r)
+    for name in ("matrix", "jacobian", "mass_matrix"):
+        with pytest.raises(RuntimeError, match="law changed"):
+            getattr(implicit, name)(H) if name == "matrix" else getattr(implicit, name)
+    fresh = ImplicitDiffusion(law, backend="scipy").solve(0.0, H, r)
+    assert (fresh - before).norm() > 0.1 * fresh.norm(), "control: the switched name gives another solve (by 0.18)"
+
+
+# catches: a name bound again to the tensor or submodule it names taken for a change: the operator is still served
+@pytest.mark.parametrize("kind", ALIASES)
+def test_a_name_bound_again_to_the_same_tensor_or_module_is_served(kind):
+    law, implicit, r = _aliased(kind)
+    implicit.solve(0.0, H, r)
+    _bind(law, kind, law.slow)
+    served(implicit, r, law)
