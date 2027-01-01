@@ -68,6 +68,16 @@ def _keepable(*tensors) -> bool:
     return not any(t is not None and forward_ad.unpack_dual(t).tangent is not None for t in tensors)
 
 
+def _graph(tensor: torch.Tensor) -> Optional[bool]:
+    """Whether ``tensor`` carries a graph (a ``grad_fn``); ``None`` where torch refuses to tell (such as a view
+    made without grad of a base that requires grad, once the base or a view of it was changed in place). Never
+    raises."""
+    try:
+        return tensor.grad_fn is not None
+    except RuntimeError:
+        return None
+
+
 class _Memo:
     """Geometry of one points tensor at one version and one connectivity: the label holds the tensors themselves
     (compared with ``is``: neither is freed and its address reused meanwhile), never changes; ``values`` only grows.
@@ -156,8 +166,10 @@ class EvaluatorBase(nn.Module):
       begins a memo, for the points it is given (the module holds them and
       their graph anyway), and a read after an in-place change of them begins
       it again; a read begins none for other such points, which would hold
-      the points of a call and their graph after the call. Such points held
-      are therefore computed at every read once their memo is released or
+      the points of a call and their graph after the call, nor for points
+      whose graph torch refuses to read (a view made without grad of a base
+      that requires grad, changed in place since). Such points held are
+      therefore computed at every read once their memo is released or
       dropped (by a call that read geometry of other points or of another
       connectivity tensor, a load, a cast or a move), until they are given to
       :meth:`update_points` again.
@@ -235,7 +247,7 @@ class EvaluatorBase(nn.Module):
         self.register_buffer("points", points)
         if not unchanged:
             self._drop_geometry()
-            if points.grad_fn is not None:            # held, with their graph: a memo of theirs holds nothing more
+            if _graph(points):                        # held, with their graph: a memo of theirs holds nothing more
                 self._begin(points, given=True)
 
     @property
@@ -339,9 +351,12 @@ class EvaluatorBase(nn.Module):
         without grad. A read begins no memo for points that carry a graph (a ``grad_fn``): it would hold them,
         and their graph, after the call that passed them (:meth:`update_points` begins one for the points it
         is given). The memo begun so, read again after an in-place change of these very points (the same
-        tensor and connectivity, which it holds), is begun again at their new version instead of released."""
+        tensor and connectivity, which it holds), is begun again at their new version instead of released.
+        Points whose graph torch refuses to read (:func:`_graph`) get no memo: computed at every read."""
         memo = self._memo
-        again = memo.given and memo.points is points and memo.index is self._buffers.get(self._GEOMETRY_INDEX)
+        graph = _graph(points)
+        again = (graph and memo.given and memo.points is points
+                 and memo.index is self._buffers.get(self._GEOMETRY_INDEX))
         if points.requires_grad and torch.is_grad_enabled():
             if not self._current(memo):
                 if again:
@@ -349,7 +364,7 @@ class EvaluatorBase(nn.Module):
                 else:
                     self._memo = _UNBOUND
             return None
-        if points.grad_fn is not None:
+        if graph is not False:                        # a graph, or one torch refuses to read
             if again:
                 return self._begin(points, given=True)
             self._memo = _UNBOUND

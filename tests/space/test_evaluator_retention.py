@@ -414,6 +414,43 @@ def test_points_of_a_call_that_gained_a_graph_in_place_are_not_held(kind, monkey
     assert _alive(refs) == 0, "the evaluator kept the points of the call, or their graph"
 
 
+# catches: a read or update_points that raises for points whose graph torch refuses to read (a view
+# made without grad of a base that requires grad, once the base was changed in place), and a memo
+# kept for them -- within one no_grad block, held, given to calls or given to update_points after
+# the change, they are read before and after the change with the measure of the points then,
+# computed at every read after the change, and no memo names them.
+@pytest.mark.parametrize("how", ["held", "call", "update-after"])
+@pytest.mark.parametrize("kind", KINDS)
+def test_points_whose_graph_torch_refuses_to_read(how, kind, monkeypatch):
+    obj = _square(kind)
+    run = _Call(obj)
+    base = obj.points.detach().clone().requires_grad_()
+    builds, counts = _counting(monkeypatch, trace_module if kind == "trace" else evaluate_module), []
+    with torch.no_grad():
+        view = base.view_as(base)
+
+        def sums():
+            if how == "call":
+                return torch.func.functional_call(run, {"obj.points": view}, (lambda: _sums(obj),))
+            return _sums(obj)
+
+        if how == "held":
+            obj.update_points(view)
+        assert sums() == pytest.approx(_exact(kind)), "before the change"
+        base.mul_(2.0)
+        with pytest.raises(RuntimeError, match="view"):
+            view.grad_fn                                  # control: torch refuses to tell
+        if how == "update-after":
+            obj.update_points(view)
+        before = len(builds)
+        for read in (1, 2):
+            assert sums() == pytest.approx(_exact(kind, 2.0)), "read %d after the change" % read
+            counts.append(len(builds) - before)
+    assert counts[1] == 2 * counts[0] > 0, "computed at every read"
+    assert obj._memo.points is not view, "a memo of the view"
+    assert (obj.points is view) == (how != "call"), "the points held"
+
+
 # ======================================================================================
 # update_points with the tensors held
 # ======================================================================================
