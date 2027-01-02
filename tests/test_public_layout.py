@@ -1,13 +1,19 @@
 """Import paths and file sizes before the DG, assembly and EM file splits."""
 
+import ast
 import hashlib
+import inspect
+import re
 import subprocess
 import sys
+from collections import defaultdict
 from importlib import import_module
+from itertools import combinations
 from pathlib import Path
 from types import ModuleType
 
 import pytest
+import torch
 
 from tensormesh import space
 
@@ -93,9 +99,11 @@ OTHER_NAMES = {
     "space.trace": "TraceEvaluator",
     "space.space": "FunctionSpace",
     "space.facet_assembler": "SpaceFacetAssembler",
-    "space.families": "DGFamily LagrangeFamily N1curlFamily",
+    "space.families": "DGFamily LagrangeFamily N1curlFamily RTFamily",
     "dg.navier_stokes": "_NoSlipWall CompressibleNavierStokes",
     "dg.shock": "ArtificialViscosity",
+    "dg.admissibility": "AdmissibilityCheck",
+    "dg.positivity": "PositivityLimiter",
     "dg.advection": "LinearAdvection",
     "dg.euler": "CompressibleEuler",
     "dg.imex": "ImplicitDiffusion",
@@ -137,27 +145,86 @@ OTHER_NAMES = {
 }
 
 
+NAMES = {
+    path: EXPORTS.get(path, "").split() + OTHER_NAMES.get(path, "").split()
+    for path in EXPORTS.keys() | OTHER_NAMES.keys()
+}
+
+
 @pytest.mark.filterwarnings(
     "ignore:pyamg not available:UserWarning:tensormesh.sparse.solve.amg_solve"
 )
-@pytest.mark.parametrize("path", sorted(EXPORTS.keys() | OTHER_NAMES.keys()))
+@pytest.mark.parametrize("path", sorted(NAMES))
 def test_old_paths_resolve(path):
     module = import_module(f"tensormesh.{path}")
     exports = EXPORTS.get(path, "").split()
     if exports:
         assert set(exports) <= set(module.__all__)
-    for name in exports + OTHER_NAMES.get(path, "").split():
+    parent = path.rpartition(".")[0]
+    for name in NAMES[path]:
         value = getattr(module, name)
         # The two optional backend handles start out unset.
         assert value is not None or name in {"PETSc", "_cudss_lib"}, (path, name)
+        if name in NAMES.get(parent, ()):
+            assert value is getattr(import_module(f"tensormesh.{parent}"), name), (path, name)
     # The package attribute and the submodule have the same spelling.
     if path == "space.port_modes":
         assert callable(space.port_modes)
 
 
+def _import_packages(root):
+    program = """
+import warnings
+from pathlib import Path
+
+with warnings.catch_warnings(record=True) as caught:
+    warnings.simplefilter("always")
+    import tensormesh, tensormesh.space, tensormesh.dg, tensormesh.sparse
+
+package = Path(tensormesh.__file__).resolve().parent
+for warning in caught:
+    if (Path(warning.filename).resolve().is_relative_to(package)
+            or "tensormesh" in str(warning.message).lower()):
+        raise SystemExit(f"{warning.filename}:{warning.lineno}: {warning.message}")
+"""
+    return subprocess.run(
+        [sys.executable, "-c", program],
+        cwd=root,
+        check=False,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+
+
 def test_imports_are_quiet():
-    imports = "import tensormesh, tensormesh.space, tensormesh.dg, tensormesh.sparse"
-    subprocess.run([sys.executable, "-Werror", "-c", imports], cwd=ROOT, check=True, timeout=60)
+    result = _import_packages(ROOT)
+    assert result.returncode == 0, result.stderr
+
+
+@pytest.mark.parametrize(
+    "source, message, fails",
+    [
+        ("dependency.py", "optional backend", False),
+        ("tensormesh/dg.py", "deprecated name", True),
+        ("dependency.py", "TensorMesh changed", True),
+    ],
+)
+def test_import_warning_scope(tmp_path, source, message, fails):
+    package = tmp_path / "tensormesh"
+    package.mkdir()
+    (package / "__init__.py").write_text("import dependency")
+    for name in ("space", "dg", "sparse"):
+        (package / f"{name}.py").touch()
+    (tmp_path / "dependency.py").touch()
+    (tmp_path / source).write_text(
+        f"import warnings\nwarnings.warn({message!r}, DeprecationWarning)"
+    )
+    result = _import_packages(tmp_path)
+    if fails:
+        assert result.returncode != 0 and message in result.stderr
+    else:
+        assert result.returncode == 0, result.stderr
 
 
 def test_file_sizes():
@@ -187,10 +254,85 @@ def test_file_sizes():
     }
 
 
+@pytest.fixture(scope="module")
+def declarations():
+    """Collect definitions, excluding re-exports. Only import modules sharing a name."""
+    definitions, constants = defaultdict(set), defaultdict(set)
+    package = ROOT / "tensormesh"
+    for file in package.rglob("*.py"):
+        path = file.relative_to(ROOT).with_suffix("")
+        module = ".".join(path.parts).removesuffix(".__init__")
+        for node in ast.parse(file.read_bytes(), filename=str(file)).body:
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                definitions[node.name].add(module)
+            elif isinstance(node, (ast.Assign, ast.AnnAssign)) and node.value is not None:
+                targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+                for target in targets:
+                    for part in ast.walk(target):
+                        if (
+                            isinstance(part, ast.Name)
+                            and isinstance(part.ctx, ast.Store)
+                            and part.id.isupper()
+                        ):
+                            constants[part.id].add(module)
+    return definitions, constants
+
+
+def _pairs(declarations):
+    for name, modules in declarations.items():
+        for left, right in combinations(sorted(modules), 2):
+            a = getattr(import_module(left), name)
+            b = getattr(import_module(right), name)
+            yield name, left, right, a, b
+
+
+def test_no_duplicate_definitions(declarations):
+    # A copied helper or constant may keep working until someone patches the old path.
+    definitions, _ = declarations
+    copies = {
+        (name, left, right)
+        for name, left, right, a, b in _pairs(definitions)
+        if a.__module__ == left
+        and b.__module__ == right
+        and inspect.getsource(a) == inspect.getsource(b)
+    }
+    assert copies == {
+        ("_shape", "tensormesh.mesh.exodus", "tensormesh.mesh.vtkhdf._layout"),
+        ("_sum", "tensormesh.ode.explicit_rungekutta", "tensormesh.ode.imex_rungekutta"),
+        ("_complex_of", "tensormesh.space.assembler", "tensormesh.space.space"),
+    }
+
+
+def test_no_duplicate_constants(declarations):
+    _, constants = declarations
+    equal = {(name, left, right) for name, left, right, a, b in _pairs(constants) if a == b}
+    assert equal == {
+        ("_TOL", "tensormesh.mesh.exodus", "tensormesh.mesh.vtkhdf._layout"),
+        ("CPU", "tensormesh.mesh._periodic", "tensormesh.space.tables"),
+        ("FLOAT64", "tensormesh.mesh._periodic", "tensormesh.space.tables"),
+        ("CUTOFF_RTOL", "tensormesh.space.port_modes", "tensormesh.space.ports"),
+        ("RAYLEIGH_RTOL", "tensormesh.space.port_modes", "tensormesh.space.ports"),
+    }
+
+
 def test_source_manifest():
     class Base:
         def inherited(self):
             return 17
+
+        coefficient = 1.25
+
+        @property
+        def value(self):
+            return 4
+
+        @classmethod
+        def build(cls):
+            return cls()
+
+        @staticmethod
+        def count():
+            return 9
 
     class Child(Base):
         pass
@@ -198,8 +340,49 @@ def test_source_manifest():
     # Resolve an old name through a forwarding module that omits it from dir().
     module = ModuleType(__name__)
     module.__getattr__ = {"Alias": Child}.__getitem__
+    module.SETTINGS = {"a": (1, None), "b": frozenset({"y", "x"})}
+    module.SENTINEL = object()
+    module.TENSOR = torch.tensor(1)
+    module.PATTERN = re.compile("abc")
     rows = dict(manifest(module, {"Alias"}))
-    assert rows == {
-        "Alias": hashlib.sha256(b"class Child(Base):\n    pass\n").hexdigest(),
-        "Alias.inherited": hashlib.sha256(b"def inherited(self):\n    return 17\n").hexdigest(),
+    expected = {
+        "Alias": "class Child(Base):\n    pass\n",
+        "Alias.inherited": "def inherited(self):\n    return 17\n",
+        "Alias.coefficient": "1.25",
+        "Alias.value.fget": "@property\ndef value(self):\n    return 4\n",
+        "Alias.build": "@classmethod\ndef build(cls):\n    return cls()\n",
+        "Alias.count": "@staticmethod\ndef count():\n    return 9\n",
     }
+    for name, text in expected.items():
+        assert rows[name] == hashlib.sha256(text.encode()).hexdigest(), name
+    assert rows["SENTINEL"] == "unhashed builtins.object"
+    assert rows["TENSOR"] == "unhashed torch.Tensor"
+    assert rows["PATTERN"] == "unhashed re.Pattern"
+    module.SETTINGS = {"b": frozenset({"x", "y"}), "a": (1, None)}
+    assert dict(manifest(module))["SETTINGS"] == rows["SETTINGS"]
+    module.SETTINGS["a"] = (1, 2)
+    assert dict(manifest(module))["SETTINGS"] != rows["SETTINGS"]
+
+
+def test_source_manifest_command(tmp_path):
+    package = tmp_path / "example_package"
+    package.mkdir()
+    (package / "__init__.py").write_text("VALUE = 3\n")
+    command = [sys.executable, ROOT / "tests/_source_manifest.py", package.name]
+
+    def run(*args):
+        return subprocess.run(
+            [*command, *args], cwd=tmp_path, check=False, text=True, capture_output=True, timeout=30
+        )
+
+    first = run()
+    assert first.returncode == 0, first.stderr
+    header, value = first.stdout.splitlines()
+    assert header == f"# package {package.resolve()}"
+    assert value == "VALUE," + hashlib.sha256(b"3").hexdigest()
+    before = tmp_path / "before.csv"
+    before.write_text(first.stdout + "Absent,123\nOther.method,456\n")
+    second = run(before)
+    assert second.returncode != 0
+    assert second.stdout.splitlines() == [header, "Absent,missing", "Other.method,missing", value]
+    assert "Traceback" not in second.stderr
