@@ -14,8 +14,7 @@ The guides of the solved problems are short (a = 2 cm, b = 1 cm, L = 3 cm, so th
 integer: tests avoid Python's round at half-integers) and coarse (n = 4 and 8: 288 and 2304
 tetrahedra). Their tolerances were measured with an independent implementation of the feature at exactly these sizes
 (values next to each check) and carry a margin of at least 3. The example is loaded the way
-tests/assemble/test_helmholtz_example.py loads its own (its directory on sys.path). Skipped while
-examples/maxwell/waveguide_sparams.py does not exist (feature not implemented yet).
+tests/assemble/test_helmholtz_example.py loads its own (its directory on sys.path).
 """
 import math
 import os
@@ -29,7 +28,6 @@ from tensormesh import Mesh
 from . import _reference as R
 from ._reference import DT, close
 
-pytestmark = R.needs_example
 needs_cuda = pytest.mark.skipif(not torch.cuda.is_available(), reason="needs CUDA")
 
 A, B, L = 0.02, 0.01, 0.03        # nx = n, ny = n / 2, layers l n / a: integers for n = 4, 8
@@ -41,6 +39,8 @@ C128 = torch.complex128
 
 
 def ex():
+    if not os.path.isfile(R.EXAMPLE_FILE):
+        pytest.fail(f"Missing required example {R.EXAMPLE_FILE}")
     return R.example()
 
 
@@ -458,6 +458,31 @@ def test_gradient_through_solve_sweep(eps0):
 # ======================================================================================
 # main
 # ======================================================================================
+def test_waveguide_check(monkeypatch, capsys):
+    module = ex()
+    assert module.check()
+    assert "cutoff" in capsys.readouterr().out
+
+    # A bad reference at just one frequency must fail the whole check.
+    analytic = module.analytic
+
+    def nonfinite(*args, **kwargs):
+        s11, s21 = analytic(*args, **kwargs)
+        s11[0] = complex(float("nan"), 0.0)
+        return s11, s21
+
+    monkeypatch.setattr(module, "analytic", nonfinite)
+    assert not module.check()
+    assert "FAIL" in capsys.readouterr().out
+
+
+def test_waveguide_reports_missing_gradient(capsys):
+    with torch.no_grad():
+        assert not ex().check()
+    output = capsys.readouterr().out
+    assert "FAIL" in output and "missing derivative" in output and "cutoff" in output
+
+
 # catches: main that does not run, returns another schema (keys, nesting, CPU float64 frequencies
 # linspace(8e9, 10e9, n_freq), CPU complex128 [n_freq] tensors), _ref values that are not analytic's (my closed form:
 # WR-90, L = 50 mm, the plug eps_r 1.5 in (10 mm, 30 mm)), computed values far from them (at n = 6, measured with an
