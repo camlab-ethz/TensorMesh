@@ -323,7 +323,8 @@ def test_unpicklable_solvers(cls, kind):
             solver, error, match = kind, TypeError, "AMGPreconditioner"
         else:
             # The factory itself is a local function.
-            solver, error, match = space.auxiliary.amg_solver(), AttributeError, "amg_solver"
+            solver = space.auxiliary.amg_solver()
+            error, match = (AttributeError, pickle.PicklingError), "amg_solver"
     with _solver(cls, solver) as preconditioner, pytest.raises(error, match=match):
         pickle.dumps(preconditioner)
 

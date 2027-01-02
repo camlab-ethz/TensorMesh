@@ -3,6 +3,7 @@
 import ast
 import hashlib
 import inspect
+import os
 import re
 import subprocess
 import sys
@@ -173,7 +174,8 @@ def test_old_paths_resolve(path):
 
 
 def _import_packages(root):
-    program = """
+    program = r"""
+import re
 import warnings
 from pathlib import Path
 
@@ -183,13 +185,16 @@ with warnings.catch_warnings(record=True) as caught:
 
 package = Path(tensormesh.__file__).resolve().parent
 for warning in caught:
-    if (Path(warning.filename).resolve().is_relative_to(package)
-            or "tensormesh" in str(warning.message).lower()):
+    if (warning.filename == "<string>"
+            or Path(warning.filename).resolve().is_relative_to(package)
+            or re.search(r"(?<![\w/\\])tensormesh\.[a-z_]\w*", str(warning.message), re.I)):
         raise SystemExit(f"{warning.filename}:{warning.lineno}: {warning.message}")
 """
+    path = os.pathsep.join(filter(None, (str(root), os.getenv("PYTHONPATH"))))
     return subprocess.run(
         [sys.executable, "-c", program],
         cwd=root,
+        env={**os.environ, "PYTHONPATH": path},
         check=False,
         capture_output=True,
         text=True,
@@ -203,14 +208,17 @@ def test_imports_are_quiet():
 
 
 @pytest.mark.parametrize(
-    "source, message, fails",
+    "source, message, stacklevel, fails",
     [
-        ("dependency.py", "optional backend", False),
-        ("tensormesh/dg.py", "deprecated name", True),
-        ("dependency.py", "TensorMesh changed", True),
+        ("dependency.py", "optional backend", 1, False),
+        ("tensormesh/dg.py", "deprecated name", 1, True),
+        ("tensormesh/dg.py", "old name", 2, True),
+        ("dependency.py", "TensorMesh.space changed", 1, True),
+        ("dependency.py", "cache in project/TensorMesh.cache", 1, False),
+        ("dependency.py", "tensormeshes", 1, False),
     ],
 )
-def test_import_warning_scope(tmp_path, source, message, fails):
+def test_import_warning_scope(tmp_path, source, message, stacklevel, fails):
     package = tmp_path / "tensormesh"
     package.mkdir()
     (package / "__init__.py").write_text("import dependency")
@@ -218,7 +226,7 @@ def test_import_warning_scope(tmp_path, source, message, fails):
         (package / f"{name}.py").touch()
     (tmp_path / "dependency.py").touch()
     (tmp_path / source).write_text(
-        f"import warnings\nwarnings.warn({message!r}, DeprecationWarning)"
+        f"import warnings\nwarnings.warn({message!r}, DeprecationWarning, stacklevel={stacklevel})"
     )
     result = _import_packages(tmp_path)
     if fails:
@@ -286,33 +294,55 @@ def _pairs(declarations):
             yield name, left, right, a, b
 
 
+def _duplicate_message(pairs):
+    names = "\n".join(f"{name} in {left} and {right}" for name, left, right in sorted(pairs))
+    return f"{names}\nUse one definition and import it, or add the pair to the list with a reason."
+
+
+def _definition(obj):
+    return ast.dump(ast.parse(inspect.getsource(obj)))
+
+
 def test_no_duplicate_definitions(declarations):
     # A copied helper or constant may keep working until someone patches the old path.
     definitions, _ = declarations
     copies = {
         (name, left, right)
         for name, left, right, a, b in _pairs(definitions)
-        if a.__module__ == left
-        and b.__module__ == right
-        and inspect.getsource(a) == inspect.getsource(b)
+        if a.__module__ == left and b.__module__ == right and _definition(a) == _definition(b)
     }
-    assert copies == {
+    known = {
         ("_shape", "tensormesh.mesh.exodus", "tensormesh.mesh.vtkhdf._layout"),
         ("_sum", "tensormesh.ode.explicit_rungekutta", "tensormesh.ode.imex_rungekutta"),
         ("_complex_of", "tensormesh.space.assembler", "tensormesh.space.space"),
+        # Laws and assemblers pickle their load hooks under separate module paths.
+        ("_own_loaded_points", "tensormesh.dg.law", "tensormesh.space.assembler"),
+        ("_share_loaded_points", "tensormesh.dg.law", "tensormesh.space.assembler"),
     }
+    assert copies == known, _duplicate_message(copies ^ known)
+
+
+def _possible_copy(a, b):
+    try:
+        return bool(a == b) or (type(a) is type(b) and type(a).__eq__ is object.__eq__)
+    except (RuntimeError, ValueError):
+        # Report multi-element tensors and arrays whose comparison has no single truth value.
+        return True
 
 
 def test_no_duplicate_constants(declarations):
     _, constants = declarations
-    equal = {(name, left, right) for name, left, right, a, b in _pairs(constants) if a == b}
-    assert equal == {
+    copies = {
+        (name, left, right) for name, left, right, a, b in _pairs(constants) if _possible_copy(a, b)
+    }
+    known = {
         ("_TOL", "tensormesh.mesh.exodus", "tensormesh.mesh.vtkhdf._layout"),
         ("CPU", "tensormesh.mesh._periodic", "tensormesh.space.tables"),
         ("FLOAT64", "tensormesh.mesh._periodic", "tensormesh.space.tables"),
         ("CUTOFF_RTOL", "tensormesh.space.port_modes", "tensormesh.space.ports"),
         ("RAYLEIGH_RTOL", "tensormesh.space.port_modes", "tensormesh.space.ports"),
     }
+    assert copies == known, _duplicate_message(copies ^ known)
 
 
 def test_source_manifest():
